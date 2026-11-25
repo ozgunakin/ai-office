@@ -1,0 +1,60 @@
+// Kimi oturumu: Kimi Code CLI `kimi acp` (ortak kısım acp.js). Hesap klasörü KIMI_CODE_HOME (varsayılan ~/.kimi-code);
+// API anahtarlı hesapta anahtar ortamdan (KIMI_API_KEY) gelir, hesabın config.toml'u sadece adını taşır (api_key_env).
+import { KIMI_JS } from '../accounts.js';
+import { AcpLive, acpModelLister } from './acp.js';
+import { CodexRpc } from './codex-rpc.js';
+
+export const KIMI_MODES = ['default', 'auto', 'yolo', 'plan'];
+
+function spawnAcp(env, cwd, handlers, Rpc = CodexRpc) {
+  return new Rpc(process.execPath, env, { ...handlers, args: [KIMI_JS, 'acp'], cwd, label: 'Kimi', jsonrpc: true });
+}
+
+// Kimi araç adları Claude'unkilerle aynı (Read, Write, Edit, Bash, Grep…); ad başlıkta gelmezse türünden ve girdisinden çıkarılır
+const inferName = (tc) => {
+  const i = tc.rawInput || {};
+  switch (tc.kind) {
+    case 'edit': return 'old_string' in i || 'old_str' in i ? 'Edit' : 'Write';
+    case 'execute': return 'Bash';
+    case 'read': return 'pattern' in i ? 'Search' : 'Read';
+    case 'fetch': return 'url' in i ? 'WebFetch' : 'WebSearch';
+    default: return null;
+  }
+};
+const isName = (t) => /^[A-Z][A-Za-z]+$/.test(t || '');
+const done = (s) => s === 'completed' || s === 'failed';
+
+export class KimiLive extends AcpLive {
+  static agent = 'Kimi';
+  static modes = KIMI_MODES;
+  spawnRpc(env, cwd, handlers, Rpc) { return spawnAcp(env, cwd, handlers, Rpc); }
+  toolName(tc) { return (isName(tc?.title) && tc.title) || inferName(tc || {}) || tc?.title || 'Tool'; }
+  toolSummary(tc) {
+    const ask = (tc.content || []).map((c) => c.content?.text || '').find((t) => t.startsWith('Requesting approval to '));
+    return tc.locations?.[0]?.path || tc.content?.find((c) => c.type === 'diff')?.path || tc.rawInput?.command
+      || (ask && ask.slice('Requesting approval to '.length)) || tc.title || this.toolName(tc);
+  }
+  missingSession() { return /session not found|invalid session/i; }
+  isChoice(p) { return (p.options || []).some((o) => /^(q\d+_|plan_)/.test(o.optionId || '')); }
+
+  /**
+   * Kimi aracı model argümanları yazarken önce adıyla ("pending", argümanlar parça parça) açar, çalışmaya başlayınca
+   * aynı id'ye tam girdiyle güncelleme yollar. Satır ancak tam girdi (ya da sonuç) gelince yazılır, adı ilk açılıştan alınır.
+   */
+  toolCall(tc) {
+    if (tc.kind === 'think' || this.tools.has(tc.toolCallId)) return super.toolCall(tc);
+    if (tc.status === 'pending' && tc.rawInput === undefined) { this.tools.set(tc.toolCallId, { lazy: true, name: tc.title }); return; }
+    super.toolCall(tc);
+  }
+  toolUpdate(u) {
+    const t = this.tools.get(u.toolCallId);
+    if (t?.lazy && (u.rawInput !== undefined || done(u.status))) {
+      this.tools.delete(u.toolCallId);
+      super.toolCall({ ...u, title: isName(t.name) ? t.name : u.title, status: 'in_progress' });
+    }
+    if (!this.tools.get(u.toolCallId)?.lazy) super.toolUpdate(u);
+  }
+}
+
+// ---------- Hesabın kullanabildiği modeller ----------
+export const kimiModels = acpModelLister(spawnAcp);

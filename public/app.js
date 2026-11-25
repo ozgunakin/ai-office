@@ -1,0 +1,7020 @@
+// AI Office istemcisi — bağımlılıksız tek dosya.
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (n, cls = '') => `<svg class="svg ${cls}"><use href="#i-${n}"/></svg>`;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* özel mod */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* özel mod */ } },
+};
+
+// Tema: Dark (varsayılan, War Room laciverti) ya da Light; bütün sayfalara uygulanır, tercih cihazda
+const theme = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  store.set('aio-theme', t);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#040a30' : '#f8fafc');
+  // Grid bölmeleri ve War Room penceresi ayrı sayfa: onlar da aynı temaya geçsin
+  document.querySelectorAll('iframe.pane-frame').forEach((f) => { try { f.contentDocument.documentElement.dataset.theme = t; } catch { /* yüklenmemiş */ } });
+}
+window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') document.documentElement.dataset.theme = e.newValue === 'light' ? 'light' : 'dark'; });
+
+// Sol menü varsayılan ikon şeridi (ikonun üstüne gelince adı çıkar); şeridin altındaki düğme menüyü açık sabitler, tercih cihazda (`aio-nav2`).
+// Eski `aio-nav` anahtarı okunmaz: menü uzun süre hep şeritti, eski "full" tercihi kendiliğinden açmasın.
+function setNavMin(min) {
+  document.documentElement.classList.toggle('nav-min', min);
+  syncNavRail();
+  const t = document.querySelector('.nav-toggle');
+  if (t) t.setAttribute('aria-label', min ? 'Open the menu' : 'Collapse the menu');
+}
+function syncNavRail() { document.documentElement.classList.toggle('nav-rail', document.documentElement.classList.contains('nav-min')); }
+setNavMin(store.get('aio-nav2') !== 'open');
+
+const PROVIDERS = {
+  claude: { name: 'Claude', mark: 'CLA', color: 'var(--p-claude)', agent: 'Claude Code', maker: 'Anthropic' },
+  openai: { name: 'ChatGPT', mark: 'GPT', color: 'var(--p-openai)', agent: 'Codex', maker: 'OpenAI' },
+  gemini: { name: 'Gemini', mark: 'Ge', color: 'var(--p-gemini)', agent: 'Gemini CLI', maker: 'Google' },
+  kimi: { name: 'Kimi', mark: 'Ki', color: 'var(--p-kimi)', agent: 'Kimi Code', maker: 'Moonshot AI' },
+};
+const STATUS = { running: 'Working', waiting: 'Needs approval', idle: 'Ready', closed: 'Ready', limited: 'Limit reached', error: 'Error' };
+const CLAUDE_MODES = { default: 'Ask before actions', acceptEdits: 'Auto-accept edits', auto: 'Auto (safe actions)', plan: 'Plan only' };
+const CODEX_SANDBOX = { 'read-only': 'Read only', 'workspace-write': 'Edit workspace', 'danger-full-access': 'Full access' };
+const GEMINI_MODES = { default: 'Ask before actions', autoEdit: 'Auto-accept edits', yolo: 'Allow everything', plan: 'Plan only (read-only)' };
+const KIMI_MODES = { default: 'Ask before actions', auto: 'Auto (safe actions)', yolo: 'Allow everything', plan: 'Plan only (read-only)' };
+// İzin modu olan ajanlar (Codex'te izin yerine sandbox var)
+const PERM_MODES = { claude: CLAUDE_MODES, gemini: GEMINI_MODES, kimi: KIMI_MODES };
+// Oturumun AI Office dışında nerede açıldığı (places.js araçların kayıtlarından bulur)
+const ORIGINS = { terminal: ['Terminal', 'terminal'], vscode: ['VS Code', 'code'], desktop: ['Desktop', 'laptop'] };
+
+const state = {
+  token: store.get('aio-token'),
+  route: 'home',
+  sessionId: null,
+  data: null, // /api/overview
+  acctStatus: {}, // accountId -> status
+  q: '', results: null, provFilter: 'all', projFilter: 'all',
+  connTab: 'accounts',
+  stream: null, lastSeq: 0, tools: new Map(), perms: new Map(),
+  current: null,
+  officeView: store.get('aio-office-view') === 'session' ? 'session' : 'project', // By project (varsayılan) | By session
+  projectId: null, // açık proje sayfası (__none = projesiz oturumlar)
+  lastResults: '',
+  memTab: ['overview', 'archive', 'decisions', 'notes', 'files'].includes(store.get('aio-mem-v2-tab')) ? store.get('aio-mem-v2-tab') : 'overview', // Main memory: Notes | Files // By session listesinin son hali (yenilemede liste boşalıp kaydırma zıplamasın)
+};
+
+// 4'lü görünümün bir bölmesi: aynı uygulama, sadece tek oturum (menü, raf ve geri düğmesi yok)
+const EMBED = new URLSearchParams(location.search).has('pane');
+if (EMBED) document.documentElement.classList.add('embed');
+
+if (EMBED) window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || e.source !== parent || e.data?.type !== 'pane-event' || e.data.sid !== state.sessionId) return;
+  onStreamEvent(e.data.sid, e.data.ev);
+});
+
+// ---------- API ----------
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401) { logout(); throw new Error('Unauthorized'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, data });
+  return data;
+}
+
+/** fetch ile SSE (EventSource başlık gönderemiyor). */
+async function sse(path, onEvent, signal) {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` }, signal });
+  if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (line) onEvent(JSON.parse(line.slice(6)));
+    }
+  }
+}
+
+// ---------- Yardımcılar ----------
+function toast(text, ok = true, action = null) {
+  const el = document.createElement('div');
+  el.className = 'toast ink';
+  el.innerHTML = `${icon(ok ? 'check' : 'alert')}<span>${esc(text)}</span>`;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn sm toast-act'; b.textContent = action.label;
+    b.onclick = () => { el.remove(); action.fn(); };
+    el.append(b);
+  }
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), action ? 7000 : 3600);
+}
+function ago(ms) {
+  if (!ms) return '';
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return `${Math.floor(s / 60)} m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+const home = (p) => (p || '').replace(/^\/Users\/[^/]+/, '~');
+const base = (p) => (p ? p.split('/').filter(Boolean).pop() : '');
+const acct = (id) => state.data?.accounts.find((a) => a.id === id);
+// Claude ve ChatGPT için kendi logoları, diğerleri için harf
+const PROV_LOGO = { claude: 'logo-claude', openai: 'logo-openai' };
+const provMark = (p) => `<span class="prov-mark prov-${esc(p)}" style="background:${PROVIDERS[p]?.color || 'var(--dim)'}" title="${esc(PROVIDERS[p]?.name || p)}">${PROV_LOGO[p] ? `<svg aria-hidden="true"><use href="#i-${PROV_LOGO[p]}"/></svg>` : PROVIDERS[p]?.mark || '?'}</span>`;
+function provChip(accountId, withLabel = true) {
+  const a = acct(accountId);
+  if (!a) return '';
+  return `<span class="prov">${provMark(a.provider)}<span>${PROVIDERS[a.provider].name}</span>${withLabel ? `<small>· ${esc(a.label)}${a.auth === 'api' ? ' (API)' : ''}</small>` : ''}</span>`;
+}
+// ---------- Modeller ----------
+const modelCache = {}; // accountId -> { list, default }
+async function getModels(accountId) {
+  if (!modelCache[accountId]) {
+    modelCache[accountId] = api(`/api/accounts/${accountId}/models`)
+      .catch(() => ({ list: [], default: null }))
+      .then((m) => { (state.models ||= {})[accountId] = m; return m; });
+  }
+  return modelCache[accountId];
+}
+/** "Default" seçeneğinin etiketi: hesabın varsayılan modelinin adıyla. */
+function defaultModelLabel(m) {
+  const d = m?.list?.find((x) => x.value === 'default');
+  if (d) {
+    // "Opus 5.5 · Best for…" ya da "Use the default model (currently Opus 5.5)" → "Opus 5.5"
+    const cur = (d.description || '').match(/currently ([^)]+)\)/);
+    return `Default (${cur ? cur[1] : (d.description || '').split(' · ')[0] || 'recommended'})`;
+  }
+  const c = m?.default && m.list.find((x) => x.value === m.default);
+  return c ? `Default (${c.label})` : 'Default';
+}
+function modelOptions(m, selected) {
+  const list = (m?.list || []).filter((x) => x.value !== 'default');
+  return `<option value="">${esc(defaultModelLabel(m))}</option>${list.map((x) => `<option value="${esc(x.value)}" ${x.value === selected ? 'selected' : ''} title="${esc(x.description || '')}">${esc(x.label)}${x.description && x.label.length < 8 ? ` · ${esc(x.description.split(' · ')[0])}` : ''}</option>`).join('')}`;
+}
+function modelName(accountId, value) {
+  if (!value) return 'Default';
+  const m = state.models?.[accountId];
+  return m?.list?.find((x) => x.value === value)?.label || value;
+}
+
+const project = (id) => (id ? state.data?.projects?.find((p) => p.id === id) || state.data?.archivedProjects?.find((p) => p.id === id) : null);
+/**
+ * Arşivli projeler ayrı listeye alınır: menü, Home kartları ve proje seçicileri onları görmez. Oturumları (onay bekleyen ya da çalışanlar hariç)
+ * arşivli sayılır, yani War Room → Archived'da görünür. Sunucu, arşivden sonra açılan yeni oturumda projeyi kendiliğinden geri getirir.
+ */
+function splitProjects(d) {
+  const all = [...(d.projects || []), ...(d.archivedProjects || [])];
+  d.archivedProjects = all.filter((p) => p.archived_at);
+  d.projects = all.filter((p) => !p.archived_at);
+  const off = new Set(d.archivedProjects.map((p) => p.id));
+  for (const s of d.sessions || []) if (off.has(s.project_id) && !s.archived && !['running', 'waiting'].includes(s.live || s.status)) { s.archived = 1; s.projArchived = true; }
+  // Kendiliğinden geri gelen proje (yeni oturum açıldı): bir kez haber ver
+  if (state.prevArchived) for (const id of state.prevArchived) if (!off.has(id) && !state.unarchiving?.delete(id)) { const p = d.projects.find((x) => x.id === id); if (p) toast(`${p.name} is back from the archive: a new session started there`); }
+  state.prevArchived = off;
+}
+const projTag = (id) => { const p = project(id); return p ? `<span class="proj-tag" style="color:${p.color}">${esc(p.name)}</span>` : ''; };
+const starBtn = (s) => `<button class="btn sm icon ghost star ${s.pinned ? 'on' : ''}" type="button" data-star="${s.id}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? 'Unpin' : 'Pin'}" title="${s.pinned ? 'Unpin' : 'Pin'}">${icon(s.pinned ? 'star-fill' : 'star', 'sm')}</button>`;
+const statusPill = (s) => `<span class="status ${s}"${s==='limited'?' title="Paused because the account usage limit was reached. Retry after the limit resets or switch accounts."':''}>${s==='limited'?icon('clock','sm'):'<span class="dot"></span>'}${STATUS[s] || s}</span>`;
+const modeLabel = (s) => (s.mode === 'chat' ? 'Chat' : PROVIDERS[s.provider]?.agent || 'Agent');
+// Oturum kimliği: Claude session id / Codex thread id (yoksa uygulamanın kendi id'si); kısa gösterilir, tıklayınca tamamı kopyalanır
+const sidOf = (s) => s.provider_sid || s.id;
+const sidChip = (s) => sidOf(s) ? `<span class="sid" role="button" tabindex="0" data-copyid="${esc(sidOf(s))}" title="Session ID ${esc(sidOf(s))} (click to copy)">${icon('copy', 'sm')}${esc(sidOf(s).slice(0, 8))}</span>` : '';
+const originTag = (s) => { const o = ORIGINS[s.origin]; return o ? `<span class="r-origin" title="Started in ${o[0]}, outside AI Office">${icon(o[1], 'sm')}${o[0]}</span>` : ''; };
+const movedTag = (s) => (s.moved_to ? `<span class="r-moved" title="Its context moved to a new session">${icon('transfer', 'sm')}Moved</span>` : '');
+
+// ---------- Sürümler: bağlamı yeni oturuma aktarılan oturumlar (moved_to) tek oturum sayılır, listelerde son sürüm görünür ----------
+let verCache = { src: null, byId: new Map(), prev: new Map() };
+function verMaps() {
+  const ss = state.data?.sessions || [];
+  if (verCache.src !== ss) {
+    const byId = new Map(ss.map((x) => [x.id, x])), prev = new Map();
+    for (const x of ss) if (x.moved_to && byId.has(x.moved_to)) prev.set(x.moved_to, x);
+    verCache = { src: ss, byId, prev };
+  }
+  return verCache;
+}
+/** Oturumun bütün sürümleri, ilkinden sonuncusuna (aktarım yoksa sadece kendisi) */
+function versions(s) {
+  if (!s) return [];
+  const { byId, prev } = verMaps(), seen = new Set();
+  let x = byId.get(s.id) || s;
+  while (prev.has(x.id) && !seen.has(x.id)) { seen.add(x.id); x = prev.get(x.id); }
+  const out = []; seen.clear();
+  while (x && !seen.has(x.id)) { seen.add(x.id); out.push(x); x = x.moved_to ? byId.get(x.moved_to) : null; }
+  return out;
+}
+/** Eski sürüm: devamı başka oturumda. Yine de seni bekliyor ya da çalışıyorsa listelerde kalır (kaybolmasın) */
+const isOldVersion = (s) => !!s.moved_to && verMaps().byId.has(s.moved_to);
+const isCurrent = (s) => (!isOldVersion(s) || ['waiting', 'running'].includes(s.live)) && !cmpHidden(s); // Compare: grup tek kart (bkz. Compare bölümü)
+const versionTag = (s) => { const n = isOldVersion(s) ? 0 : versions(s).length; return n > 1 ? `<span class="r-ver" title="${n} versions: the earlier ones moved their context here. Open the session to go back to them.">v${n}</span>` : ''; };
+/** Sürüm seçici (oturum başlığı ve War Room penceresi): seçince o sürüm açılır */
+function versionPill(s, attr) {
+  const vs = versions(s); if (vs.length < 2) return '';
+  const opts = vs.map((x, i) => `<option value="${x.id}" ${x.id === s.id ? 'selected' : ''}>Version ${i + 1} of ${vs.length}${i === vs.length - 1 ? ' · latest' : ` · ${ago(x.created_at)}`}</option>`).join('');
+  return `<label class="tool-pill ver-pill" title="This work continued across sessions. Pick a version to open it.">${icon('transfer', 'sm')}<span class="pill-text"></span><select ${attr} aria-label="Version">${opts}</select></label>`;
+}
+const branchTag = (s) => (s.branch ? `<span class="r-branch" title="Git branch">${icon('branch', 'sm')}${esc(s.branch)}</span>` : '');
+const effStatus = (s) => s.live || (s.status === 'running' || s.status === 'waiting' ? 'closed' : s.status);
+
+/** Küçük ve güvenli markdown: önce kaçış, sonra sınırlı biçim (kod blokları, başlıklar, tablolar, paragraflar). */
+function md(src) {
+  const parts = String(src).split(/```[\w+-]*\n?([\s\S]*?)```/g);
+  let html = '';
+  for (let i = 0; i < parts.length; i++) html += i % 2 ? `<pre><code>${esc(parts[i].replace(/\n$/, ''))}</code></pre>` : mdBlocks(parts[i]);
+  return html;
+}
+const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+function mdBlocks(text) {
+  const lines = text.split('\n');
+  const isTableStart = (k) => lines[k]?.includes('|') && TABLE_SEP.test(lines[k + 1] || '');
+  let out = '';
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    // Tablo: başlık satırı + ayraç (|---|:---:|) + satırlar
+    if (isTableStart(i)) {
+      const head = tableCells(l);
+      const align = tableCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
+      const cell = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${inline(c)}</${tag}>`;
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes('|'); i++) rows.push(tableCells(lines[i]));
+      out += `<div class="md-table"><table><thead><tr>${head.map((c, k) => cell('th', c, k)).join('')}</tr></thead>
+        <tbody>${rows.map((r) => `<tr>${head.map((_, k) => cell('td', r[k] ?? '', k)).join('')}</tr>`).join('')}</tbody></table></div>`;
+      continue;
+    }
+    const h = l.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { out += `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`; i++; continue; }
+    // Madde listesi (- / * / 1.)
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l);
+      const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+        let item = lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, '');
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) item += `\n${lines[i++].trim()}`; // devam satırı
+        items.push(`<li>${inline(item)}</li>`);
+      }
+      out += ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`;
+      continue;
+    }
+    // Paragraf: boş satıra, başlığa ya da tabloya kadar
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !isTableStart(i) && !(para.length && (/^#{1,4}\s/.test(lines[i]) || /^\s*([-*]|\d+\.)\s+/.test(lines[i])))) para.push(lines[i++]);
+    out += `<p>${inline(para.join('\n'))}</p>`;
+  }
+  return out;
+}
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/^#{1,4}\s+(.*)$/gm, '<strong>$1</strong>')
+    .replace(/^(\s*)[-*] /gm, '$1• ')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+// ---------- Giriş ----------
+function logout() {
+  store.del('aio-token'); state.token = null;
+  $('#app').hidden = true; $('#login').hidden = false;
+}
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  state.token = $('#token-input').value.trim();
+  try { await api('/api/ping'); store.set('aio-token', state.token); if (!backToMockup()) start(); }
+  catch { const er = $('#login-error'); er.textContent = 'That key did not work, or the server is unreachable.'; er.hidden = false; }
+});
+/** Taslak linki girişe yönlendirdiyse (server/index.js MOCKUP_GATE) girişten sonra oraya dön; çerez /api/ping'le alındı */
+function backToMockup() {
+  const back = store.get('aio-return'); store.del('aio-return');
+  if (!back?.startsWith('/_mockups/')) return false;
+  location.assign(back); return true;
+}
+
+// ---------- Menü ----------
+const NAV = [
+  { id: 'home', label: 'Home', icon: 'home' }, // Office kaldırıldı (2026-10-25); Home = eski Overview
+  { id: 'warroom', label: 'War Room', icon: 'radar' },
+  { id: 'grid', label: 'Grid', icon: 'panes' },
+  { id: 'memory', label: 'Memory', icon: 'layers' },
+  { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
+  { sep: 'Manage' },
+  { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
+]; // Rules (henüz yok) menüde değil (kullanıcı kararı 2026-10-27). To-do sayfası menüde değil (2026-11-21): Home'daki To-do düğmesi, War Room → To-do, telefonda alt sekme, T ile ekleme.
+function waitingCount() {
+  return (state.data?.sessions || []).filter((s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000)).length;
+}
+function renderNav() {
+  document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
+  syncNavRail();
+  const cur = state.route === 'session' || state.route === 'project' ? 'office' : state.route;
+  const w = waitingCount();
+  $('#nav-items').innerHTML = NAV.map((n) => n.sep
+    ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}" href="#${n.id}" data-go="${n.id}" aria-label="${esc(n.label)}">${icon(n.icon)}<span class="nav-t">${n.label}</span>${n.id === 'office' && w ? `<span class="count">${w}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
+  // Telefon: War Room · Home · + · To-do · More (Settings More'da) (Search More'da; War Room'un kendi araması var). Bekleyen sayısı War Room'da.
+  const tabs = [
+    { id: 'warroom', label: 'War Room', icon: 'radar', badge: w, on: cur === 'warroom' },
+    { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
+    { fab: true },
+    { id: 'todo', label: 'To-do', icon: 'todo', on: cur === 'todo' }, // tam sayfa; Settings More'a geçti (kullanıcı isteği 2026-11-02)
+    { act: 'more', label: 'More', icon: 'menu', on: ['memory', 'skills', 'guide', 'connections'].includes(cur) },
+  ];
+  $('#tabbar').innerHTML = tabs.map((t) => t.fab
+    ? '<button type="button" data-act="new-task" aria-label="New session"><span class="fab">' + icon('plus', 'lg') + '</span></button>'
+    : `<button type="button" class="${t.on ? 'on' : ''}" ${t.act ? `data-act="${t.act}"` : `data-go="${t.id}"`}>${icon(t.icon)}${t.label}${t.badge ? `<span class="badge">${t.badge}</span>` : ''}</button>`).join('');
+}
+
+// ---------- Yönlendirme ----------
+const ROUTES = ['home', 'project', 'grid', 'warroom', 'todo', 'memory', 'skills', 'connections', 'guide', 'session', 'compare'];
+function go(route, opts = {}) {
+  // Eski adresler (#sessions, #projects) Office'in iki görünümü; #project-<id> proje sayfası
+  if (route === 'sessions') { state.wrProj = 'list'; store.set('aio-wr-sel', 'list'); route = 'warroom'; } // eski adres: War Room → All sessions
+  if (route === 'projects') { state.officeView = 'project'; route = 'office'; }
+  if (route === 'session' && state.route !== 'session') state.sessionBack = { route: state.route, project: state.projectId };
+  // Proje sayfası kaldırıldı (kullanıcı kararı): her şey War Room'da. Proje kartları, yeni proje ve eski #project-<id> adresleri War Room'u o proje seçili açar.
+  if (route === 'project') { const pid = opts.project || state.projectId; if (pid && (project(pid) || pid === '__none')) { state.wrProj = pid; store.set('aio-wr-sel', pid); } route = 'warroom'; }
+  if (route === 'office' || route === 'overview') route = 'home'; // eski adresler (Office kaldırıldı, Overview'ın adı Home)
+  if (route === 'days') { state.wrProj = 'later'; store.set('aio-wr-sel', 'later'); route = 'warroom'; } // Days sayfası kalktı: War Room → Later
+  if (route === 'settings') { state.connTab = 'folders'; route = 'connections'; } // eski Settings sayfası: artık Settings → Folders
+  if (!ROUTES.includes(route)) route = 'home';
+  if (route !== 'session') stopStream();
+  if (route === 'grid' && state.route !== 'grid') state.beforeGrid = { route: state.route, session: state.sessionId, project: state.projectId };
+  if (!FRAME_ROUTES.includes(route)) stopGridStream();
+  if (route !== state.route || route !== 'warroom') wrClose();
+  if (route !== 'warroom') wrFocus(false);
+  state.route = route;
+  if (opts.session) state.sessionId = opts.session;
+  if (opts.compare) state.compareId = opts.compare;
+  const hash = route === 'session' ? `#session-${state.sessionId}` : route === 'project' ? `#project-${state.projectId}` : route === 'compare' ? `#compare-${state.compareId}` : `#${route}`;
+  // Sayfa değişimi tarayıcı geçmişine eklenir: telefonda kenardan kaydırarak (ve tarayıcının geri düğmesiyle) geri gidilir.
+  // İlk açılış ve geri/ileri hareketinin kendisi geçmişe yazmaz; gömülü bölme hiç yazmaz.
+  if (location.hash !== hash) {
+    if (opts.replace || EMBED) history.replaceState(null, '', hash);
+    else history.pushState({ aio: 1 }, '', hash);
+  }
+  if (route !== 'session' && route !== 'project' && route !== 'compare') store.set('aio-route', route);
+  render();
+  $('#view').scrollTop = 0;
+}
+/** Office'te görünüm değiştir (aynı sayfada kalır, kaydırma korunur). */
+/** War Room → All sessions (arama ve tam liste burada; ⌘K, Search, #sessions buraya gelir) */
+function openAllSessions({ focus = false } = {}) {
+  state.wrProj = 'list'; store.set('aio-wr-sel', 'list');
+  if (focus) state.focusSearch = true;
+  if (state.route !== 'warroom') go('warroom'); else render();
+}
+function setOfficeView(view, { focus = false } = {}) {
+  state.officeView = view;
+  store.set('aio-office-view', view);
+  if (focus) state.focusSearch = true;
+  if (state.route !== 'office') go('office'); else render();
+}
+function render() {
+  renderNav();
+  const inSession = state.route === 'session';
+  document.body.classList.toggle('in-session', inSession);
+  const v = $('#view');
+  if (inSession) { openSession(state.sessionId); return; }
+  // Yeniden çizimde kaydırma yeri ve yazı alanındaki imleç kaybolmasın (30 sn'lik yenileme gibi)
+  const y = v.scrollTop;
+  const act = document.activeElement;
+  const focusId = act && v.contains(act) && act.id ? act.id : null;
+  const sel = focusId && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+  v.innerHTML = ({ home: viewOverview, todo: viewTodo, project: viewProject, grid: viewGrid, warroom: viewWarRoom, connections: viewConnections, guide: viewGuide, memory: viewMemory, skills: viewSkills, compare: viewCompare }[state.route] || viewOverview)();
+  syncPills(v);
+  if (state.route === 'office' && state.officeView === 'session') afterSessions();
+  if (state.route === 'connections' || state.route === 'office') loadStatuses();
+  if (state.route === 'office') { loadPreviews(); loadBackground(); }
+  if (state.route === 'project') { afterProject(); loadBackground(); }
+  if (state.route === 'warroom' || state.route === 'project') wrPaintHead();
+  if (state.route === 'warroom' && state.wrProj === 'list') afterSessions();
+  if (state.route === 'home') afterOverview();
+  if (state.route === 'compare') afterCompare();
+  if (state.route === 'connections' && state.connTab === 'hosts') loadDevices();
+  if (state.route === 'skills') afterSkills();
+  // Files: her çizimde (sekme açılınca ve 30 sn'lik yenilemede) diskten tazele
+  if (state.route === 'memory') { if(libraryView==='conversations') loadArchive(); else { loadLibrary(); loadMemoryOverview(); } }
+  v.scrollTop = y;
+  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(...sel); } catch { /* seçilemeyen alan */ } } }
+}
+
+async function refresh() {
+  state.data = await api('/api/overview');
+  splitProjects(state.data);
+  // Menünün altı: bu Mac'in sahibi ve adı (kurulumu yapan kişi)
+  const owner = state.data.owner || '';
+  $('#me-name').textContent = owner;
+  $('#me-initials').textContent = owner.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toLocaleUpperCase()).join('');
+  $('#me-host').textContent = state.data.hosts[0]?.name || '';
+  baselineSeen(); // ilk kez görülen oturumlar (yeni bulunan dış oturumlar dahil) o anki haliyle görülmüş sayılır
+  // 4'lü görünüm: bölmeler (iframe) baştan yüklenmesin, sadece üst çubukları tazelenir
+  if (state.route === 'grid' && $('#panes')) { renderNav(); paintGridChrome(); }
+  else if (state.route === 'compare' && $('#cmp-cols')) { renderNav(); loadCompare(); } // çerçeveler yeniden yüklenmez
+  else if (state.route !== 'session') render(); else { renderNav(); paintRail(); }
+}
+let refreshTimer = null;
+const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh().catch(() => {}), 400); };
+
+// ---------- Office ----------
+/** Hap şeklindeki menülerde görünen etiketi seçili seçenekle eşitle (asıl <select> görünmez ve 16px). */
+function syncPills(root = document) {
+  root.querySelectorAll('.tool-pill select').forEach((sel) => {
+    const lbl = sel.parentElement.querySelector('.pill-text');
+    if (lbl) lbl.textContent = sel.selectedOptions[0]?.textContent || '';
+  });
+}
+
+/** Kart/satır üzerindeki hızlı eylemler: sabitle, projeye taşı, arşivle. */
+function cardActs(s) {
+  if (s.archived) return `<span class="card-acts"><button class="btn sm ghost" type="button" data-unarchive="${s.id}" title="Move back to the lists">${icon('archive', 'sm')}Unarchive</button></span>`;
+  return `<span class="card-acts">${starBtn(s)}<button class="btn sm icon ghost" type="button" data-moveproj="${s.id}" aria-label="${s.project_id ? 'Change project' : 'Add to project'}" title="${s.project_id ? 'Change project' : 'Add to project'}">${icon('folder', 'sm')}</button><button class="btn sm icon ghost" type="button" data-archive="${s.id}" aria-label="Archive" title="Archive">${icon('archive', 'sm')}</button></span>`;
+}
+
+/** Klasörü Mac'te açma düğmeleri (proje kartında) */
+const openInButtons = (dir) => (dir ? `<button class="btn sm ghost" type="button" data-openin="vscode" data-path="${esc(dir)}" title="Open ${esc(home(dir))} in VS Code">${icon('code', 'sm')}VS Code</button><button class="btn sm ghost" type="button" data-openin="terminal" data-path="${esc(dir)}" title="Open ${esc(home(dir))} in Terminal">${icon('terminal', 'sm')}Terminal</button>` : '');
+const OPEN_IN_NAMES = { vscode: 'VS Code', terminal: 'Terminal', finder: 'Finder' };
+async function openIn(app, dir) {
+  try { const r = await api('/api/open-in', { method: 'POST', body: { app, path: dir } }); toast(`Opened ${home(r.path)} in ${OPEN_IN_NAMES[app]} on your Mac`); }
+  catch (e) { toast(e.message, false); }
+}
+
+const isWaiting = (s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000);
+
+/** By project: proje kartları; karta tıklayınca proje sayfası açılır. */
+function officeByProject(ss, { places = true, head = true } = {}) {
+  const active = ss.filter((s) => !s.archived && isCurrent(s));
+  const groups = [
+    ...(state.data?.projects || []).map((p) => ({ key: p.id, p, list: active.filter((s) => s.project_id === p.id) })),
+    { key: '__none', p: null, list: active.filter((s) => !s.project_id) },
+  ].filter((g) => g.p || g.list.length);
+  const last = (g) => Math.max(0, ...g.list.map((s) => s.updated_at));
+  // En son çalışılan proje başta; projesizler sonda
+  groups.sort((a, b) => (a.p ? 0 : 1) - (b.p ? 0 : 1) || last(b) - last(a));
+  const projects = state.data?.projects || [];
+  const unsorted = places ? state.data?.unsorted || [] : []; // Home'da projesiz klasörler zaten Tidy up'ta
+  const unsortedBlock = unsorted.length ? `<section class="unsorted">
+    <div class="section-title"><h2>Places without a project</h2><span class="meta">you keep working here</span></div>
+    ${unsorted.map((u) => `<div class="us-row">
+      <span class="us-ico">${icon('folder', 'sm')}</span>
+      <span class="us-text"><b title="${esc(u.path)}">${esc(home(u.path))}</b><small>${u.count} sessions, from any app, are not in a project</small></span>
+      <span class="us-acts">
+        <label class="tool-pill">${icon('plus', 'sm')}<span class="pill-text"></span><select data-placelink="${esc(u.path)}" aria-label="Add this place to a project">
+          <option value="">Add to project…</option>${projects.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}<option value="__new">New project…</option>
+        </select></label>
+        <button class="btn sm ghost" type="button" data-placedismiss="${esc(u.path)}">Don't ask again</button>
+      </span>
+    </div>`).join('')}
+  </section>` : '';
+  const unfiled = active.filter((s) => !s.project_id).length;
+  const orgIntro = unfiled && !projects.length ? `<section class="org-intro"><span class="org-intro-ico">${icon('spark')}</span><span class="org-intro-text"><b>Organize your sessions into projects</b><small>Claude reads the titles of your ${unfiled} ${unfiled === 1 ? 'session' : 'sessions'} once and suggests projects. Nothing changes until you review and apply.</small></span><button class="btn primary sm" type="button" data-act="organize">${icon('spark', 'sm')}Organize</button></section>` : '';
+  return `${orgIntro}${unsortedBlock}<section class="proj-sec">${head ? `<div class="section-title"><h2>Projects</h2><span class="meta">${(state.data?.projects || []).length}</span>${orgBtn(unfiled)}</div>` : ''}<div class="proj-grid">${groups.map((g) => {
+    const running = g.list.filter((s) => s.live === 'running').length;
+    const waiting = g.list.filter(isWaiting).length;
+    const limited = g.list.filter(s=>effStatus(s)==='limited').length;
+    const color = g.p ? g.p.color : 'var(--dim)';
+    const name = g.p ? esc(g.p.name) : 'No project';
+    // Kart projenin durumunu gösterir (son oturum zaten Latest sessions'da): oturum sayısı, bu hafta, API harcaması, klasör
+    const week = g.list.filter((s) => Date.now() - s.updated_at < 7 * 86400000).length;
+    const apiIds = new Set((state.data?.accounts || []).filter((a) => a.auth === 'api').map((a) => a.id));
+    const spend = g.list.filter((s) => apiIds.has(s.account_id)).reduce((n, s) => n + (s.cost_usd || 0), 0);
+    const initials = (g.p ? g.p.name : 'No project').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toLocaleUpperCase();
+    const models = [...new Set(g.list.map((s) => s.provider))];
+    const when = last(g) ? (Date.now() - last(g) < 120000 ? 'active now' : ago(last(g))) : 'empty';
+    const folder = g.p ? suggestedFolder(g.p.id).path : ''; // Terminal düğmesi için
+    return `<div class="proj-card pa row" role="button" tabindex="0" data-openproject="${g.key}" style="--pc:${color}">
+      <div class="pa-top"><span class="pa-ico">${initials}</span>${g.p ? `<a class="pa-name row-link" href="#project-${g.p.id}">${name}</a>` : `<b class="pa-name">${name}</b>`}</div>
+      <div class="pa-stats">
+        <div><b>${g.list.length}</b><span>${g.list.length === 1 ? 'session' : 'sessions'}</span></div>
+        <div><b>${week}</b><span>this week</span></div>
+        <div><b>${spend ? `$${spend < 100 ? spend.toFixed(2) : Math.round(spend)}` : '–'}</b><span>API spend</span></div>
+      </div>
+      <div class="pa-foot">
+        ${waiting ? `<span class="status waiting"><span class="dot"></span>${waiting} waiting</span>` : running ? `<span class="status running"><span class="dot"></span>${running} working</span>` : ''}
+        ${limited?`<span class="status limited" title="Sessions paused by account usage limits">${icon('clock','sm')}${limited} limit reached</span>`:''}
+        <span class="pa-meta">${last(g) ? (when === 'active now' ? 'Active now' : `Last active ${when}`) : 'No sessions yet'}</span>
+        <span class="pa-right">
+          <span class="pa-models">${models.map((p) => provMark(p)).join('')}</span>
+          ${g.p ? `<span class="pa-acts"><button class="btn sm" type="button" data-act="new-in-project" data-id="${g.p.id}" title="New session in ${esc(g.p.name)}">${icon('plus', 'sm')}New session</button>${folder ? `<button class="btn sm" type="button" data-openin="terminal" data-path="${esc(folder)}" title="Open ${esc(home(folder))} in Terminal">${icon('terminal', 'sm')}Terminal</button>` : ''}</span>` : ''}
+        </span>
+      </div>
+    </div>`;
+  }).join('')}</div><button class="btn sm ghost pc-more" type="button" data-projmore hidden></button></section>`;
+}
+
+/** Bu projede şu an açık Claude Code / Codex'ler (AI Office, Terminal, VS Code, masaüstü); aynı repoda birden çok ajan varsa uyarı */
+function nowLine(pid) {
+  const list = (state.background?.running || []).filter((r) => r.project_id === pid);
+  if (!list.length) return '';
+  const crowded = list.find((r) => r.shared > 1);
+  return `<span class="now-label">Now</span>${list.slice(0, 3).map((r) => `<span class="now-item" title="${esc(r.cwd)}">${esc(r.kind)}${r.where && r.where !== 'Other' ? ` · ${esc(r.where)}` : ''} · ${esc(baseName(r.repo || r.cwd))}${r.branch ? ` ${icon('branch', 'sm')}${esc(r.branch)}` : ''}</span>`).join('')}${list.length > 3 ? `<span class="now-item">+${list.length - 3}</span>` : ''}${crowded ? `<span class="now-warn" title="Agents working in the same repository can overwrite each other's changes. Give each one its own worktree.">${icon('alert', 'sm')}${crowded.shared} agents in ${esc(baseName(crowded.repo))}</span>` : ''}`;
+}
+function renderNow() { document.querySelectorAll('[data-now]').forEach((el) => { el.innerHTML = nowLine(el.dataset.now); }); }
+
+// ---------- Proje sayfası ----------
+function projectSide() {
+  const p = project(state.projectId);
+  if (!p) return '';
+  const pl = state.places?.pid === p.id ? state.places : null;
+  const m = state.projMem?.[p.id];
+  return `<section class="panel panel-pad proj-box">
+    <div class="section-title"><h2>Memory</h2>${m?.main ? `<span class="spacer"></span><button class="btn sm ${m.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button>` : ''}</div>
+    ${!pl || !m ? '<div class="dim">Loading…</div>' : m.main ? projMemBody(m) : homeAsk(p, pl.suggest || [])}
+  </section>
+  <section class="panel panel-pad proj-box">
+    <div class="section-title"><h2>Places</h2><span class="meta">sessions here belong to this project</span></div>
+    ${pl ? placesBody(p, pl) : '<div class="dim">Loading…</div>'}
+  </section>`;
+}
+/** Projenin klasörlerinde araçların tuttuğu hafıza ve notlar (sadece okunur; dosyaya tıklayınca açılır) */
+function projMemBody(m) {
+  const file = (f, label) => `<button class="result note-row" type="button" data-instr="${esc(f.path)}"><span class="ri">${icon('file', 'sm')}</span><span style="min-width:0"><div class="rt">${esc(label || f.name)}</div><div class="rs"><span>${ago(f.mtime)}</span></div></span><span class="rd">Read</span></button>`;
+  const folders = m.folders.filter((f) => f.claude.length || f.instr.length).map((f) => `<div class="place">
+      <div class="place-head">${icon('folder', 'sm')}<b title="${esc(f.dir)}">${esc(home(f.dir))}</b>${f.main ? '<span class="mem-main">main</span>' : ''}</div>
+      ${f.home ? '<div class="place-sub">Home folder: notes from every topic</div>' : ''}
+      <div class="results">${f.claude.length ? file(f.claude[0], `Claude’s memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}`) : ''}${f.instr.map((x) => file(x)).join('')}</div>
+    </div>`).join('');
+  return `<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>
+    ${folders || `<div class="dim" style="font-size:13.5px">No notes yet. Claude starts keeping them in <code>${esc(home(m.main))}</code> as you work there.</div>`}
+    <div class="hint">Claude keeps a separate memory for each folder. Sync merges this project’s folders into its main folder, in a session you can watch.</div>`;
+}
+/**
+ * Projenin ana klasörü yok: kendiliğinden seçilmez. Önce projenin oturumlarının açıldığı klasörler önerilir; Settings'te Projects folder varsa
+ * onun altında yeni klasör oluşturmak önerilir (sadece kullanıcı isteyince), yoksa Settings'te belirlemesi sorulur.
+ * War Room paneli, Memory sayfası ve proje sayfası aynı kutuyu kullanır.
+ */
+function homeAsk(p, list) {
+  const rows = list.map((x) => `<div class="home-pick">
+      <span class="home-pick-text"><code title="${esc(x.path)}">${esc(home(x.path))}</code><small>${x.count} ${x.count === 1 ? 'session' : 'sessions'} here${x.owned ? '' : ' · other projects work here too'}</small></span>
+      <button class="btn sm" type="button" data-sethome="${esc(x.path)}" data-pid="${p.id}">Use this</button></div>`).join('');
+  const create = workDir()
+    ? `<button class="btn sm" type="button" data-createfolder="${p.id}">${icon('plus', 'sm')}Create ${esc(home(workDir()))}/${esc(slug(p.name))}…</button>`
+    : `<div class="home-nowd"><span class="dim">To create a new folder, first choose where your projects live.</span><button class="btn sm" type="button" data-act="set-workdir">${icon('gear', 'sm')}Set projects folder in Settings</button></div>`;
+  return `<div class="dim" style="font-size:13.5px">No main folder yet. New sessions start in it and the project’s notes come together there.</div>
+    ${rows ? `<div class="home-picks">${rows}</div>` : ''}${create}
+    <button class="btn sm ghost" type="button" data-act="edit-project" data-id="${p.id}">${icon('folder', 'sm')}${list.length ? 'Another folder…' : 'Pick an existing folder…'}</button>`;
+}
+/** Projenin klasörünü oluştur: Settings → Projects folder'ın altında boş klasör; ad değiştirilebilir, varsa "kullan" diye sorar */
+function sheetCreateFolder(pid, name, exists) {
+  const p = project(pid); if (!p || !workDir()) return;
+  const n = name ?? slug(p.name);
+  openSheet(`${sheetHead('Create project folder', esc(p.name))}
+    <form class="sheet-body" id="cf-form" data-pid="${pid}">
+      <label class="field">Folder
+        <span class="cf-row"><code class="cf-base">${esc(home(workDir()))}/</code><input class="input" id="cf-name" value="${esc(n)}" autocomplete="off" spellcheck="false" required></span>
+        <span class="hint">An empty folder, created only now. Nothing is written inside it. It becomes ${esc(p.name)}’s main folder: new sessions start there and sessions opened there, from any app, belong to the project.</span>
+      </label>
+      ${exists ? `<div class="mem-due">${icon('folder', 'sm')}<span><code>${esc(home(exists))}</code> already exists. Use it as ${esc(p.name)}’s main folder? Nothing inside it changes.</span><button class="btn sm" type="button" data-act="cf-use">Use it</button></div>` : ''}
+    </form>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="cf-form">${icon('plus', 'sm')}Create</button></div>`);
+}
+async function createFolder(pid, useExisting = false) {
+  const name = $('#cf-name')?.value.trim() || '';
+  try {
+    const r = await api(`/api/projects/${pid}/folder`, { method: 'POST', body: { name, use_existing: useExisting } });
+    closeSheet();
+    if (state.projMem) delete state.projMem[pid];
+    state.memOverview && loadMemoryOverview();
+    await refresh();
+    if (state.route === 'project') afterProject();
+    toast(`${home(r.path)} is now ${project(pid)?.name}’s folder. Gather its notes there?`, true, { label: 'Sync', fn: () => sheetSync(pid) });
+  } catch (e) {
+    if (e.status === 409) { sheetCreateFolder(pid, name, e.data?.path || `${workDir()}/${name}`); return; }
+    toast(e.message, false);
+  }
+}
+async function setHome(pid, dir) {
+  try {
+    await api(`/api/projects/${pid}`, { method: 'PATCH', body: { folder: dir } });
+    toast(`${home(dir)} is now ${project(pid)?.name}’s folder`);
+    await refresh();
+    if (state.route === 'project') afterProject();
+    if (state.route === 'memory') loadMemoryOverview();
+  } catch (e) { toast(e.message, false); }
+}
+const PLACE_KIND = { folder: 'Project folder', root: 'In your projects folder', place: 'Added place' };
+/** Projenin yerleri, her yerdeki talimat dosyaları (üst klasörler dahil) ve hangi aracın ortak AGENTS.md'yi gördüğü */
+function placesBody(p, pl) {
+  const rows = pl.places.map((x) => {
+    const h = x.health;
+    const files = h ? h.files.map((f) => `<button class="result note-row" type="button" data-instr="${esc(f.path)}">
+        <span class="ri">${icon('file', 'sm')}</span><span style="min-width:0"><div class="rt">${esc(f.name)}</div><div class="rs"><span>${f.here ? 'in this folder' : esc(home(f.path.slice(0, -f.name.length - 1)))}</span></div></span><span class="rd">Read</span></button>`).join('') : '';
+    const mark = (v) => (v ? `<span class="sees-ok">${icon('check', 'sm')}</span>` : `<span class="sees-no">${icon('x', 'sm')}</span>`);
+    const hasClaude = h?.files.some((f) => f.here && /CLAUDE/.test(f.name));
+    const sees = !h ? '' : h.sees.codex
+      ? `<div class="sees">Shared <code>AGENTS.md</code> read by: Claude ${mark(h.sees.claude)} Codex ${mark(true)} Gemini ${mark(h.sees.gemini)}</div>`
+      : hasClaude ? '<div class="sees dim">No shared <code>AGENTS.md</code> here: only Claude reads these notes.</div>' : '';
+    return `<div class="place">
+      <div class="place-head">${icon(x.kind === 'place' ? 'code' : 'folder', 'sm')}<b title="${esc(x.path)}">${esc(home(x.path))}</b>
+        ${x.branch ? `<span class="r-branch" title="Only branches starting with this">${icon('branch', 'sm')}${esc(x.branch)}…</span>` : ''}
+        <span class="spacer"></span>${x.kind === 'place' ? `<button class="btn sm icon ghost" type="button" data-placedel="${esc(x.path)}" data-branch="${esc(x.branch || '')}" aria-label="Remove this place" title="Remove this place">${icon('x', 'sm')}</button>` : ''}</div>
+      <div class="place-sub">${PLACE_KIND[x.kind]}${x.exists ? '' : ' · created with the first session'}</div>
+      ${files ? `<div class="results">${files}</div>` : x.exists ? '<div class="place-sub dim">No AGENTS.md or CLAUDE.md here.</div>' : ''}
+      ${sees}
+    </div>`;
+  }).join('');
+  // Bu projenin oturumlarının çalıştığı, henüz yer olmayan klasörler: tek dokunuşla eklenir
+  // Kök klasörün kendisi bir projenin yeri olmaz (altındaki her klasör ayrı bir proje)
+  const covered = (d) => d === workDir() || pl.places.some((x) => d === x.path || d.startsWith(`${x.path}/`));
+  const used = [...new Set((state.data?.sessions || []).filter((s) => s.project_id === p.id && s.cwd && home(s.cwd) !== '~').map((s) => s.cwd))].filter((d) => !covered(d)).slice(0, 5);
+  return `${rows || `<div class="dim" style="font-size:13.5px">No places yet. Add the folders and repositories this project works in; sessions opened there, from any app, land here.</div>`}
+    <form class="place-add" id="place-form" data-pid="${p.id}">
+      <input class="input" id="place-path" placeholder="Folder or repository, e.g. ~/code/shop" autocomplete="off" spellcheck="false" aria-label="Folder or repository">
+      ${browseBtn('place-path')}
+      <input class="input" id="place-branch" placeholder="Branch prefix (optional)" autocomplete="off" spellcheck="false" aria-label="Branch prefix">
+      <button class="btn sm" type="submit">${icon('plus', 'sm')}Add place</button>
+    </form>
+    ${used.length ? `<span class="folder-chips">${used.map((d) => `<button type="button" class="chip" data-placefill="${esc(home(d))}" title="Used by sessions in this project">${icon('folder', 'sm')}${esc(base(d) || d)}</button>`).join('')}</span>` : ''}`;
+}
+function viewProject() {
+  const id = state.projectId;
+  const none = id === '__none';
+  const p = none ? null : project(id);
+  if (!none && !p) return `<div class="page"><div class="empty panel">This project no longer exists. <button class="btn sm" type="button" data-act="back-projects">Back to projects</button></div></div>`;
+  const ss = (state.data?.sessions || []).filter((s) => (none ? !s.project_id : s.project_id === id));
+  const active = ss.filter((s) => !s.archived);
+  const archived = ss.filter((s) => s.archived);
+  // War Room görünümü: lacivert pano, oturumlar kart; karta tıklayınca War Room'daki gibi ortada pencere. Sıra sabit: en son açılan önde.
+  const sorted = [...active].sort((a, b) => b.created_at - a.created_at);
+  const folder = p ? suggestedFolder(p.id).path : '';
+  const n = (sts) => active.filter((s) => sts.includes(wrState(s))).length;
+  const stat = (cls, label, c) => `<span class="wr-stat ${cls}${cls === 'need' && c ? ' hot' : ''}"><b>${c}</b><span>${label}</span></span>`;
+  const back = { warroom: 'War Room', office: 'Office', grid: 'Grid', memory: 'Memory', settings: 'Settings' }[state.projBack] || 'Office';
+  return `<div class="wr navy wr-projpage" style="--pc:${p ? p.color : 'var(--dim)'}">
+    <header class="wr-head">
+      <button class="btn sm icon ghost" type="button" data-act="proj-back" aria-label="Back to ${back}" title="Back to ${back}">${icon('back')}</button>
+      <div class="wr-brand"><span class="wr-mark wr-pmark"><span class="pc-dot"></span></span><div><h1>${p ? esc(p.name) : 'No project'}</h1>
+        <small>${active.length} ${active.length === 1 ? 'session' : 'sessions'}${folder ? ` · <span class="mono">${esc(home(folder))}</span>` : ''}</small></div></div>
+      <div class="wr-stats">${stat('need', 'Needs you', n(['need', 'error']))}${stat('working', 'Working', n(['working']))}${stat('unread', 'New reply', n(['unread']))}</div>
+      <span class="wr-acts">
+        ${p ? `${openInButtons(folder)}
+        <button class="btn sm ghost" type="button" data-act="edit-project" data-id="${p.id}">${icon('pencil', 'sm')}Edit</button>
+        <button class="btn sm ghost" type="button" data-act="delete-project" data-id="${p.id}">Delete</button>
+        <button class="btn sm wr-new wr-new-s" type="button" data-act="new-in-project" data-id="${p.id}">${icon('plus', 'sm')}<span>New session</span></button>` : ''}
+      </span>
+      ${p ? `<div class="pa-now wr-pnow" data-now="${p.id}">${nowLine(p.id)}</div>` : ''}
+    </header>
+    <div class="wr-board">
+      <div class="wr-pp">
+        <div class="wr-pp-main by-project">
+          <div class="wr-grid">${sorted.map(wrTile).join('') || `<div class="wr-empty">No sessions in this project yet.</div>`}</div>
+          ${archived.length ? `<details class="arch wr-arch"><summary>Archived · ${archived.length}</summary><div class="wr-grid">${archived.sort((a, b) => b.created_at - a.created_at).map(wrTile).join('')}</div></details>` : ''}
+        </div>
+        <aside class="proj-side wr-pp-side" id="proj-side">${projectSide()}</aside>
+      </div>
+    </div>
+  </div>`;
+}
+async function afterProject() {
+  const id = state.projectId;
+  if (!project(id)) return;
+  try {
+    const [pl, m] = await Promise.all([api(`/api/projects/${id}/places`), api(`/api/projects/${id}/memory`)]);
+    state.places = { pid: id, ...pl };
+    state.projMem = { ...(state.projMem || {}), [id]: m };
+  } catch { return; }
+  paintPlaces();
+}
+function paintPlaces() { if (state.route === 'project') { const el = $('#proj-side'); if (el) el.innerHTML = projectSide(); } }
+
+/** By session: arama + tek düz liste (proje ve model filtresi). Dışarıda açılan oturumlar da burada (kaynağı etiketli). */
+const viewToggle = () => `<div class="seg" role="group" aria-label="Office view">
+  <button type="button" class="${state.officeView === 'project' ? 'on' : ''}" data-oview="project" aria-pressed="${state.officeView === 'project'}">${icon('folder', 'sm')}By project</button>
+  <button type="button" class="${state.officeView === 'session' ? 'on' : ''}" data-oview="session" aria-pressed="${state.officeView === 'session'}">${icon('sessions', 'sm')}By session</button>
+</div>`;
+async function saveProjectOrder(ids) {
+  try { state.data.projects = await api('/api/projects/order', { method: 'PUT', body: { ids } }); state.data.archivedProjects = []; splitProjects(state.data); render(); }
+  catch (e) { toast(e.message, false); }
+}
+async function renameProject(id, name) {
+  const p = project(id); const v = String(name || '').trim();
+  if (!p || !v || v === p.name) { render(); return; }
+  try { await api(`/api/projects/${id}`, { method: 'PATCH', body: { name: v } }); toast(`Renamed to ${v}`); await refresh(); }
+  catch (e) { toast(e.message, false); render(); }
+}
+// Yeniden adlandırma: kutudan çıkınca (Enter da kutudan çıkarır) kaydedilir; değişmediyse bir şey yapılmaz
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('[data-rename]')) renameProject(e.target.dataset.rename, e.target.value); });
+function officeBySession() {
+  const ss = state.data?.sessions || [];
+  const projects = state.data?.projects || [];
+  if (!['all', 'pinned', 'unfiled', 'archived'].includes(state.projFilter) && !project(state.projFilter)) state.projFilter = 'all';
+  const cur = project(state.projFilter);
+  const opt = (k, label, count) => `<option value="${k}" ${state.projFilter === k ? 'selected' : ''}>${label} (${count})</option>`;
+  const live = ss.filter((s) => !s.archived && isCurrent(s)); // sayılar: aktarılan oturumların son sürümü
+  return `<label class="search-big">${icon('search', 'lg')}<input id="q" type="search" placeholder="Search titles, messages and commands…" value="${esc(state.q)}" autocomplete="off" aria-label="Search sessions"></label>
+    <div class="filter-row">
+      <label class="tool-pill proj-filter" style="--pc:${cur ? cur.color : 'var(--dim)'}" title="Show sessions from">${cur ? '<span class="pc-dot"></span>' : icon(state.projFilter === 'pinned' ? 'star' : state.projFilter === 'archived' ? 'archive' : 'folder', 'sm')}<span class="pill-text"></span><select id="proj-filter" aria-label="Project">
+        ${opt('all', 'All sessions', live.length)}
+        ${opt('pinned', 'Pinned', live.filter((s) => s.pinned).length)}
+        ${projects.length ? `<optgroup label="Projects">${projects.map((p) => opt(p.id, esc(p.name), live.filter((s) => s.project_id === p.id).length)).join('')}</optgroup>` : ''}
+        ${projects.length ? opt('unfiled', 'No project', live.filter((s) => !s.project_id).length) : ''}
+        ${opt('archived', 'Archived', ss.filter((s) => s.archived).length)}
+      </select></label>
+      <div class="seg" role="group" aria-label="Model">${[['all', 'All models'], ['claude', 'Claude'], ['openai', 'ChatGPT'], ...['gemini', 'kimi'].filter((p) => state.data?.accounts?.some((a) => a.provider === p)).map((p) => [p, PROVIDERS[p].name])].map(([k, l]) => `<button type="button" class="${state.provFilter === k ? 'on' : ''}" data-pfilter="${k}">${l}</button>`).join('')}</div>
+      <span class="muted" id="result-count" style="font-size:13px"></span>
+      ${orgBtn(ss.filter((s) => !s.project_id && !s.archived).length)}
+    </div>
+    <div class="results" id="results">${state.lastResults || '<div class="loading">Loading…</div>'}</div>`;
+}
+
+/** Sıfırlanma zamanı: bugünse saat, değilse gün + saat; geçmişte kaldıysa boş. */
+function fmtReset(t) {
+  if (!t) return '';
+  const ms = t < 1e12 ? t * 1000 : t;
+  if (ms < Date.now()) return '';
+  const d = new Date(ms);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+}
+const LIMIT_STATUS = { allowed: 'Within limit', allowed_warning: 'Close to the limit', rejected: 'Limit reached' };
+
+function accountCapacity(a) {
+  const st = state.acctStatus[a.id];
+  const p = a.limits?.five_hour;
+  const w = a.limits?.seven_day;
+  const pct = (x) => (x?.utilization != null ? Math.min(100, Math.round(x.utilization * 100)) : null);
+  const pu = pct(p);
+  const wu = pct(w);
+  let foot;
+  if (a.auth === 'api') {
+    const cost = state.data?.stats?.costTodayByAccount?.[a.id] || 0;
+    foot = `${st && !st.ok ? st.detail : 'Pay as you go'} · $${cost.toFixed(2)} today`;
+  } else if (pu != null) {
+    const r = fmtReset(p.resetsAt);
+    foot = `5-hour window${r ? ` · resets ${r}` : ''}${wu != null ? ` · weekly ${wu}%` : ''}`;
+  } else if (p?.status) {
+    // Claude yüzdeyi sadece limite yaklaşınca gönderiyor; o zamana kadar durum + sıfırlanma
+    const r = fmtReset(p.resetsAt);
+    foot = `${LIMIT_STATUS[p.status] || p.status}${r ? ` · 5-hour window resets ${r}` : ''}`;
+  } else {
+    foot = st ? (st.ok ? 'Signed in · usage shows after the first session' : st.detail) : 'Checking…';
+  }
+  return `<div class="cap">
+    <div class="cap-head">${provChip(a.id)}<span class="num muted" style="font-size:12.5px">${pu != null ? `${pu}%` : ''}</span></div>
+    ${pu != null ? `<div class="bar ${pu > 80 ? 'warn' : ''}"><i style="width:${Math.max(pu, 1)}%"></i></div>` : ''}
+    <div class="cap-foot"><span>${esc(foot)}</span></div>
+  </div>`;
+}
+
+function viewOffice() {
+  const d = state.data;
+  if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
+  const ss = d.sessions;
+  const running = ss.filter((s) => s.live === 'running');
+  const waiting = ss.filter(isWaiting);
+  const v = state.officeView;
+  const accounts = d.accounts.filter((a) => a.enabled);
+  return `<div class="page page-wide page-office">
+    <section class="hero hero-clean">
+      <h1><svg class="hero-logo only-mobile" aria-hidden="true"><use href="#logo"/></svg>Office</h1>
+      <div class="hero-acts">
+        <button class="btn hero-btn hero-search hide-mobile" type="button" data-act="search" title="Search sessions"${v === 'session' ? ' style="display:none"' : ''}>${icon('search', 'sm')}<span>Search sessions, messages, commands</span><kbd>⌘K</kbd></button>
+        <button class="btn hero-btn" type="button" data-act="new-project">${icon('folder', 'sm')}New project</button>
+        <button class="btn hero-btn primary hide-mobile" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
+      </div>
+      <div class="hero-chips">
+        <span><b>${running.length}</b> working</span>
+        <span><b>${waiting.length}</b> waiting on you</span>
+        ${ss.some(s=>!s.archived&&effStatus(s)==='limited')?`<span class="status limited">${icon('clock','sm')}<b>${ss.filter(s=>!s.archived&&effStatus(s)==='limited').length}</b> limit reached</span>`:''}
+        <span class="hide-mobile"><b>${d.stats.doneToday}</b> sessions today</span>
+        <span><b>$${d.stats.apiCostToday.toFixed(2)}</b> API today</span>
+      </div>
+    </section>
+    <div class="office">
+      <div class="office-main ${v === 'session' ? 'om-session' : 'om-project'}">
+        <div class="view-toggle">${viewToggle()}</div>
+        ${waiting.length ? `<section class="attention">
+          <div class="section-title"><h2>Waiting on you</h2><span class="meta">${waiting.length}</span></div>
+          ${waiting.map((s) => `<div class="att-row ${s.status === 'error' && s.live !== 'waiting' ? 'error' : ''}">
+            <span class="att-icon">${icon(s.live === 'waiting' ? 'hand' : 'alert', 'lg')}</span>
+            <div class="att-body"><b>${esc(s.title)}</b><span class="att-cmd">${esc(s.last)}</span><span>${provChip(s.account_id)}</span></div>
+            <div class="att-actions"><button class="btn sm ${s.live === 'waiting' ? 'primary' : ''}" type="button" data-session="${s.id}">${s.live === 'waiting' ? 'Review' : 'Open'}</button></div>
+          </div>`).join('')}
+        </section>` : ''}
+        ${v === 'project' ? officeByProject(ss) : officeBySession()}
+      </div>
+      <aside class="office-side">
+        <div class="section-title side-title"><h2>Status</h2></div>
+        <section class="panel panel-pad" style="display:grid;gap:14px">
+          <div class="section-title"><h2>Account capacity</h2><span class="spacer"></span><button class="btn sm ghost" type="button" data-go="connections">Manage</button></div>
+          <div class="cap-list" id="cap-list">${accounts.map(accountCapacity).join('')}</div>
+        </section>
+        <section class="panel panel-pad bg-panel" style="display:grid;gap:14px">
+          <div class="section-title"><h2>Background</h2><span class="meta">running on this Mac</span></div>
+          <div class="bg-list" id="bg-list">${backgroundList()}</div>
+        </section>
+        <section class="panel panel-pad pv-panel" style="display:grid;gap:14px">
+          <div class="section-title"><h2>Previews</h2><span class="meta">dev servers on this Mac</span></div>
+          <div class="pv-list" id="pv-list">${previewList()}</div>
+        </section>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// ---------- Önizlemeler (localhost'taki geliştirme sunucuları, telefondan) ----------
+function timeLeft(t) {
+  const m = Math.max(0, Math.round((t - Date.now()) / 60000));
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
+function previewList() {
+  const pv = state.previews;
+  if (!pv) return '<div class="dim">Looking for dev servers…</div>';
+  if (!pv.tailscale) return '<div class="dim">Tailscale is not connected on this Mac, so previews cannot reach your phone.</div>';
+  if (!pv.items.length) return '<div class="dim pv-none">No dev servers running. Start one (for example <code>npm run dev</code>) and it shows up here.</div>';
+  return pv.items.map((p) => `<div class="pv-row">
+    <span class="n"><b>${esc(p.name)}</b><small>:${p.port} · ${esc(home(p.cwd))}</small>
+      ${p.open ? `<small class="pv-on">Shared with your devices · closes in ${timeLeft(p.until)}</small>` : p.direct ? '<small class="pv-on">Already reachable over Tailscale</small>' : ''}</span>
+    <span class="pv-acts">
+      ${p.url ? `<a class="btn sm primary" href="${esc(p.url)}" target="_blank" rel="noopener">Open</a>` : `<button class="btn sm" type="button" data-pv-open="${p.port}">Share</button>`}
+      ${p.open ? `<button class="btn sm ghost" type="button" data-pv-close="${p.port}" title="Stop sharing with your devices">Unshare</button>` : ''}
+      <button class="btn sm ghost" type="button" data-pv-kill="${p.port}" title="Stop it on this Mac">Stop</button>
+    </span>
+  </div>`).join('');
+}
+// ---------- Arka plan: Claude Code'un bıraktığı işler, açık Claude Code / Codex'ler, oturumlar, servisler ----------
+function dur(sec) {
+  if (sec >= 86400) return `${Math.floor(sec / 86400)} d`;
+  if (sec >= 3600) return `${Math.floor(sec / 3600)} h`;
+  return `${Math.max(1, Math.floor(sec / 60))} min`;
+}
+const baseName = (p) => (p ? p.split('/').filter(Boolean).pop() || '~' : '');
+const stopBtn = (attr, label = 'Stop') => `<button class="btn sm ghost" type="button" ${attr}>${label}</button>`;
+/** Sade liste: önce durdurulabilen şeyler (Claude Code'un açık bıraktığı işler, servisler), en altta tek satırlık özetler. */
+function backgroundList() {
+  const b = state.background;
+  if (!b) return '<div class="dim">Looking…</div>';
+  const items = [];
+  // Claude Code'un başlatıp açık bıraktığı işler (çoğu geliştirme sunucusu)
+  for (const t of b.tasks) {
+    const ended = /ended/.test(t.from);
+    items.push(`<div class="bg-item">
+      <span class="bg-dot ${ended ? 'warn' : ''}"></span>
+      <div class="bg-text"><b>${esc(baseName(t.cwd) || t.name)}</b> <span class="bg-what">${esc(t.name)}</span>
+        <small>${dur(t.age)} · started by Claude Code${ended ? ' (that session has ended)' : ''}</small></div>
+      ${stopBtn(`data-bgstop="${t.pid}" title="${esc(t.command)}"`)}</div>`);
+  }
+  // Run ile AI Office'in başlattığı komutlar (AI Office kapanınca durur)
+  for (const r of b.runs || []) {
+    items.push(`<div class="bg-item"><span class="bg-dot"></span>
+      <div class="bg-text"><b>${esc(r.name)}</b> <span class="bg-what">${esc(r.project || baseName(r.cwd))}</span>
+        <small>${runAge(r)} · Started by AI Office · Run${r.port ? ` · port ${r.port}` : ''}</small></div>
+      ${stopBtn(`data-runstop="${r.id}" title="${esc(r.command)}"`)}</div>`);
+  }
+  // Servisler (Mac açılınca başlayanlar)
+  for (const x of b.services) {
+    const extra = x.self ? `${b.sessions.length} ${b.sessions.length === 1 ? 'session' : 'sessions'} open` : '';
+    items.push(`<div class="bg-item">
+      <span class="bg-dot ${x.running ? '' : 'off'}"></span>
+      <div class="bg-text"><b>${esc(x.name)}</b> <span class="bg-what">${x.self ? 'this app' : 'service'}</span>
+        <small>${x.running ? `running · up ${dur(x.age)}` : 'stopped'}${extra ? ` · ${extra}` : ''}</small></div>
+      ${x.self ? '' : x.running ? stopBtn(`data-svc="${x.label}" data-svc-act="stop"`) : stopBtn(`data-svc="${x.label}" data-svc-act="start"`, 'Start')}</div>`);
+  }
+  // Özetler: başka yerlerde açık Claude Code / Codex, zamanlanmış işler
+  const counts = new Map();
+  for (const r of b.running.filter((r) => r.where !== 'AI Office')) { const k = r.where === 'ChatGPT desktop' ? 'ChatGPT' : r.where; counts.set(k, (counts.get(k) || 0) + 1); }
+  const sched = b.scheduled || [];
+  return `${items.join('')}
+    <div class="bg-sum">
+      <div><b>Also open</b> ${counts.size ? [...counts.entries()].map(([k, n]) => `${esc(k)} ${n}`).join(' · ') : 'nothing else'}</div>
+      <div><b>Scheduled</b> ${sched.length ? sched.map((x) => `${esc(x.name.replace(/^com\.google\.GoogleUpdater\.wake$/, 'Google updater'))} (${esc(x.schedule)}${x.by ? `, by ${esc(x.by)}` : ''})`).join(' · ') : 'none'}</div>
+    </div>`;
+}
+let backgroundAt = 0;
+async function loadBackground(force) {
+  if (!force && Date.now() - backgroundAt < 10000) return;
+  backgroundAt = Date.now();
+  try { state.background = await api('/api/background'); } catch { return; }
+  const el = $('#bg-list'); if (el) el.innerHTML = backgroundList();
+  renderNow();
+}
+
+let previewsAt = 0;
+async function loadPreviews(force) {
+  if (!force && Date.now() - previewsAt < 10000) return;
+  previewsAt = Date.now();
+  try { state.previews = await api('/api/previews'); } catch { return; }
+  const el = $('#pv-list'); if (el) el.innerHTML = previewList();
+  paintOvTidy();
+  renderSessionPreviews();
+}
+/** Oturumla ilgili önizlemeler: geliştirme sunucusunun klasörü oturum klasörünün içinde ya da tersi (ev klasörü sayılmaz). */
+function sessionPreviews(s) {
+  const cwd = s?.cwd;
+  if (!cwd || home(cwd) === '~' || !state.previews?.tailscale) return [];
+  return (state.previews.items || []).filter((p) => p.cwd === cwd || p.cwd.startsWith(`${cwd}/`) || cwd.startsWith(`${p.cwd}/`));
+}
+function renderSessionPreviews() {
+  const el = $('#s-previews'); if (!el || !state.current) return;
+  el.innerHTML = sessionPreviews(state.current).map((p) => (p.url
+    ? `<a class="tool-pill pv-pill on" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open ${esc(p.name)} (:${p.port})">${icon('globe', 'sm')}Preview · ${esc(p.name)}</a>`
+    : `<button class="tool-pill pv-pill" type="button" data-pv-open="${p.port}" title="Share ${esc(p.name)} (:${p.port}) with your devices for 4 hours">${icon('globe', 'sm')}Share preview · ${esc(p.name)}</button>`)).join('');
+}
+
+async function loadStatuses() {
+  for (const a of state.data?.accounts || []) {
+    if (state.acctStatus[a.id]) continue;
+    state.acctStatus[a.id] = null;
+    api(`/api/accounts/${a.id}/status`).then((st) => {
+      state.acctStatus[a.id] = st;
+      // Office'te sadece kapasite kutusu güncellenir (arama kutusu ve liste yerinde kalsın)
+      if (state.route === 'office') { const el = $('#cap-list'); if (el) el.innerHTML = (state.data?.accounts || []).filter((x) => x.enabled).map(accountCapacity).join(''); }
+      if (state.route === 'connections') render();
+      if (state.route === 'home') paintOvLimits();
+    }).catch(() => {});
+  }
+}
+
+// ---------- By session: arama ve liste ----------
+function filterSessions(list) {
+  const f = state.projFilter;
+  let items = state.provFilter === 'all' ? list : list.filter((s) => s.provider === state.provFilter);
+  items = items.filter((s) => (f === 'archived' ? s.archived : !s.archived));
+  if (!state.q.trim() && f !== 'archived') items = items.filter(isCurrent); // eski sürümler sadece aramada (içerikleri bulunabilsin)
+  if (f === 'pinned') items = items.filter((s) => s.pinned);
+  else if (f === 'unfiled') items = items.filter((s) => !s.project_id);
+  else if (!['all', 'archived'].includes(f)) items = items.filter((s) => s.project_id === f);
+  return items.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+}
+let searchTimer = null;
+async function afterSessions() {
+  const inp = $('#q');
+  if (state.focusSearch && inp) { inp.focus(); state.focusSearch = false; }
+  await runSearch();
+}
+async function runSearch() {
+  // Arama yoksa liste eldeki veriden hemen (beklemeden) çizilir
+  const list = state.q.trim() ? await api(`/api/sessions?q=${encodeURIComponent(state.q.trim())}`).catch(() => []) : (state.data?.sessions || []);
+  const items = filterSessions(list);
+  const el = $('#results'); if (!el) return;
+  $('#result-count').textContent = `${items.length} ${items.length === 1 ? 'session' : 'sessions'}`;
+  const emptyText = state.q ? `No sessions match “${esc(state.q)}”.`
+    : state.projFilter === 'pinned' ? 'Nothing pinned yet. Use the star on a session to keep it here.'
+      : state.projFilter === 'archived' ? 'No archived sessions.'
+        : project(state.projFilter) ? 'No sessions in this project yet. Open a session and pick this project in its header, or choose it when you start a new one.'
+          : 'No sessions yet.';
+  el.innerHTML = state.lastResults = items.map(sessionRow).join('') || `<div class="empty panel">${emptyText}</div>`;
+}
+
+/** Oturum satırı (By session, proje listeleri): tek satır başlık, altında proje · mod · dal · son mesaj; düğmeler üstüne gelince */
+function sessionRow(s, { badge = false, proj = true } = {}) {
+  const st = effStatus(s);
+  const text = s.match ? esc(s.match.snippet).replace(/\[\[/g, '<mark>').replace(/\]\]/g, '</mark>') : esc(s.last || '');
+  return `<div class="srow row${isWaiting(s) ? ' is-waiting' : ''}${s.archived ? ' archived' : ''}" role="button" tabindex="0" data-session="${s.id}"${cmpAttr(s)}>
+    ${provMark(s.provider)}
+    <span class="sr-main">
+      <span class="sr-l1">${badge && isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : ''}<a class="row-link" href="#session-${s.id}">${esc(s.title)}</a>${st === 'idle' || st === 'closed' ? '' : statusPill(st)}</span>
+      <span class="sr-l2">${proj ? projTag(s.project_id) : ''}<span class="sr-mode">${esc(modeLabel(s))}</span>${movedTag(s)}${cmpTag(s)}${originTag(s)}${branchTag(s)}${text ? `<span class="sr-msg">${text}</span>` : ''}</span>
+    </span>
+    <span class="sr-end"><span class="sr-when">${ago(s.updated_at)}</span>${cardActs(s)}</span>
+  </div>`;
+}
+
+// ---------- Oturum rafı: aynı anda yürüyen oturumlar arasında geçiş ----------
+// "Baktım" bilgisi cihazda: oturumun son değişikliği, sen ona en son baktığından yeniyse okunmamış sayılır.
+const seenStored = (() => { try { return JSON.parse(store.get('aio-seen') || 'null'); } catch { return null; } })();
+state.seen = seenStored || {};
+state.seenReady = !!seenStored;
+// Yarım kalan mesajlar cihazda saklanır: oturumdan çıkınca, sayfa yenilenince ya da bölmede de kaybolmaz; gönderince silinir
+state.drafts = new Map(Object.entries((() => { try { return JSON.parse(store.get('aio-drafts') || '{}'); } catch { return {}; } })()));
+let draftsTimer = null;
+const writeDrafts = () => store.set('aio-drafts', JSON.stringify(Object.fromEntries([...state.drafts].slice(-50))));
+const saveDrafts = (now = false) => { clearTimeout(draftsTimer); if (now) writeDrafts(); else draftsTimer = setTimeout(writeDrafts, 300); };
+// Silme hemen yazılır: War Room penceresi gönderince çerçeveyi hemen kaldırıyor, bekleyen kayıt hiç çalışmazsa eski taslak geri geliyordu
+function setDraft(id, text) { if (!id) return; const keep = !!String(text || '').trim(); if (keep) state.drafts.set(id, text); else state.drafts.delete(id); saveDrafts(!keep); }
+// Başka sekme ya da bölme taslak yazdıysa burada da güncel olsun
+window.addEventListener('storage', (e) => { if (e.key === 'aio-drafts') try { state.drafts = new Map(Object.entries(JSON.parse(e.newValue || '{}'))); } catch { /* bozuk */ } });
+state.railMore = 0; // Recent'e eklenen eski oturum sayısı (Show more)
+const saveSeen = () => store.set('aio-seen', JSON.stringify(state.seen));
+/** İlk açılışta (ya da ilk kez görülen oturumda) mevcut hal "görüldü" sayılır; sadece bundan sonraki değişiklikler okunmamış olur */
+function baselineSeen() {
+  let changed = false;
+  for (const s of state.data?.sessions || []) if (!(s.id in state.seen)) { state.seen[s.id] = s.schedule_id ? s.created_at : s.updated_at; changed = true; } // görevin cevabı (Always) okunmamış görünsün
+  state.seenReady = true;
+  if (changed) saveSeen();
+}
+function markSeen(id) {
+  const s = state.data?.sessions.find((x) => x.id === id);
+  state.seen[id] = Math.max(Date.now(), s?.updated_at || 0);
+  saveSeen();
+}
+const inPane = (id) => (state.route === 'grid' && state.grid.slice(0, state.gridN).includes(id)) || (['warroom', 'project'].includes(state.route) && state.wrOpen === id);
+// Ekranda açık olan: oturum sayfası (state.sessionId oturumdan çıkınca da kalıyor, o yüzden sayfaya bakılır), Grid bölmesi ya da War Room penceresi
+const onScreen = (id) => (state.route === 'session' && state.sessionId === id) || inPane(id);
+const isUnread = (s) => !onScreen(s.id) && s.live !== 'running' && s.updated_at > Math.max(state.seen[s.id] || 0, s.seen_at || 0) + 2000; // seen_at: "Only if it needs me" ile biten görev
+// Bölmeler (ve diğer sekmeler) "gördüm" bilgisini yazınca burada da güncel olsun
+window.addEventListener('storage', (e) => {
+  if (e.key !== 'aio-seen') return;
+  try { state.seen = JSON.parse(e.newValue || '{}'); } catch { return; }
+  paintRail();
+  if (state.route === 'grid' && $('#panes')) paintGridChrome();
+});
+/** Rafdaki oturumlar: seni bekleyenler (onay, hata, yeni cevap), çalışanlar, son kullanılanlar */
+function railGroups() {
+  const cur = state.sessionId;
+  const recent = Date.now() - 6 * 3600 * 1000;
+  const ss = (state.data?.sessions || []).filter((s) => !s.archived && (isCurrent(s) || s.id === cur));
+  // Working: çalışanlar ve seni bekleyenler (onay, hata; "Needs you" rozetiyle en üstte). Yeni cevap gelenler Recent'te kalır.
+  const working = ss.filter((s) => isWaiting(s) || s.live === 'running');
+  const rest = ss.filter((s) => !working.includes(s) && (s.id === cur || s.pinned || isUnread(s) || s.updated_at > recent));
+  const byTime = (a, b) => b.updated_at - a.updated_at;
+  // Recent: son 6 saat + sabitlenenler + açık oturum (en fazla 12); "Show more" ile daha eskiler 10'ar 10'ar eklenir
+  const recentList = rest.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || byTime(a, b)).slice(0, 12);
+  const older = ss.filter((s) => !working.includes(s) && !recentList.includes(s)).sort(byTime);
+  const urgency = (s) => (s.live === 'waiting' ? 0 : isWaiting(s) ? 1 : 2);
+  return [
+    { key: 'working', title: 'Working', list: working.sort((a, b) => urgency(a) - urgency(b) || byTime(a, b)) },
+    { key: 'recent', title: 'Recent', list: [...recentList, ...older.slice(0, state.railMore)], more: older.length > state.railMore },
+  ].filter((g) => g.list.length || g.more);
+}
+const railOrder = () => railGroups().flatMap((g) => g.list);
+function railState(s) {
+  if (s.live === 'waiting') return ['waiting', 'Needs approval'];
+  if (isWaiting(s)) return ['error', 'Error'];
+  if (s.live === 'running') return ['running', 'Working…'];
+  if (isUnread(s)) return ['unread', 'New reply'];
+  return ['', ago(s.updated_at)];
+}
+function railBody() {
+  // Ctrl+1…9 kısayolları çalışmaya devam eder; numaralar rafta yazmaz (kullanıcı kararı 2026-10-27)
+  return `<button class="btn sm rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>` + railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map((s) => {
+    const [cls, label] = railState(s);
+    const p = project(s.project_id);
+    return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--dim)'}">
+      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}${esc(label)}${p ? ` · ${esc(p.name)}` : ''}</small></span></button>`;
+  }).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
+}
+/** Telefon ve dar ekran: başlığın altında yatay şerit (sadece en az iki oturum varsa) */
+function stripBody() {
+  const list = railOrder();
+  if (list.length < 2) return '';
+  return list.map((s) => { const [cls] = railState(s); return `<button class="strip-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}">${cls ? `<span class="rail-dot ${cls}"></span>` : ''}<span class="strip-t">${esc(s.title)}</span></button>`; }).join('');
+}
+function paintRail() {
+  if (state.route !== 'session') return;
+  const r = $('#rail'); if (r) { const y = r.scrollTop; r.innerHTML = railBody(); r.scrollTop = y; }
+  const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
+}
+function switchSession(id) {
+  if (!id || id === state.sessionId) return;
+  const ta = $('#composer-text');
+  if (ta && state.sessionId) setDraft(state.sessionId, ta.value);
+  go('session', { session: id, replace: true });
+}
+
+// ---------- 4'lü görünüm: dört oturum yan yana; her bölme tek oturumluk bir çerçeve (onay, akış, mesaj kutusu aynen çalışır) ----------
+state.gridN = store.get('aio-grid-n') === '2' ? 2 : 4;
+const gridSlots = () => [0, 1, 2, 3].slice(0, state.gridN);
+state.grid = (() => { try { const g = JSON.parse(store.get('aio-grid') || '[]'); return [0, 1, 2, 3].map((i) => g[i] || null); } catch { return [null, null, null, null]; } })();
+const saveGrid = () => store.set('aio-grid', JSON.stringify(state.grid));
+const gridSession = (id) => (id ? state.data?.sessions.find((x) => x.id === id) : null);
+/** Boş bölmeleri seni bekleyen, çalışan ve son oturumlarla doldur */
+function fillGrid() {
+  const queue = railOrder().map((s) => s.id).filter((id) => !state.grid.slice(0, state.gridN).includes(id));
+  state.grid = state.grid.map((id, i) => (i >= state.gridN ? id : id && gridSession(id) ? id : queue.shift() || null));
+  saveGrid();
+}
+function paneOptions(sel) {
+  const order = railOrder();
+  const rest = (state.data?.sessions || []).filter((s) => !s.archived && !order.includes(s)).slice(0, 40);
+  const opt = (s) => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.title)}</option>`;
+  return `<option value="">Pick a session…</option>${order.length ? `<optgroup label="Active">${order.map(opt).join('')}</optgroup>` : ''}${rest.length ? `<optgroup label="Older">${rest.map(opt).join('')}</optgroup>` : ''}`;
+}
+function paneBar(i) {
+  const id = state.grid[i];
+  const s = gridSession(id);
+  // War Room görünümü: durum, kartlardaki gibi renkli ışık + büyük harf etiket; çalışırken çubuğun altında tarama çizgisi
+  const st = s ? wrState(s) : '';
+  return `${s ? provMark(s.provider) : icon('panes', 'sm')}
+    <label class="tool-pill pane-pick" title="${esc(s?.title || 'Pick a session')}"><span class="pill-text"></span><select data-panepick="${i}" aria-label="Session in pane ${i + 1}">${paneOptions(id)}</select></label>
+    ${s ? `<span class="wr-st pane-st pane-${st}"><i></i>${WR[st]}</span><span class="wr-age">${ago(s.updated_at)}</span>${st === 'working' ? '<span class="pane-scan"></span>' : ''}` : ''}
+    <span class="spacer"></span>
+    ${s ? `<button class="btn sm icon ghost" type="button" data-paneopen="${s.id}" aria-label="Open full screen" title="Open full screen">${icon('panel', 'sm')}</button>
+      <button class="btn sm icon ghost" type="button" data-paneclear="${i}" aria-label="Empty this pane" title="Empty this pane">${icon('x', 'sm')}</button>` : ''}`;
+}
+function paneBody(i) {
+  const s = gridSession(state.grid[i]);
+  if (s) return `<iframe class="pane-frame" data-sid="${s.id}" src="/?pane=1#session-${s.id}" title="${esc(s.title)}"></iframe>`;
+  const quick = railOrder().filter((x) => !state.grid.includes(x.id)).slice(0, 4);
+  return `<div class="pane-empty"><p>Pick a session for this pane.</p>${quick.map((x) => `<button class="btn sm" type="button" data-panefill="${i}" data-id="${x.id}">${provMark(x.provider)}<span>${esc(x.title)}</span></button>`).join('')}</div>`;
+}
+function viewGrid() {
+  if (!state.grid.slice(0, state.gridN).some((id) => gridSession(id))) fillGrid();
+  return `<div class="grid-page wr navy wr-gridpage">
+    <div class="grid-head wr-head">
+      <button class="btn sm icon ghost" type="button" data-act="grid-exit" aria-label="Exit grid" title="Exit grid">${icon('back', 'sm')}</button>
+      <div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1>Grid</h1><small>${state.gridN} sessions side by side</small></div></div>
+      <div class="seg" role="group" aria-label="Panes">${[2, 4].map((n) => `<button type="button" class="${state.gridN === n ? 'on' : ''}" data-gridn="${n}" aria-pressed="${state.gridN === n}">${n}</button>`).join('')}</div>
+      <span class="spacer"></span>
+      ${(state.data?.projects || []).length ? `<label class="tool-pill grid-proj" title="Fill the panes with a project's latest sessions">${icon('folder', 'sm')}<span class="pill-text"></span><select data-gridproj aria-label="Load a project's latest sessions">
+        <option value="">Load a project…</option>${(state.data?.projects || []).map((p) => { const n = (state.data?.sessions || []).filter((s) => !s.archived && s.project_id === p.id).length; return n ? `<option value="${p.id}">${esc(p.name)} (${n})</option>` : ''; }).join('')}
+      </select></label>` : ''}
+      <button class="btn sm" type="button" data-act="grid-fill" title="Put sessions that need you, are working or were used recently into the empty panes">Fill empty panes</button></div>
+    <div class="panes n${state.gridN}" id="panes">${gridSlots().map((i) => `<section class="pane" data-pane="${i}"><div class="pane-bar" id="pane-bar-${i}">${paneBar(i)}</div><div class="pane-body" id="pane-body-${i}">${paneBody(i)}</div></section>`).join('')}</div>
+  </div>`;
+}
+/** Bir projenin son oturumlarını bölmelere yükler (en son güncellenen önce); oturumu az olan projede kalan bölmeler boşalır */
+function loadProjectIntoGrid(pid) {
+  const p = project(pid); if (!p) return;
+  const list = (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s) && s.project_id === pid).sort((a, b) => b.updated_at - a.updated_at).slice(0, state.gridN);
+  gridSlots().forEach((i) => { state.grid[i] = list[i]?.id || null; });
+  saveGrid();
+  render();
+  regridStream();
+  toast(`${list.length} ${list.length === 1 ? 'session' : 'sessions'} from ${p.name}`);
+}
+/** Sadece üst çubuklar (durum, seçici); çerçeveler yeniden yüklenmez */
+function paintGridChrome() {
+  for (const i of gridSlots()) {
+    const bar = $(`#pane-bar-${i}`); if (bar) bar.innerHTML = paneBar(i);
+    if (!state.grid[i]) { const body = $(`#pane-body-${i}`); if (body) body.innerHTML = paneBody(i); }
+  }
+  syncPills($('#panes'));
+}
+function setPane(i, id) {
+  const other = state.grid.indexOf(id);
+  if (id && other !== -1 && other !== i) { state.grid[other] = state.grid[i]; } // zaten başka bölmedeyse yer değiştir
+  state.grid[i] = id || null;
+  saveGrid();
+  regridStream();
+  for (const j of new Set([i, other].filter((x) => x >= 0 && x < state.gridN))) {
+    const bar = $(`#pane-bar-${j}`); if (bar) bar.innerHTML = paneBar(j);
+    const body = $(`#pane-body-${j}`); if (body) body.innerHTML = paneBody(j);
+  }
+  syncPills($('#panes'));
+  regridStream();
+}
+
+/** Bölmelerin olayları tek bağlantıdan: bölmeler kaydolur (oturum + son gördüğü seq), olaylar ilgili bölmeye iletilir */
+state.gridSubs = new Map();
+let gridCtrl = null, gridTimer = null;
+const FRAME_ROUTES = ['grid', 'warroom', 'project', 'compare']; // project: proje sayfasındaki kartlar da War Room penceresini açar
+function stopGridStream() { gridCtrl?.abort(); gridCtrl = null; }
+function regridStream() { clearTimeout(gridTimer); gridTimer = setTimeout(openGridStream, 150); }
+async function openGridStream() {
+  stopGridStream();
+  // Çerçeveler: Grid'de bölmeler, War Room'da ortadaki pencere
+  const shown = new Set(state.route === 'grid' ? state.grid.slice(0, state.gridN).filter(Boolean) : state.route === 'compare' ? cmpFrameIds() : state.wrOpen ? [state.wrOpen] : []);
+  for (const id of state.gridSubs.keys()) if (!shown.has(id)) state.gridSubs.delete(id);
+  if (!FRAME_ROUTES.includes(state.route) || !state.gridSubs.size) return;
+  const ctrl = new AbortController();
+  gridCtrl = ctrl;
+  let delay = 1000;
+  while (!ctrl.signal.aborted && FRAME_ROUTES.includes(state.route)) {
+    const q = [...state.gridSubs].map(([id, after]) => `${id}:${after}`).join(',');
+    try {
+      await sse(`/api/streams?s=${encodeURIComponent(q)}`, ({ sid, ev }) => {
+        if (ev.seq && ev.kind !== 'permission') state.gridSubs.set(sid, Math.max(state.gridSubs.get(sid) || 0, ev.seq));
+        for (const f of document.querySelectorAll(`iframe.pane-frame[data-sid="${sid}"]`)) f.contentWindow?.postMessage({ type: 'pane-event', sid, ev }, location.origin);
+      }, ctrl.signal);
+      delay = 1000;
+    } catch { if (ctrl.signal.aborted) return; }
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, 15000);
+  }
+}
+window.addEventListener('message', (e) => {
+  if (EMBED || e.origin !== location.origin) return;
+  const f = [...document.querySelectorAll('iframe.pane-frame')].find((x) => x.contentWindow === e.source);
+  if (!f) return;
+  // War Room penceresi: çerçevede Esc ya da gönderim (ayar açıksa) pencereyi kapatır
+  if (f.classList.contains('wr-frame') && f.dataset.sid === state.wrOpen) {
+    if (e.data?.type === 'pane-escape') { wrClose(); return; }
+    if (e.data?.type === 'pane-moved' && e.data.id) { const id = e.data.id; refresh().then(() => { if (state.wrOpen) wrOpenSession(id); }); return; }
+    if (e.data?.type === 'pane-sent') { if (state.wrAutoClose) { const s = gridSession(state.wrOpen); wrClose(); toast(`Sent to “${s?.title || 'session'}”`); } return; }
+  }
+  if (e.data?.type !== 'pane-stream' || f.dataset.sid !== e.data.id) return;
+  state.gridSubs.set(e.data.id, Math.max(state.gridSubs.get(e.data.id) || 0, Number(e.data.after) || 0));
+  regridStream();
+});
+
+// ---------- War Room: bütün oturumlar tek panoda; kutuya tıklayınca oturum ortadaki pencerede açılır (Grid bölmesiyle aynı çerçeve) ----------
+// Soldaki menüde seçili olan: 'latest' (varsayılan), 'all' (tüm projeler), proje id'si ya da '__none'. Üstteki Latest/Project seçici bu menüye taşındı.
+state.wrProj = ({ daily: 'later', all: 'latest' })[store.get('aio-wr-sel')] || store.get('aio-wr-sel') || 'latest'; // Daily denemesi kalktı: yine Later; All projects kalktı (2026-11-21): Latest
+state.wrLatestN = 10;
+state.wrFilter = 'all'; state.wrQ = ''; state.wrOpen = null; state.wrMore = new Set(); state.wrLog = null;
+state.wrAutoClose = store.get('aio-wr-autoclose') !== '0';
+const WR = { need: 'Needs you', error: 'Error', working: 'Working', unread: 'New reply', idle: 'Idle' };
+const WR_RANK = { need: 0, error: 1, working: 2, unread: 3, idle: 4 };
+function wrState(s) {
+  if (s.live === 'waiting') return 'need';
+  if (isWaiting(s)) return 'error';
+  if (s.live === 'running') return 'working';
+  if (isUnread(s)) return 'unread';
+  return 'idle';
+}
+const wrIn = (s, f) => f === 'all' || (f === 'need' ? ['need', 'error'].includes(wrState(s)) : wrState(s) === f);
+function wrLine(s, st) {
+  if (st === 'need') return s.act?.startsWith('Needs approval') ? s.act : 'Needs approval';
+  if (st === 'working') return s.act || 'Working…';
+  if (st === 'error') return s.act?.startsWith('Error') ? s.act : s.last || 'Stopped with an error';
+  return s.last || '';
+}
+// Aktarılan oturumların sadece son sürümü (eski sürümlere oturumun içindeki sürüm seçiciden gidilir)
+const wrSessions = () => (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s));
+// War Room → Archived: arşivlenenler (diğer listelerde yok, aramada var); en son değişen önde, üstteki arama kutusu burada da süzer
+const wrArchived = () => {
+  const q = state.wrQ.trim().toLocaleLowerCase('tr');
+  return (state.data?.sessions || []).filter((s) => s.archived)
+    .filter((s) => !q || [s.title, project(s.project_id)?.name, s.cwd, s.last].join(' ').toLocaleLowerCase('tr').includes(q))
+    .sort((a, b) => b.updated_at - a.updated_at);
+};
+function wrList() {
+  const q = state.wrQ.trim().toLocaleLowerCase('tr');
+  return wrSessions()
+    .filter((s) => wrIn(s, state.wrFilter))
+    .filter((s) => !q || [s.title, project(s.project_id)?.name, s.cwd, s.last, s.model, acct(s.account_id)?.label].join(' ').toLocaleLowerCase('tr').includes(q))
+    .sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at);
+}
+/**
+ * Latest: en son güncellenen en önde (kullanıcı kararı 2026-10-26; proje sırası yok). İlk 10, "Show more" ile +10.
+ * Arama ya da filtre varken sınır yok (eşleşen hepsi, aynı sırayla).
+ */
+function wrLatest(list) {
+  const all = !!state.wrQ || state.wrFilter !== 'all';
+  const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
+  return all ? { shown: sorted, more: 0 } : { shown: sorted.slice(0, state.wrLatestN), more: Math.max(0, sorted.length - state.wrLatestN) };
+}
+function wrTile(s) {
+  const st = wrState(s), p = project(s.project_id), a = acct(s.account_id);
+  const model = s.model ? modelName(s.account_id, s.model) : '';
+  return `<button class="wr-tile wr-${st}" type="button" data-wr="${s.id}"${cmpAttr(s)} title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--line)'}">
+    <span class="wr-top"><span class="wr-st"><i></i>${WR[st]}</span>${versionTag(s)}${movedTag(s)}${cmpTag(s)}${qTag(s)}${s.schedule_id ? `<span class="wr-sched-tag" title="Started by a scheduled task">${icon('timer', 'sm')}</span>` : ''}<span class="wr-mv" role="button" data-wrbig="${s.id}" title="Open full size" aria-label="Open full size">${icon('maximize', 'sm')}</span><span class="wr-mv wr-mv2" role="button" data-wrmove="${s.id}" title="Rename, change or remove the project, pin or archive" aria-label="Edit session">${icon('pencil', 'sm')}</span><span class="wr-age">${esc(ago(s.updated_at)).replace(/ ago$/, '<span class="wr-ago"> ago</span>')}</span></span>
+    <span class="wr-proj" style="--pc:${p ? p.color : 'var(--dim)'}"><i></i>${esc(p ? p.name : 'No project')}</span>
+    <span class="wr-title">${esc(s.title || 'Untitled')}</span>
+    <span class="wr-line">${esc(wrLine(s, st))}</span>
+    ${st === 'need' ? wrAsk(s) : ''}
+    <span class="wr-dir" title="${esc(s.cwd || '')}">${icon(s.mode === 'chat' ? 'chat' : 'folder', 'sm')}<span>${s.mode === 'chat' ? 'Chat · no folder' : esc(home(s.cwd) || '~').replace(/\//g, '/<wbr>')}</span></span>
+    <span class="wr-meta">${cmpMeta(s) || `${provMark(s.provider)}<span>${esc(a?.label || PROVIDERS[s.provider]?.name || '')}</span>${model ? `<span>${esc(model)}</span>` : ''}`}</span>
+  </button>`;
+}
+/** Kartta pencere açmadan onay: Allow · Always · Deny (Codex'te Always yok); seçenekli soru pencerede cevaplanır */
+function wrAsk(s) {
+  const a = s.ask;
+  if (!a) return '';
+  const n = s.pending > 1 ? `<span class="wr-ask-n">1/${s.pending}</span>` : '';
+  if (a.choice) return `<span class="wr-ask"><span class="wr-ab" role="button">Answer</span>${n}</span>`;
+  const b = (k, label) => `<span class="wr-ab wr-ab-${k}" role="button" data-wrask="${k}" data-sid="${s.id}" data-req="${esc(a.reqId)}">${label}</span>`;
+  return `<span class="wr-ask">${b('allow', 'Allow')}${s.provider === 'openai' ? '' : b('always', 'Always')}${b('deny', 'Deny')}${n}</span>`;
+}
+// Karttaki onay düğmeleri kartı açmasın; cevap mevcut /permission ucuyla gider
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-wrask]');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const row = b.closest('.wr-ask');
+  if (row.classList.contains('busy')) return;
+  row.classList.add('busy');
+  const k = b.dataset.wrask, s = gridSession(b.dataset.sid);
+  try {
+    const r = await api(`/api/sessions/${b.dataset.sid}/permission`, { method: 'POST', body: { reqId: b.dataset.req, allow: k !== 'deny', always: k === 'always' } });
+    if (!r.ok) throw new Error('Already answered');
+    toast(`${{ allow: 'Allowed', always: 'Allowed for this session', deny: 'Denied' }[k]} · ${s?.title || 'session'}`);
+  } catch (er) { toast(er.status === 404 ? 'This approval was already answered' : er.message, false); }
+  refresh().catch(() => {}); // kart yeni durumuyla (Working ya da sıradaki onay) yeniden çizilir
+}, true);
+const wrSec = (key, title, color, list, extra = '', more = 0) => `<section class="wr-sec">
+  <div class="wr-sec-h"><i style="background:${color}"></i><span class="wr-sec-t" title="${esc(title)}">${esc(title)}</span><span class="n">${list.length + more}</span>${extra}</div>
+  <div class="wr-grid">${list.map(wrTile).join('')}${more ? `<button class="wr-more" type="button" data-wrmore="${esc(key)}">Show ${more} more</button>` : ''}</div></section>`;
+function wrBoard() {
+  const list = wrList();
+  // Solda Channels'taki gibi menü: Latest, All projects (hepsi başlıklarıyla) ya da tek proje.
+  // Sıra sabit (durum değişince yer değişmez): projeler ve proje içindeki oturumlar en son açılan önde, projesizler en sonda.
+  return wrProjectView(list);
+}
+/** Projeler en son açılan önde (eşitlikte ada göre); projesiz oturum varsa en sonda '__none' */
+function wrProjectKeys() {
+  // Elle sıralandıysa o sıra (Channels ile ortak); sırası olmayan (yeni açılan) projeler en başta, en yeni önde
+  const ps = [...(state.data?.projects || [])].sort((a, b) => (a.sort_order != null) - (b.sort_order != null) || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.created_at - a.created_at || a.name.localeCompare(b.name)).map((p) => p.id);
+  return wrSessions().some((s) => !project(s.project_id)) ? [...ps, '__none'] : ps;
+}
+const wrInProject = (ss, k) => ss.filter((s) => (k === '__none' ? !project(s.project_id) : s.project_id === k));
+const WR_VIEWS = ['latest', 'list', 'archived', 'todo', 'later', 'scheduled']; // 'all' (All projects) kalktı
+// Push'lanmamış iş: projenin depolarında commit'lenmemiş dosya / uzağa gitmemiş commit (sunucu dakikada bir tarar, sadece okur)
+state.gitState = null; state.gitAt = 0;
+function loadGitState() {
+  if (Date.now() - state.gitAt < 60_000) return;
+  state.gitAt = Date.now();
+  api('/api/git-state').then((r) => {
+    const before = JSON.stringify(state.gitState); state.gitState = r;
+    if (before !== JSON.stringify(r)) paintOvTidy();
+    if (before === JSON.stringify(r) || state.route !== 'warroom') return;
+    const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+    const g = $('#wr-gitwarn'); if (g && project(state.wrProj)) g.innerHTML = gitWarn(state.wrProj);
+  }).catch(() => {});
+}
+const gitText = (r) => [r.dirty ? `${r.dirty} ${r.dirty === 1 ? 'file' : 'files'} not committed` : '', r.unpushed ? `${r.unpushed} ${r.unpushed === 1 ? 'commit' : 'commits'} not pushed` : ''].filter(Boolean).join(' · ');
+const gitDot = (pid) => { const l = state.gitState?.[pid]; return l?.length ? `<span class="git-dot" title="${esc(l.map((r) => `${base(r.root)}: ${gitText(r)}`).join('\n'))}"></span>` : ''; };
+/** Proje panelinde: bekleyen işi olan her depo için turuncu satır (klasörü VS Code / Terminal ile açılabilir) */
+function gitWarn(pid) {
+  const l = state.gitState?.[pid] || [];
+  return l.map((r) => `<div class="git-warn">${icon('branch', 'sm')}<span><b title="${esc(home(r.root))}">${esc(base(r.root))}</b>${r.branch && r.branch !== 'HEAD' ? ` <small>${esc(r.branch)}</small>` : ''}<br>${esc(gitText(r))}<br><button class="btn sm git-act" type="button" data-gitcommit="${esc(r.root)}" data-pid="${esc(pid)}" data-push="${r.dirty ? '' : '1'}" title="Opens New session in this folder with the request written; nothing runs until you press Start">${icon(r.dirty ? 'check' : 'send', 'sm')}${r.dirty ? 'Commit' : 'Push'}</button></span>
+    <span class="wr-ps-open"><button class="btn sm icon ghost" type="button" data-openin="vscode" data-path="${esc(r.root)}" title="Open in VS Code" aria-label="Open in VS Code">${icon('code', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="terminal" data-path="${esc(r.root)}" title="Open in Terminal" aria-label="Open in Terminal">${icon('terminal', 'sm')}</button><button class="btn sm icon ghost" type="button" data-gitdismiss="${esc(r.root)}" data-sig="${esc(r.sig)}" title="Hide until this repository changes" aria-label="Hide">${icon('x', 'sm')}</button></span></div>`).join('');
+}
+/**
+ * Commit (ya da sadece push): New session penceresi o depoda, proje seçili, istek mesaj kutusunda yazılı açılır.
+ * Start'a basılmadan hiçbir şey çalışmaz; hesap ve model kullanıcının seçimi (commit/push sadece kullanıcı isteyince kuralı).
+ */
+function gitCommit(root, pid, pushOnly) {
+  saveDraft();
+  Object.assign(draft, { project: project(pid) ? pid : '', mode: 'agent', cwd: home(root), cwdTouched: true, title: '',
+    text: pushOnly ? `Push the commits in ${base(root)} that are not on the remote yet. Tell me what you pushed.`
+      : `Review the uncommitted changes in ${base(root)}, write a commit message, commit and push. Show me the message before committing.` });
+  closeSheet(); sheetNew();
+}
+/** Uyarıyı gizle: depo aynı kaldıkça gizli (sunucuda, bütün cihazlarda); yeni değişiklik ya da commit gelince yine çıkar. Undo'lu. */
+async function gitDismiss(root, sig) {
+  const set = async (v) => { await api('/api/git-state/dismiss', { method: 'POST', body: { root, sig: v } }); state.gitAt = 0; loadGitState(); };
+  try {
+    for (const k in state.gitState || {}) { state.gitState[k] = state.gitState[k].filter((r) => r.root !== root); if (!state.gitState[k].length) delete state.gitState[k]; }
+    const g = $('#wr-gitwarn'); if (g && project(state.wrProj)) g.innerHTML = gitWarn(state.wrProj);
+    const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+    await set(sig);
+    toast(`Hidden until ${base(root)} changes`, true, { label: 'Undo', fn: () => set(null).catch((e) => toast(e.message, false)) });
+  } catch (e) { toast(e.message, false); }
+}
+/** Sol sütundaki menü: Latest, All projects, projeler (düzenleme modunda yeniden adlandırma ve sıralama) */
+function wrNav() {
+  loadGitState();
+  const keys = wrProjectKeys();
+  if (!WR_VIEWS.includes(state.wrProj) && !keys.includes(state.wrProj)) state.wrProj = 'latest';
+  const sel = state.wrProj;
+  const all = wrSessions();
+  // Durum rozetleri (bekleyen, çalışan, yeni cevap) sadece projelerin yanında; Latest / All sessions / All projects'te sadece sayı
+  // (yoksa tek bir çalışan oturum menüdeki her satırı yeşil yakıyordu; toplamlar zaten üstteki sayaçlarda)
+  const badges = (ss, plain = false) => {
+    if (plain) return `<em>${ss.length}</em>`;
+    const n = ss.filter((s) => ['need', 'error'].includes(wrState(s))).length, r = ss.filter((s) => wrState(s) === 'working').length, u = ss.filter((s) => wrState(s) === 'unread').length;
+    return `${n ? `<span class="needs-badge" title="${n} need you">${n}</span>` : ''}${r ? `<span class="run-badge" title="${r} working">${r}</span>` : ''}${u && !n ? '<span class="rail-dot unread" title="New reply"></span>' : ''}<em>${ss.length}</em>`;
+  };
+  const item = (k, label, lead, ss) => `<button type="button" class="wr-pj-item ${sel === k ? 'on' : ''}" data-wrproj="${esc(k)}" aria-pressed="${sel === k}">${lead}<span class="ch-name">${esc(label)}</span>${gitDot(k)}<span class="ch-n">${badges(ss, WR_VIEWS.includes(k))}</span></button>`;
+  return `<nav class="wr-pj-nav" aria-label="Projects">
+    ${item('latest', 'Latest', icon('clock', 'sm'), wrLatest(all).shown)}
+    ${item('list', 'All sessions', icon('sessions', 'sm'), all)}
+    ${item('archived', 'Archived', icon('archive', 'sm'), (state.data?.sessions || []).filter((s) => s.archived))}
+    ${item('todo', 'To-do', icon('todo', 'sm'), (loadTodos(), todoOpen()))}
+    ${item('later', 'Later', icon('pin', 'sm'), laterItems())}
+    ${item('scheduled', 'Scheduled', icon('timer', 'sm'), (loadSchedules(), schOn()))}
+    <div class="wr-pj-title ch-title-row">Projects<button class="btn sm icon ghost wr-newproj" type="button" data-act="new-project" aria-label="New project" title="New project">${icon('plus', 'sm')}</button><button class="btn sm icon ghost ch-edit-btn ${state.wrEdit ? 'on' : ''}" type="button" data-wredit aria-label="${state.wrEdit ? 'Done' : 'Reorder and rename projects'}" title="${state.wrEdit ? 'Done' : 'Reorder and rename projects'}">${state.wrEdit ? icon('check', 'sm') : icon('pencil', 'sm')}</button></div>
+    ${state.wrEdit ? (() => { const real = keys.filter((k) => k !== '__none'); return real.map((k, i) => { const p = project(k); return `<div class="ch-edit wr-pj-edit" draggable="true" data-wrdrag="${k}">
+        <span class="ch-grip" aria-hidden="true">⋮⋮</span><span class="pc-dot" style="--pc:${p.color}"></span>
+        <input class="input ch-rename" id="wr-ren-${k}" value="${esc(p.name)}" data-rename="${k}" maxlength="60" aria-label="Project name">
+        <button class="btn sm icon ghost" type="button" data-wrpmove="-1" data-pid="${k}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
+        <button class="btn sm icon ghost" type="button" data-wrpmove="1" data-pid="${k}" ${i === real.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
+        <button class="btn sm icon ghost" type="button" data-wrparch="${k}" aria-label="Archive ${esc(p.name)}" title="Archive project (comes back by itself when a new session starts there)">${icon('archive', 'sm')}</button>
+        <button class="btn sm icon ghost wr-pdel" type="button" data-wrpdel="${k}" aria-label="Delete ${esc(p.name)}" title="Delete project (its sessions and files stay)">${icon('trash', 'sm')}</button></div>`; }).join(''); })()
+      : keys.map((k) => { const p = project(k); return item(k, p ? p.name : 'No project', `<span class="pc-dot" style="--pc:${p ? p.color : 'var(--dim)'}"></span>`, wrInProject(all, k)); }).join('')}
+  </nav>`;
+}
+async function archiveProject(id, on) {
+  const p = project(id);
+  if (!p) return;
+  if (!on) (state.unarchiving ||= new Set()).add(id);
+  try { await api(`/api/projects/${id}/archive`, { method: 'POST', body: { on } }); } catch (er) { toast(er.message, false); return; }
+  if (on && state.wrProj === id) { state.wrProj = 'latest'; store.set('aio-wr-sel', 'latest'); }
+  await refresh();
+  if (on) toast(`${p.name} archived. Find it in War Room → Archived; it comes back by itself when a new session starts there.`, true, { label: 'Undo', fn: () => archiveProject(id, false) });
+  else toast(`${p.name} is back in the lists`);
+}
+function wrProjectView(list) {
+  const keys = wrProjectKeys();
+  if (!WR_VIEWS.includes(state.wrProj) && !keys.includes(state.wrProj)) state.wrProj = 'latest';
+  const sel = state.wrProj;
+  // All sessions: yukarıdan aşağı liste (başlık, mesaj ve komutlarda arama; proje ve model filtresi)
+  if (sel === 'list') return `<div class="wr-pj-main wr-list">${officeBySession()}</div>`;
+  if (sel === 'later') return `<div class="wr-pj-main wr-later" id="wr-later">${laterView()}</div>`;
+  if (sel === 'todo') return `<div class="wr-pj-main wr-later wr-todo" id="wr-todo">${todoView()}</div>`;
+  if (sel === 'scheduled') return `<div class="wr-pj-main wr-later wr-sched" id="wr-sched">${schView()}</div>`;
+  const byNew = (a, b) => b.created_at - a.created_at;
+  const section = (k, cap) => {
+    const g = wrInProject(list, k);
+    if (!g.length && sel === 'all') return '';
+    const p = project(k);
+    const n = (sts) => g.filter((s) => sts.includes(wrState(s))).length;
+    const mini = [[n(['need', 'error']), '#f0a64a', 'need you'], [n(['working']), 'var(--ok)', 'working'], [n(['unread']), '#8fb0ff', 'new']].filter((x) => x[0]).map(([c, col, l]) => `<span style="color:${col}">${c} ${l}</span>`).join('');
+    // İlk oturumlar + daha eskilerden seni bekleyen/çalışan olanlar (yerlerinde); gerisi "Show more"
+    const sorted = [...g].sort(byNew);
+    const every = state.wrMore.has(k) || state.wrQ;
+    const shown = every ? sorted : sorted.filter((s, i) => i < cap || wrState(s) !== 'idle');
+    const dir = p && sel === k ? (project(k)?.home?.path || null) : null; // tek proje seçiliyken: klasörünü aç
+    const openBtns = dir ? [['vscode', 'code', 'VS Code'], ['terminal', 'terminal', 'Terminal'], ['finder', 'folder', 'Finder']].map(([app, ic, label]) => `<button class="wr-sec-add wr-sec-open" type="button" data-openin="${app}" data-path="${esc(dir)}" title="Open ${esc(home(dir))} in ${label}" aria-label="Open in ${label}">${icon(ic, 'sm')}<span class="lbl">${label}</span></button>`).join('') : '';
+    const add = p ? `<button class="wr-sec-add" type="button" data-act="new-in-project" data-id="${p.id}" title="New session in ${esc(p.name)}">${icon('plus', 'sm')}New session</button>${openBtns}${dir ? runMenuBtn(p.id) : ''}` : '';
+    return wrSec(k, p ? p.name : 'No project', p ? p.color : 'var(--dim)', shown, `<span class="mini">${mini}</span>${add}`, sorted.length - shown.length);
+  };
+  const latest = () => {
+    const { shown, more } = wrLatest(list);
+    if (!shown.length) return '';
+    return `<section class="wr-sec"><div class="wr-sec-h"><i style="background:var(--ok)"></i>Latest<span class="n">${shown.length}</span></div>
+      <div class="wr-grid">${shown.map(wrTile).join('')}${more ? `<button class="wr-more" type="button" data-wrlatest>Show ${Math.min(10, more)} more</button>` : ''}</div></section>`;
+  };
+  const archived = () => {
+    const g = wrArchived(), aps = state.data?.archivedProjects || [];
+    const projs = aps.length ? `<section class="wr-sec"><div class="wr-sec-h"><i style="background:var(--dim)"></i>Projects<span class="n">${aps.length}</span></div>
+      <div class="wr-arch-projs">${aps.map((p) => { const n = (state.data?.sessions || []).filter((s) => s.project_id === p.id).length; return `<div class="wr-arch-proj"><span class="pc-dot" style="--pc:${p.color}"></span><b>${esc(p.name)}</b><span class="muted">${n} ${n === 1 ? 'session' : 'sessions'} · archived ${ago(p.archived_at)}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-wrpunarch="${p.id}">${icon('archive', 'sm')}Unarchive</button></div>`; }).join('')}</div></section>` : '';
+    return projs + (g.length ? `<section class="wr-sec"><div class="wr-sec-h"><i style="background:var(--dim)"></i>Archived<span class="n">${g.length}</span></div>
+      <p class="wr-arch-note">Hidden from the other lists, still in search. Unarchive from the pencil.</p>
+      <div class="wr-grid">${g.map(wrTile).join('')}</div></section>` : '');
+  };
+  const body = sel === 'archived' ? archived() : sel === 'latest' ? latest() : sel === 'all' ? keys.map((k) => section(k, 8)).join('') : section(sel, 24); // tek proje seçiliyken ilk 24 oturum
+  // Tek proje seçiliyken: hafızası eşitlenmemişse öneri (yeni oturum penceresindekiyle aynı). Geniş ekranda gizli: durum sağdaki panelde
+  const due = project(sel) ? `<div id="wr-memdue">${wrMemDue(sel)}</div>` : '';
+  const main = `<div class="wr-pj-main by-${sel === 'latest' ? 'latest' : 'project'}">${due}${body || `<div class="wr-empty">${state.wrQ || (state.wrFilter !== 'all' && sel !== 'archived') ? 'No sessions match.' : sel === 'archived' ? 'Nothing archived. Archive a session from its pencil; it moves here.' : 'No sessions yet.'}</div>`}</div>`;
+  // Deneme: tek proje seçiliyken sağda proje sayfasındaki panelin kısa hali (hafıza ve yerler)
+  return project(sel) ? `<div class="wr-pp wr-pj-split">${main}<aside class="wr-pp-side wr-pj-side" id="wr-pj-side">${wrProjSide(sel)}</aside></div>` : main;
+}
+/**
+ * War Room'da seçili projenin yan paneli (sadece okur). Üstte projenin klasörü (tam yol, VS Code / Terminal; yoksa seç ya da oluştur),
+ * altında Memory: notu olan klasörler. Klasör bağlama (Places) panelde yok: kullanıcı kararı, gerekirse proje sayfasında.
+ */
+function wrProjSide(pid) {
+  const p = project(pid); if (!p) return '';
+  const m = projMemFor(pid, () => { const el = $('#wr-pj-side'); if (el && state.route === 'warroom' && state.wrProj === pid) keepPanelScroll(el, () => { el.innerHTML = wrProjSide(pid); }); });
+  const main = m?.main || p.home?.path || null;
+  const folders = (m?.folders || []).filter((f) => f.claude.length || f.instr.length);
+  // Klasörler açılıp kapanır (ana klasör açık gelir); açıkken tam yol ve her dosya ayrı tıklanır. Açık olanlar yeniden çizimde korunur.
+  const open = (state.wrPsOpen ||= {})[pid] ||= new Set(main ? [main] : []);
+  const file = (x) => `<button class="wr-ps-file" type="button" data-instr="${esc(x.path)}" title="${esc(home(x.path))}">${icon('file', 'sm')}<span>${esc(x.name)}</span><small>${ago(x.mtime)}</small></button>`;
+  const row = (f) => {
+    const meta = [f.claude.length ? `Claude memory · ${f.claude.length}` : '', ...f.instr.map((x) => x.name)].filter(Boolean).join(' · ');
+    const on = open.has(f.dir);
+    return `<div class="wr-ps-folder ${on ? 'open' : ''}"><button class="wr-ps-row" type="button" data-psfold="${esc(f.dir)}" aria-expanded="${on}" title="${esc(home(f.dir))}">
+        <span class="wr-ps-path"><i class="wr-ps-chev" aria-hidden="true"></i><b>${esc(f.home ? '~' : base(f.dir))}</b>${f.main ? '<span class="mem-main">main</span>' : ''}</span><small>${esc(meta)}${f.home ? ' · every topic' : f.shared ? ' · mostly other work' : ''}</small></button>
+      ${on ? `<div class="wr-ps-files">${f.home ? '' : `<code class="wr-ps-full">${esc(home(f.dir))}</code>`}${f.claude.length ? `<div class="wr-ps-sub">Claude memory · <span title="${esc(home(path_dir(f.claude[0].path)))}">~/.claude/…/memory</span></div>${f.claude.map(file).join('')}` : ''}${f.instr.length ? `${f.claude.length ? '<div class="wr-ps-sub">In the folder</div>' : ''}${f.instr.map(file).join('')}` : ''}</div>` : ''}</div>`;
+  };
+  // Projenin klasörü: tam yol + aç düğmeleri; henüz oluşturulmadıysa Create; hiç yoksa seç/oluştur kutusu
+  const missing = !!main && m?.main_exists === false;
+  const rootBox = !m ? '<div class="dim">Loading…</div>' : !main ? `<div class="home-ask">${homeAsk(p, m.suggest || [])}</div>`
+    : `<div class="wr-ps-root-row"><code class="wr-ps-rootpath" title="${esc(main)}">${esc(home(main))}</code>${missing
+      ? `<button class="btn sm" type="button" data-createfolder="${pid}">${icon('plus', 'sm')}Create</button>`
+      : `<span class="wr-ps-open"><button class="btn sm icon ghost" type="button" data-openin="vscode" data-path="${esc(main)}" title="Open in VS Code" aria-label="Open in VS Code">${icon('code', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="terminal" data-path="${esc(main)}" title="Open in Terminal" aria-label="Open in Terminal">${icon('terminal', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="finder" data-path="${esc(main)}" title="Show in Finder" aria-label="Show in Finder">${icon('folder', 'sm')}</button></span>`}</div>
+      ${missing ? '<div class="dim" style="font-size:12px">Not created yet: it is made with the first session there, or now.</div>' : ''}`;
+  return `<div id="wr-runbox">${runBox(pid)}</div>${laterBox(pid)}<section class="panel panel-pad proj-box wr-ps">
+      <div class="section-title"><h2>Project folder</h2></div>
+      ${rootBox}
+      <div id="wr-gitwarn">${gitWarn(pid)}</div>
+      <div id="wr-sk-line" data-pid="${esc(pid)}">${skillsLine(pid)}</div>
+    </section>
+    <section class="panel panel-pad proj-box wr-ps">
+      <div class="section-title"><h2>Memory</h2><span class="spacer"></span>${folders.length ? `<button class="btn sm ghost ask-min" type="button" data-askmem="${pid}" title="Ask this project’s memory">${icon('sparkles', 'sm')}Ask</button>` : ''}${main ? `<button class="btn sm ${m?.new_since ? '' : 'ghost'}" type="button" data-sync="${pid}">${icon('refresh', 'sm')}Sync</button>` : ''}</div>
+      ${!m ? '<div class="dim">Loading…</div>' : `${main ? `<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>` : ''}<div class="wr-ps-list">${folders.map(row).join('') || '<div class="dim" style="font-size:13px">No notes yet.</div>'}</div>`}
+    </section>`;
+}
+const path_dir = (p) => String(p).replace(/\/[^/]*$/, '');
+
+// ---------- Later: sonraya bırakılan işler ----------
+// Asıl liste projelerin not dosyalarındaki "## Later" bölümleri (sunucu okur). Ajanlar oraya kendileri yazar (genel kurallardaki tek satırla,
+// kullanıcı "Turn on" derse); burada sadece gösterilir, Start ile yeni oturum açılır, eklemek/silmek dosyaya yazar (Undo'lu).
+state.later = null; state.laterAt = 0;
+const laterItems = () => (state.later?.items || []).filter((it) => !state.data?.archivedProjects?.some((p) => p.id === it.project_id));
+function loadLater(force = false) {
+  if (!force && Date.now() - state.laterAt < 20_000) return;
+  state.laterAt = Date.now();
+  api('/api/later').then((r) => {
+    state.later = r;
+    paintOvTidy();
+    if (state.route !== 'warroom') return;
+    const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+    const v = $('#later-list'); if (v && !v.contains(document.activeElement)) v.innerHTML = laterList();
+    const side = $('#wr-pj-side'); if (side && project(state.wrProj)) keepPanelScroll(side, () => { side.innerHTML = wrProjSide(state.wrProj); });
+  }).catch((e) => { state.laterErr = e.status === 404 ? 'Restart AI Office to see this list (the running server is older than this page).' : e.message; const v = $('#later-list'); if (v) v.innerHTML = laterList(); });
+}
+/** Genel kurala eklenebilecek araçlar: bağlı hesabı olanlar */
+const laterTools = () => { const pv = new Set((state.data?.accounts || []).filter((a) => a.enabled).map((a) => a.provider)); return (state.later?.rule || []).filter((r) => pv.has({ Claude: 'claude', Codex: 'openai', Gemini: 'gemini' }[r.tool])); };
+const laterRow = (it, compact = false) => { const i = laterItems().indexOf(it); return `<div class="later-row">${compact ? '' : '<span class="later-bul" aria-hidden="true"></span>'}<span class="later-t" title="${esc(it.text)}">${esc(it.text)}</span><span class="later-acts">
+  <button class="btn sm ghost ${compact ? 'icon' : ''}" type="button" data-laterstart="${i}" title="Start a session on this" aria-label="Start">${icon('play', 'sm')}${compact ? '' : 'Start'}</button>
+  <button class="btn sm icon ghost" type="button" data-laterdel="${i}" title="Remove from ${esc(home(it.file))}" aria-label="Remove">${icon('trash', 'sm')}</button></span></div>`; };
+const laterAddRow = (pid) => `<form class="later-add" data-lateradd="${pid || ''}"><input class="input" name="t" maxlength="300" placeholder="Add something for later…" autocomplete="off">${pid ? '' : `<select class="input" name="p" aria-label="Project">${(state.data?.projects || []).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>`}<button class="btn sm" type="submit">Add</button></form>`;
+function laterRuleNote() {
+  const tools = laterTools();
+  if (!state.later || !tools.length) return '';
+  const on = tools.filter((t) => t.on).length;
+  if (tools.some((t) => t.on && !t.current)) return `<div class="later-on"><span>There is a newer version of the rule (for example, items are now written in your language).</span><button class="btn sm primary" type="button" data-act="later-rule">Update</button></div>`;
+  return on ? `<p class="later-note">Your agents add things here on their own. <button class="linkish" type="button" data-act="later-rule">Change</button></p>`
+    : `<div class="later-on"><span>Let your agents add what you leave for later here, on their own.</span><button class="btn sm primary" type="button" data-act="later-rule">Turn on</button></div>`;
+}
+// ---------- War Room → Later: projelerin "## Later" maddeleri, projeye göre; üstte arama (iş bitince ajan satırı siler) ----------
+state.laterQ = '';
+const foldText = (x) => String(x || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i');
+const laterHit = (text) => { const w = foldText(state.laterQ).split(/\s+/).filter(Boolean); const t = foldText(text); return w.every((x) => t.includes(x)); };
+function laterView() {
+  loadLater();
+  return `<div class="later-page">
+    <label class="later-search">${icon('search', 'sm')}<input class="input" id="later-q" type="search" placeholder="Search later…" value="${esc(state.laterQ)}" autocomplete="off" aria-label="Search later"></label>
+    <div id="later-list">${laterList()}</div>
+  </div>`;
+}
+function laterList() {
+  if (!state.later) return state.laterErr ? `<p class="wr-empty">${esc(state.laterErr)}</p>` : '<div class="dim">Loading…</div>';
+  const items = laterItems().filter((x) => !state.laterQ || laterHit(x.text));
+  const groups = wrProjectKeys().filter((k) => k !== '__none').map((k) => [k, items.filter((x) => x.project_id === k)]).filter(([, g]) => g.length);
+  return `${state.laterQ ? '' : laterRuleNote()}
+    ${groups.map(([k, g]) => { const p = project(k); return `<div class="later-proj" style="--pc:${p.color}"><div class="later-ph"><span class="pc-dot"></span>${esc(p.name)}</div><div class="later-list">${g.map((x) => laterRow(x)).join('')}</div></div>`; }).join('')
+      || `<p class="dim later-empty">${state.laterQ ? 'Nothing matches.' : 'Nothing left for later.'}</p>`}
+    ${state.laterQ || !(state.data?.projects || []).length ? '' : laterAddRow(null)}`;
+}
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'later-q') return;
+  state.laterQ = e.target.value.trim();
+  const l = $('#later-list'); if (l) l.innerHTML = laterList();
+});
+function laterBox(pid) {
+  loadLater();
+  if (!state.later) return ''; // liste gelmeden boş kutu gösterme
+  const g = laterItems().filter((x) => x.project_id === pid);
+  const off = laterTools().length && !laterTools().some((t) => t.on);
+  return `<section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Later</h2>${g.length ? `<span class="n">${g.length}</span>` : ''}<span class="spacer"></span><button class="btn sm ghost later-all" type="button" data-wrproj="later" title="Everything left for later, in every project">All${icon('back', 'sm')}</button></div>
+    ${g.length ? `<div class="later-list later-scroll">${g.map((x) => laterRow(x, true)).join('')}</div>` : `<p class="later-note">Nothing left for later in this project.${off ? ' <button class="linkish" type="button" data-act="later-rule">Let agents add here</button>' : ''}</p>`}${laterAddRow(pid)}</section>`;
+}
+/** Dosyaya yazılan bir değişikliği geri al (yedekten) */
+const undoFile = (r) => api('/api/places/file/undo', { method: 'POST', body: { path: r.path, mtime: r.mtime, backup: r.backup } });
+async function laterAdd(form) {
+  const text = form.t.value.trim(); if (!text) return;
+  const pid = form.dataset.lateradd || form.p?.value;
+  try {
+    const r = await api('/api/later', { method: 'POST', body: { project_id: pid, text } });
+    form.t.value = '';
+    loadLater(true);
+    toast(`Added to ${home(r.path)}`, true, { label: 'Undo', fn: async () => { try { await undoFile(r); loadLater(true); } catch (e) { toast(e.message, false); } } });
+  } catch (e) { toast(e.message, false); }
+}
+async function laterRemove(i) {
+  const it = laterItems()[i]; if (!it) return;
+  try {
+    const r = await api('/api/later/remove', { method: 'POST', body: { project_id: it.project_id, file: it.file, text: it.text } });
+    loadLater(true);
+    toast('Removed', true, { label: 'Undo', fn: async () => { try { await undoFile(r); loadLater(true); } catch (e) { toast(e.message, false); } } });
+  } catch (e) { toast(e.message, false); loadLater(true); }
+}
+/** Start: yeni oturum, proje seçili, iş mesaj kutusunda. Madde listede kalır; iş bitince ajan (ya da sen) siler. */
+function laterStart(i) {
+  const it = laterItems()[i]; if (!it) return;
+  draft.project = it.project_id; draft.cwdTouched = false; draft.text = it.text; draft.title = '';
+  closeSheet(); sheetNew();
+}
+function sheetLaterRule() {
+  const tools = laterTools();
+  const anyOn = tools.some((t) => t.on);
+  openSheet(`${sheetHead('Later', 'Let your agents add what you leave for later')}
+    <div class="sheet-body">
+      <p style="margin:0">Adds this to your general rules, which every session reads. Agents then keep a “## Later” list in each project’s notes, and it shows up here.</p>
+      <pre class="later-rule">${esc(state.later?.rule_text || '')}</pre>
+      <div class="field">Add it for
+        ${tools.map((t) => `<label class="check"><input type="checkbox" data-ruletool="${t.tool}" checked><span><b>${esc(t.tool)}</b><small>${esc(home(t.path))}${t.on ? (t.current ? ' · already on' : ' · on, older text: updates it') : ''}</small></span></label>`).join('')}
+      </div>
+      <p class="muted" style="margin:0">Only this block is added; the rest of the file stays as it is. You can undo right after, or turn it off here later.</p>
+    </div>
+    <div class="sheet-foot">${anyOn ? '<button class="btn ghost" type="button" data-act="later-rule-off">Turn off</button><span class="spacer"></span>' : ''}<button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="later-rule-on">Turn on</button></div>`);
+}
+async function laterRule(on) {
+  const tools = on ? [...document.querySelectorAll('[data-ruletool]')].filter((c) => c.checked).map((c) => c.dataset.ruletool) : laterTools().filter((t) => t.on).map((t) => t.tool);
+  try {
+    const r = await api('/api/later/rule', { method: 'POST', body: { on, tools } });
+    closeSheet(); loadLater(true);
+    if (!r.changed.length) { toast('Nothing to change'); return; }
+    toast(on ? `Turned on in ${r.changed.map((x) => home(x.path)).join(', ')}` : 'Turned off', true, { label: 'Undo', fn: async () => { try { for (const x of r.changed) await undoFile(x); loadLater(true); } catch (e) { toast(e.message, false); } } });
+  } catch (e) { toast(e.message, false); }
+}
+// ---------- To-do: kullanıcının kendi basit işleri (sadece elle; ajanlar yazmaz, Later'dan ayrı) ----------
+// AI Office'in veritabanında (`/api/todos`). War Room → To-do tam liste, Home'da kutu, her sayfadan hızlı ekleme (menüdeki düğme, T tuşu, telefonda More).
+// Yıldızlı (önemli) maddeler açıkların en üstünde. Kutucuk işaretlenince madde altta "Done"a iner (son 30 gün görünür); silme Undo'lu.
+state.todos = null; state.todosAt = 0; state.todoDoneOpen = store.get('aio-todo-done') === '1';
+state.todoEditing = null; state.todoDraft = '';
+// Açıklar: önemliler önde, sonra en yeni önde; yapılanlar en son yapılan önde (sunucuyla aynı sıra)
+const todoSort = (l) => [...l].sort((a, b) => !!a.done_at - !!b.done_at || (a.done_at ? b.done_at - a.done_at : (b.important || 0) - (a.important || 0) || b.created_at - a.created_at));
+const todoOpen = () => (state.todos || []).filter((x) => !x.done_at);
+function loadTodos(force = false) {
+  if (!force && Date.now() - state.todosAt < 20_000) return;
+  state.todosAt = Date.now();
+  api('/api/todos').then((r) => { state.todos = r.items; state.todoErr = null; paintTodos(); })
+    .catch((e) => { state.todoErr = e.status === 404 ? 'Restart AI Office to see this list (the running server is older than this page).' : e.message; paintTodos(); });
+}
+const setTodos = (l) => { state.todos = todoSort(l); paintTodos(); };
+/** Menüdeki sayı, War Room'daki liste ve Home kutusu yerinde güncellenir (madde düzenlenirken liste ezilmez) */
+function paintTodos() {
+  if (state.todoEditing && document.querySelector('.todo-edit')) return;
+  if (state.route === 'warroom') {
+    const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+  }
+  for (const l of document.querySelectorAll('.todo-listbox')) l.innerHTML = todoList();
+  const ot = $('#ov-todos'); if (ot) { const f = document.activeElement?.id === 'ov-todo-new'; ot.innerHTML = ovTodos(); if (f) $('#ov-todo-new')?.focus(); }
+  const b = $('.ov-todo-btn'); if (b) b.innerHTML = ovTodoBtn();
+  const sub = $('#todo-pg-sub'); if (sub) sub.textContent = todoSub();
+}
+/** "today 14:05", "yesterday", "2 Nov" (başka yılsa "2 Nov 2025"); tam tarih üstüne gelince */
+function todoDay(t) {
+  const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.floor((today - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  if (diff <= 0) return `today ${d.toTimeString().slice(0, 5)}`;
+  if (diff === 1) return 'yesterday';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+const todoFull = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+function todoRow(x) {
+  const meta = x.done_at
+    ? `<span title="${todoFull(x.created_at)}">Added ${todoDay(x.created_at)}</span> · <span title="${todoFull(x.done_at)}">Done ${todoDay(x.done_at)}</span>`
+    : `<span title="${todoFull(x.created_at)}">Added ${todoDay(x.created_at)}</span>`;
+  const editing = state.todoEditing?.id === x.id;
+  return `<div class="later-row todo-row${x.done_at ? ' done' : ''}${x.important && !x.done_at ? ' imp' : ''}" data-todo="${x.id}">
+  <button class="todo-box" type="button" data-tododone="${x.id}" aria-pressed="${!!x.done_at}" aria-label="${x.done_at ? 'Mark as not done' : 'Mark as done'}" title="${x.done_at ? 'Not done yet' : 'Done'}">${x.done_at ? icon('check', 'sm') : ''}</button>
+  <span class="todo-body">${editing ? `<input class="input todo-edit" id="todo-edit-${x.id}" data-todoid="${x.id}" value="${esc(state.todoEditing.text)}" maxlength="300" aria-label="Edit">`
+    : `<button class="todo-t" type="button" data-todoedit="${x.id}" title="Click to edit">${esc(x.text)}</button>`}<small class="todo-when">${meta}</small></span>
+  <span class="later-acts">${x.done_at ? '' : `<button class="btn sm icon ghost todo-star${x.important ? ' on' : ''}" type="button" data-todostar="${x.id}" aria-pressed="${!!x.important}" title="${x.important ? 'Not important' : 'Important: keep it at the top'}" aria-label="${x.important ? 'Not important' : 'Important'}">${icon(x.important ? 'star-fill' : 'star', 'sm')}</button>`}<button class="btn sm icon ghost" type="button" data-tododel="${x.id}" title="Delete" aria-label="Delete">${icon('trash', 'sm')}</button></span></div>`;
+}
+const todoAddForm = (id, ph = 'Add something to do…') => `<form class="later-add todo-add" data-todoadd><input class="input" name="t" id="${id}" maxlength="300" placeholder="${ph}" value="${esc(state.todoDraft)}" autocomplete="off" aria-label="Add something to do"><label class="todo-imp" title="Important: keep it at the top"><input type="checkbox" name="imp">${icon('star', 'sm')}<span>Important</span></label><button class="btn sm" type="submit">Add</button></form>`;
+function todoView() {
+  loadTodos();
+  return `<div class="later-page todo-page">${todoAddForm('todo-new')}<div id="todo-list" class="todo-listbox">${todoList()}</div></div>`;
+}
+function todoList() {
+  if (!state.todos) return state.todoErr ? `<p class="wr-empty">${esc(state.todoErr)}</p>` : '<div class="dim">Loading…</div>';
+  const open = todoOpen(), done = state.todos.filter((x) => x.done_at);
+  return `${open.length ? `<div class="later-list">${open.map(todoRow).join('')}</div>` : `<p class="dim later-empty">${done.length ? 'All done.' : 'Nothing to do yet. Write the small things you will do yourself here.'}</p>`}
+    ${done.length ? `<details class="todo-done"${state.todoDoneOpen ? ' open' : ''}><summary>Done <em>${done.length}</em> <small>last 30 days</small></summary><div class="later-list">${done.map(todoRow).join('')}</div></details>` : ''}`;
+}
+// Home: hızlı düğmelerde sayılı "To-do" (yıldızlı varsa yanında); tıklayınca tam liste pencerede (sheetTodoList)
+function ovTodoBtn() {
+  loadTodos();
+  const open = todoOpen(), imp = open.filter((x) => x.important).length;
+  return `${icon('todo', 'sm')}To-do<b class="ov-todo-n" id="ov-todo-n">${state.todos ? open.length : ''}</b>${imp ? `<span class="ov-todo-imp" title="${imp} important">${icon('star-fill', 'sm')}${imp}</span>` : ''}`;
+}
+/** Tam liste pencerede: ekleme satırı, açıklar (yıldızlılar önde), altta Done. Satırlar War Room'dakiyle aynı. */
+function sheetTodoList() {
+  loadTodos();
+  openSheet(`${sheetHead('To-do', 'Small things you will do yourself')}
+    <div class="sheet-body todo-sheet">${todoAddForm('todo-sheet-t')}<div class="todo-listbox">${todoList()}</div></div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-act="todo-all">Open full page</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
+}
+function openTodoAll() { closeSheet(); if (state.route !== 'todo') go('todo'); }
+/** To-do sayfası (`#todo`): menüde War Room'un altında, telefonda alt sekme. Satırlar ve ekleme War Room → To-do ile aynı. */
+function todoSub() {
+  if (!state.todos) return 'Small things you will do yourself';
+  const open = todoOpen(), imp = open.filter((x) => x.important).length, done = state.todos.length - open.length;
+  return [`${open.length} open`, imp ? `${imp} important` : '', done ? `${done} done in the last 30 days` : ''].filter(Boolean).join(' · ');
+}
+function viewTodo() {
+  loadTodos();
+  return `<div class="page todo-pg">
+    <div class="page-head"><div><h1>To-do</h1><p id="todo-pg-sub">${todoSub()}</p></div></div>
+    <section class="panel panel-pad todo-panel">${todoAddForm('todo-page-t')}<div class="todo-listbox">${todoList()}</div></section>
+  </div>`;
+}
+/** Her sayfadan hızlı ekleme: menüdeki düğme, T tuşu, telefonda More */
+function sheetTodo() {
+  openSheet(`${sheetHead('Add to-do', 'Something small you will do yourself')}
+    <form class="sheet-body todo-quick" data-todoadd data-quick>
+      <input class="input" name="t" id="todo-quick-t" maxlength="300" placeholder="What do you need to do?" autocomplete="off" aria-label="What do you need to do?">
+      <label class="check"><input type="checkbox" name="imp"><span><b>Important</b><small>Stays at the top of the list</small></span></label>
+      <div class="sheet-foot" style="padding:0"><button class="btn ghost" type="button" data-act="todo-all">See all</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Add</button></div>
+    </form>`);
+  setTimeout(() => $('#todo-quick-t')?.focus(), 30); // telefonda da klavye açılsın
+}
+document.addEventListener('toggle', (e) => { if (e.target.matches?.('.todo-done')) { state.todoDoneOpen = e.target.open; store.set('aio-todo-done', e.target.open ? '1' : '0'); } }, true);
+document.addEventListener('input', (e) => {
+  if (e.target.matches?.('.todo-add input[name=t]')) state.todoDraft = e.target.value; // Home yeniden çizilince yazılan kaybolmasın
+  if (e.target.matches?.('.todo-edit') && state.todoEditing) state.todoEditing.text = e.target.value;
+});
+async function todoAdd(form) {
+  const text = form.t.value.trim(); if (!text) return;
+  const important = !!form.imp?.checked;
+  try {
+    const row = await api('/api/todos', { method: 'POST', body: { text, important } });
+    form.t.value = ''; state.todoDraft = ''; if (form.imp) form.imp.checked = false;
+    setTodos([row, ...(state.todos || [])]);
+    if ('quick' in form.dataset) { closeSheet(); toast('Added to your to-do list', true, state.route === 'todo' ? null : { label: 'See all', fn: openTodoAll }); }
+    else form.t.focus();
+  } catch (e) { toast(e.message, false); }
+}
+async function todoPatch(id, body) {
+  try {
+    const row = await api(`/api/todos/${id}`, { method: 'PATCH', body });
+    setTodos([row, ...(state.todos || []).filter((t) => t.id !== id)]);
+    return row;
+  } catch (e) { toast(e.message, false); loadTodos(true); return null; }
+}
+async function todoDone(id) {
+  const x = state.todos?.find((t) => t.id === id); if (!x) return;
+  const done = !x.done_at;
+  if (await todoPatch(id, { done }) && done) toast('Done', true, { label: 'Undo', fn: () => todoDone(id) });
+}
+function todoStar(id) { const x = state.todos?.find((t) => t.id === id); if (x) todoPatch(id, { important: !x.important }); }
+async function todoDel(id) {
+  try {
+    const row = await api(`/api/todos/${id}`, { method: 'DELETE' });
+    setTodos((state.todos || []).filter((t) => t.id !== id));
+    toast('Deleted', true, { label: 'Undo', fn: async () => { try { await api('/api/todos', { method: 'POST', body: { restore: row } }); loadTodos(true); } catch (e) { toast(e.message, false); } } });
+  } catch (e) { toast(e.message, false); loadTodos(true); }
+}
+/**
+ * Yerinde düzenleme: Enter ya da dışarı tıklama kaydeder, Esc vazgeçer. Düzenlenen madde state'te; sayfa (Home'un yenilenmesi gibi) yeniden
+ * çizilse de aynı id'li kutu yeniden çıkar ve render() odağı geri verir, bu yüzden odak kaybı ancak gerçekten dışarı tıklanınca kaydeder.
+ */
+function todoEdit(id) {
+  const x = state.todos?.find((t) => t.id === id); if (!x) return;
+  state.todoEditing = { id, text: x.text };
+  const b = document.querySelector(`[data-todoedit="${id}"]`);
+  if (b) b.outerHTML = `<input class="input todo-edit" id="todo-edit-${id}" data-todoid="${id}" value="${esc(x.text)}" maxlength="300" aria-label="Edit">`;
+  const inp = $(`#todo-edit-${id}`); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+}
+async function todoFinish(save) {
+  const ed = state.todoEditing; if (!ed) return;
+  state.todoEditing = null;
+  const x = state.todos?.find((t) => t.id === ed.id), v = ed.text.trim();
+  if (save && x && v && v !== x.text) { if (await todoPatch(ed.id, { text: v })) return; }
+  paintTodos();
+}
+document.addEventListener('keydown', (e) => {
+  if (!e.target.matches?.('.todo-edit')) return;
+  if (e.key === 'Enter') { e.preventDefault(); todoFinish(true); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); todoFinish(false); }
+}, true);
+document.addEventListener('focusout', (e) => {
+  if (!e.target.matches?.('.todo-edit')) return;
+  const id = e.target.dataset.todoid;
+  setTimeout(() => { if (state.todoEditing?.id === id && document.activeElement?.id !== `todo-edit-${id}`) todoFinish(true); }, 0);
+});
+function wrMemDue(pid) {
+  projMemFor(pid, () => { const el = $('#wr-memdue'); if (el && state.route === 'warroom' && state.wrProj === pid) el.innerHTML = wrMemDue(pid); });
+  return memDueHtml(pid, '');
+}
+const wrClock = () => new Date().toTimeString().slice(0, 8);
+function wrStats() {
+  const all = wrSessions();
+  return [['need', 'Needs you'], ['working', 'Working'], ['unread', 'New reply'], ['idle', 'Idle'], ['all', 'All']].map(([k, l]) => {
+    const c = all.filter((s) => wrIn(s, k)).length;
+    return `<button class="wr-stat ${k}${state.wrFilter === k ? ' on' : ''}${k === 'need' && c ? ' hot' : ''}" type="button" data-wrfilter="${k}" aria-pressed="${state.wrFilter === k}"><b>${c}</b><span>${l}</span></button>`;
+  }).join('');
+}
+// Alt şerit: oturumlardan gelen son olaylar (ilk açılışta son güncellenen oturumların son satırıyla dolar)
+function wrSeedLog() {
+  if (state.wrLog) return;
+  state.wrLog = wrSessions().filter((s) => s.act || s.last).sort((a, b) => b.updated_at - a.updated_at).slice(0, 8).map((s) => ({ t: s.updated_at, id: s.id, text: s.act || s.last }));
+}
+function wrLogHtml() {
+  wrSeedLog();
+  if (!state.wrLog.length) return '<span class="wr-quiet">Quiet. Activity from every session shows up here.</span>';
+  return state.wrLog.map((x) => {
+    const s = gridSession(x.id); if (!s) return '';
+    const p = project(s.project_id);
+    return `<button type="button" data-wr="${s.id}"><time>${new Date(x.t).toTimeString().slice(0, 8)}</time>${p ? `<b style="color:${p.color}">${esc(p.name)}</b> · ` : ''}${esc(s.title)} <em>— ${esc(x.text)}</em></button>`;
+  }).join('');
+}
+function viewWarRoom() {
+  const all = wrSessions();
+  const board = wrBoard(); // önce pano: seçili menü öğesini doğrular
+  return `<div class="wr navy wr-cols${['list', 'later', 'todo', 'scheduled'].includes(state.wrProj) ? ' wr-listmode' : ''}">
+    <aside class="wr-side">
+      <div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>War Room</h1><small>${all.length} sessions · ${new Set(all.map((s) => s.project_id).filter(Boolean)).size} projects</small></div></div>
+      <div id="wr-nav">${wrNav()}</div>
+    </aside>
+    <div class="wr-body">
+    <header class="wr-head">
+      <div class="wr-brand wr-brand-m"><span class="wr-mark">${icon('radar')}</span><div><h1>War Room</h1></div></div>
+      <nav class="wr-stats" id="wr-stats" aria-label="Filter by status">${wrStats()}</nav>
+      <span class="wr-acts">
+        <button class="btn sm ghost wr-new" type="button" data-act="new-project" title="New project">${icon('folder', 'sm')}<span>New project</span></button>
+        <button class="btn sm wr-new wr-new-s" type="button" data-act="new-task" title="New session">${icon('plus', 'sm')}<span>New session</span></button>
+        <button class="btn sm ghost wr-fs" type="button" data-wrfull title="Hide the menu and fill the screen"><span class="wr-fs-on">${icon('expand', 'sm')}Full screen</span><span class="wr-fs-off">${icon('minimize', 'sm')}Exit full screen</span></button>
+      </span>
+      <div class="wr-tools">
+        <input class="input wr-search" id="wr-q" type="search" placeholder="Search sessions…" value="${esc(state.wrQ)}" autocomplete="off" aria-label="Search sessions">
+        <span class="wr-clock" title="Live"><i></i><b id="wr-clock">${wrClock()}</b></span>
+      </div>
+    </header>
+    <div class="wr-board" id="wr-board">${board}</div>
+    <footer class="wr-comms"><span class="wr-lbl">LIVE</span><div class="wr-log" id="wr-log">${wrLogHtml()}</div><span class="wr-keys"><kbd>N</kbd> next needing you · <kbd>/</kbd> search · <kbd>Esc</kbd> close</span></footer>
+    </div>
+  </div>`;
+}
+/** Yeniden çizimde proje panelindeki kaydırmalı kutuların (Memory klasörleri, Later) yeri korunur */
+function keepPanelScroll(root, paint) {
+  const sel = ['.wr-ps-list', '.later-scroll'];
+  const ys = sel.map((s) => root?.querySelector(s)?.scrollTop || 0);
+  paint();
+  sel.forEach((s, i) => { const el = root?.querySelector(s); if (el && ys[i]) el.scrollTop = ys[i]; });
+}
+/** Sadece pano ve sayaçlar (arama yazarken ya da filtre değişince sayfa baştan çizilmez) */
+function wrPaintBoard() {
+  if (state.route !== 'warroom') return;
+  const b = $('#wr-board'); if (b && !(state.wrProj === 'later' && $('#wr-later')) && !(state.wrProj === 'todo' && $('#wr-todo')) && !(state.wrProj === 'scheduled' && $('#wr-sched'))) { const y = b.scrollTop; keepPanelScroll(b, () => { b.innerHTML = wrBoard(); }); b.scrollTop = y; }
+  document.querySelector('.wr')?.classList.toggle('wr-listmode', ['list', 'later', 'todo', 'scheduled'].includes(state.wrProj));
+  if (state.wrProj === 'list') { syncPills(b); afterSessions(); }
+  const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+  const st = $('#wr-stats'); if (st) st.innerHTML = wrStats();
+}
+function wrPopHead(s) {
+  const st = wrState(s), p = project(s.project_id);
+  const model = s.model ? modelName(s.account_id, s.model) : '';
+  return `<div class="wr-ph wr-${st}">
+    <div class="wr-ph-main">
+      <div class="wr-ph-crumb"><span class="wr-proj" style="--pc:${p ? p.color : 'var(--dim)'}"><i></i>${esc(p ? p.name : 'No project')}</span><span class="wr-st"><i></i>${WR[st]}</span><span class="wr-age">${ago(s.updated_at)}</span></div>
+      <h2 class="wr-ph-title" id="wr-ph-title"><span data-wrrename title="${esc(s.title_full || 'Click to rename')}">${esc(s.title_full || s.title || 'Untitled')}</span><button class="btn sm icon ghost wr-rename-btn" type="button" data-wrrename aria-label="Rename session" title="Rename session">${icon('pencil', 'sm')}</button></h2>
+      <div class="wr-ph-meta">${provChip(s.account_id)}${model ? `<span>${esc(model)}</span>` : ''}<span class="wr-path">${s.mode === 'chat' ? 'Chat' : esc(home(s.cwd))}</span>${versionPill(s, 'data-wrver')}</div>
+    </div>
+    <div class="wr-ph-acts">
+      ${wrAutoBtn()}
+      <button class="btn sm ghost wr-ph-move" type="button" data-wrmovectx title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}New version</button>
+      <button class="btn sm icon ghost" type="button" data-wrfullsession="${s.id}" aria-label="Open full session" title="Open full session">${icon('maximize', 'sm')}</button>
+      <button class="btn sm icon ghost" type="button" data-wrclose aria-label="Close (Esc)" title="Close (Esc)">${icon('x', 'sm')}</button>
+    </div>
+  </div>`;
+}
+/** "Close after sending" düğme satırında açılır/kapanır hap (eskiden altta ayrı satırda onay kutusuydu) */
+const wrAutoBtn = () => `<button class="btn sm ghost wr-auto ${state.wrAutoClose ? 'on' : ''}" type="button" data-wrauto aria-pressed="${state.wrAutoClose}" title="${state.wrAutoClose ? 'On: this window closes after you send a message or answer. Click to keep it open.' : 'Off: this window stays open after you send. Click to close it after sending.'}">${icon('exit', 'sm')}Auto-close</button>`;
+/** Başlık çubuğunun yüksekliği: proje menüsü onun hemen altında yapışık durur */
+function wrHeadHeight() { const h = $('.wr-head'), w = $('.wr'); if (h && w) w.style.setProperty('--wr-hh', `${h.offsetHeight}px`); }
+window.addEventListener('resize', () => { if (state.route === 'warroom') wrHeadHeight(); });
+function wrPaintHead() {
+  wrHeadHeight();
+  const s = gridSession(state.wrOpen), h = $('#wr-pop-head');
+  if (s && h && !$('#wr-rename')) { h.innerHTML = wrPopHead(s); syncPills(h); }
+}
+/** Penceredeki başlık yerinde düzenlenir: Enter ya da dışarı tıklama kaydeder, Esc vazgeçer */
+function wrRename() {
+  const s = gridSession(state.wrOpen), h = $('#wr-ph-title');
+  if (!s || !h || $('#wr-rename')) return;
+  h.innerHTML = `<input class="input wr-rename" id="wr-rename" value="${esc(s.title || '')}" maxlength="200" aria-label="Session name">`;
+  const inp = $('#wr-rename');
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    if (save && v && v !== s.title) {
+      try { await api(`/api/sessions/${s.id}/rename`, { method: 'POST', body: { title: v } }); s.title = v; s.title_full = null; refreshSoon(); toast('Session renamed'); } catch (er) { toast(er.message, false); }
+    }
+    inp.remove(); wrPaintHead(); wrPaintBoard();
+  };
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+}
+function wrOpenSession(id) {
+  const s = gridSession(id);
+  if (!s) return;
+  let root = $('#wr-root');
+  if (!root) { root = document.createElement('div'); root.id = 'wr-root'; document.body.append(root); }
+  if (state.wrOpen) { markSeen(state.wrOpen); state.gridSubs.delete(state.wrOpen); }
+  state.wrOpen = id;
+  markSeen(id);
+  root.innerHTML = `<div class="wr-scrim" data-wrscrim><div class="wr-pop" role="dialog" aria-modal="true" aria-label="${esc(s.title)}">
+    <div class="wr-pop-head" id="wr-pop-head">${wrPopHead(s)}</div>
+    <iframe class="pane-frame wr-frame" data-sid="${s.id}" src="/?pane=1#session-${s.id}" title="${esc(s.title)}"></iframe>
+  </div></div>`;
+  syncPills(root);
+  // Çerçeve yüklenince mesaj kutusuna odaklan: yaz, gönder, kapan
+  const f = root.querySelector('iframe');
+  f.addEventListener('load', () => { const t0 = Date.now(); const tick = () => { const ta = f.contentDocument?.getElementById('composer-text'); if (ta) ta.focus(); else if (Date.now() - t0 < 4000) setTimeout(tick, 120); }; tick(); });
+  wrPaintBoard();
+}
+function wrClose() {
+  if (!state.wrOpen) return;
+  markSeen(state.wrOpen);
+  state.gridSubs.delete(state.wrOpen);
+  state.wrOpen = null;
+  $('#wr-root')?.replaceChildren();
+  regridStream();
+  wrPaintBoard();
+  if (state.route === 'project') render(); // kartların durumu (New reply vb.) tazelensin
+}
+/** Seni bekleyenler önce (onay, hata), sonra yeni cevaplar */
+const wrNext = () => wrSessions().filter((s) => ['need', 'error', 'unread'].includes(wrState(s))).sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at)[0];
+function wrKey(e) {
+  if (state.wrOpen || e.metaKey || e.ctrlKey || e.altKey || $('#sheet-root').innerHTML) return false;
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { if (e.key === 'Escape' && document.activeElement.id === 'wr-q') document.activeElement.blur(); return false; }
+  if (e.key === '/') { e.preventDefault(); (state.wrProj === 'list' ? $('#q') : $('#wr-q'))?.focus(); return true; }
+  if (e.key === 'n' || e.key === 'N') { const s = wrNext(); if (s) wrOpenSession(s.id); else toast('Nothing needs you right now'); return true; }
+  return false;
+}
+/** Pano akışından gelen olay: kutunun satırı ve alt şerit yerinde güncellenir (durum değişirse özet zaten tazelenir) */
+function wrBoardEvent(ev) {
+  // Yeni oturum (uygulamadan ya da taşımayla): şeride düşer; kutusu özet tazelenince gelir
+  if (ev.type === 'new' && ev.id) { wrSeedLog(); state.wrLog.unshift({ t: Date.now(), id: ev.id, text: 'New session started' }); state.wrLog.length = Math.min(state.wrLog.length, 30); return; }
+  if (ev.type !== 'session' || !state.data) return;
+  const s = state.data.sessions.find((x) => x.id === ev.id);
+  if (!s) return;
+  if (ev.act) s.act = ev.act;
+  const label = ev.status ? { running: 'Working', waiting: 'Needs approval', idle: 'Ready', error: 'Error', limited: 'Limit reached' }[ev.status] : '';
+  const text = label || ev.act || ev.last;
+  if (!text || label === 'Working') return; // "Working" satırı yerine hemen arkasından gelen ilk adım görünür
+  wrSeedLog();
+  state.wrLog.unshift({ t: Date.now(), id: s.id, text });
+  state.wrLog.length = Math.min(state.wrLog.length, 30);
+  if (state.route !== 'warroom' && state.route !== 'project') return;
+  const log = $('#wr-log'); if (log) log.innerHTML = wrLogHtml();
+  const tile = document.querySelector(`.wr-tile[data-wr="${s.id}"]`);
+  if (tile && !ev.status) {
+    const st = wrState(s);
+    tile.querySelector('.wr-line').textContent = wrLine(s, st);
+    tile.querySelector('.wr-age').textContent = 'now';
+    tile.classList.remove('wr-tick'); void tile.offsetWidth; tile.classList.add('wr-tick');
+  }
+}
+setInterval(() => { if (state.route === 'warroom') { const c = $('#wr-clock'); if (c) c.textContent = wrClock(); } }, 1000);
+document.addEventListener('input', (e) => { if (e.target.id === 'ask-q') askFlow.q = e.target.value; if (e.target.id === 'wr-q') { state.wrQ = e.target.value; wrPaintBoard(); } });
+document.addEventListener('change', (e) => {
+  if (e.target.matches?.('[data-wrver]') && e.target.value !== state.wrOpen) wrOpenSession(e.target.value); // penceredeki sürüm seçici
+});
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-wrparch], [data-wrpunarch], [data-wrrename], [data-wrauto], [data-wrmovectx], [data-wredit], [data-wrpmove], [data-wrpdel], [data-wrlatest], [data-wrproj], [data-wr], [data-wrfilter], [data-wrmore], [data-wrclose], [data-wrfullsession], [data-wrfull], [data-wrscrim]');
+  if (!t) return;
+  // Kartın içindeki "Edit": kartı açma, düzenleme penceresini aç (ad, proje, sabitleme, arşiv)
+  // Kartın içindeki büyütme ikonu: pencere yerine doğrudan tam sayfa oturum
+  const big = e.target.closest('[data-wrbig]');
+  if (big) { e.preventDefault(); go('session', { session: big.dataset.wrbig }); return; }
+  const mv = e.target.closest('[data-wrmove]');
+  if (mv) { e.preventDefault(); sheetEditSession(mv.dataset.wrmove); return; }
+  const d = t.dataset;
+  if ('wrscrim' in d) { if (e.target === t) wrClose(); return; }
+  if ('wrrename' in d) { wrRename(); return; }
+  if ('wrmovectx' in d) { openTransfer(true); return; }
+  if ('wrauto' in d) { state.wrAutoClose = !state.wrAutoClose; store.set('aio-wr-autoclose', state.wrAutoClose ? '1' : '0'); t.outerHTML = wrAutoBtn(); toast(state.wrAutoClose ? 'The window closes after you send' : 'The window stays open after you send'); return; }
+  if (d.wr) {
+    if (e.metaKey || e.ctrlKey) window.open(`${location.pathname}#session-${d.wr}`, '_blank');
+    else if (matchMedia('(max-width: 860px)').matches) go('session', { session: d.wr }); // telefonda pencere yerine tam sayfa
+    else wrOpenSession(d.wr);
+    return;
+  }
+  if (d.wrfilter && ['list', 'archived', 'later', 'todo', 'scheduled'].includes(state.wrProj)) { state.wrProj = 'latest'; store.set('aio-wr-sel', 'latest'); } // sayaçlar kartları süzer: listeden Latest'e geç
+  if (d.wrfilter) { state.wrFilter = state.wrFilter === d.wrfilter ? 'all' : d.wrfilter; wrPaintBoard(); return; }
+  if ('wredit' in d) { state.wrEdit = !state.wrEdit; wrPaintBoard(); return; }
+  // Projeyi sil: sadece AI Office'teki proje (etiket) gider; oturumlar projesiz kalır, diskteki klasör ve dosyalar yerinde kalır. İki tık.
+  if (d.wrparch) { archiveProject(d.wrparch, true); return; }
+  if (d.wrpunarch) { archiveProject(d.wrpunarch, false); return; }
+  if (d.wrpdel) {
+    const p = project(d.wrpdel); if (!p) return;
+    if (t.dataset.confirm !== '1') {
+      t.dataset.confirm = '1'; t.classList.add('confirm'); t.innerHTML = 'Delete?'; t.title = `Click again to delete ${p.name}. Its sessions stay, unfiled; no folder or file is touched.`;
+      setTimeout(() => { if (t.isConnected && t.dataset.confirm === '1') { t.dataset.confirm = ''; t.classList.remove('confirm'); t.innerHTML = icon('trash', 'sm'); } }, 4000);
+      return;
+    }
+    const n = (state.data?.sessions || []).filter((s) => s.project_id === p.id).length;
+    try {
+      await api(`/api/projects/${p.id}`, { method: 'DELETE' });
+      if (state.wrProj === p.id) { state.wrProj = 'latest'; store.set('aio-wr-sel', 'latest'); }
+      await refresh();
+      toast(`Deleted ${p.name}${n ? `; its ${n} ${n === 1 ? 'session is' : 'sessions are'} kept without a project` : ''}. Folders and files are untouched.`);
+    } catch (er) { toast(er.message, false); }
+    return;
+  }
+  if (d.wrpmove) { const ids = wrProjectKeys().filter((k) => k !== '__none'); const i = ids.indexOf(d.pid), j = i + Number(d.wrpmove); if (i < 0 || j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; saveProjectOrder(ids); return; }
+  if ('wrlatest' in d) { state.wrLatestN += 10; wrPaintBoard(); return; }
+  if (d.wrproj) { state.wrProj = d.wrproj; store.set('aio-wr-sel', d.wrproj); wrPaintBoard(); $('#view').scrollTop = 0; return; }
+  if (d.wrmore) { state.wrMore.add(d.wrmore); wrPaintBoard(); return; }
+  if ('wrclose' in d) { wrClose(); return; }
+  if (d.wrfullsession) { wrClose(); go('session', { session: d.wrfullsession }); return; }
+  if ('wrfull' in d) wrFocus(!document.documentElement.classList.contains('wr-focus'));
+});
+// War Room menüsünde sürükle-bırak: bırakılan projenin önüne yerleşir (sıra Channels ile ortak)
+let wrDragPid = null;
+document.addEventListener('dragstart', (e) => { const el = e.target.closest?.('[data-wrdrag]'); if (!el) return; wrDragPid = el.dataset.wrdrag; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+document.addEventListener('dragend', (e) => { e.target.closest?.('[data-wrdrag]')?.classList.remove('dragging'); document.querySelectorAll('.wr-pj-edit.drop').forEach((x) => x.classList.remove('drop')); wrDragPid = null; });
+document.addEventListener('dragover', (e) => { const el = e.target.closest?.('[data-wrdrag]'); if (!el || !wrDragPid) return; e.preventDefault(); document.querySelectorAll('.wr-pj-edit.drop').forEach((x) => x !== el && x.classList.remove('drop')); el.classList.add('drop'); });
+document.addEventListener('drop', (e) => {
+  const el = e.target.closest?.('[data-wrdrag]'); if (!el || !wrDragPid) return; e.preventDefault();
+  const ids = wrProjectKeys().filter((k) => k !== '__none' && k !== wrDragPid);
+  ids.splice(ids.indexOf(el.dataset.wrdrag), 0, wrDragPid);
+  saveProjectOrder(ids);
+});
+/** Tam ekran: menü gizlenir, tarayıcı da izin verirse tam ekrana geçer (pencere çerçevenin dışında kaldığı için sayfanın tamamı) */
+function wrFocus(on) {
+  const root = document.documentElement;
+  if (!on && !root.classList.contains('wr-focus')) return;
+  root.classList.toggle('wr-focus', on);
+  if (on) root.requestFullscreen?.().catch(() => {});
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.documentElement.classList.remove('wr-focus'); });
+
+// ---------- Home (eski adı Overview): ana sayfa — limitler, kullanım özeti, proje kartları, War Room'a geçiş. Office kaldırıldı. ----------
+state.usage = null; let usageAt = 0;
+async function loadUsage(force) {
+  if (!force && Date.now() - usageAt < 30000) return;
+  usageAt = Date.now();
+  try { state.usage = await api('/api/usage'); } catch { state.usage = state.usage || { missing: true }; }
+  if (state.route === 'home') { paintOvLimits(); ovCharts(); }
+}
+const msOf = (t) => (t < 1e12 ? t * 1000 : t);
+/** Bir hesabın limit satırları. Sıfırlanma zamanı geçmişse eski yüzde gösterilmez (yeni okuma ilk oturumda gelir). */
+function ovLimitRows(a) {
+  if (a.auth === 'api') {
+    const today = state.data?.stats?.costTodayByAccount?.[a.id] || 0;
+    const month = state.usage?.monthByAccount?.[a.id];
+    return [{ l: 'Spend today', money: `$${today.toFixed(2)}` }, { l: 'This month', money: month != null ? `$${month.toFixed(2)}` : state.usage?.missing ? '—' : state.usage ? '$0.00' : '…' }];
+  }
+  const rows = [];
+  for (const [k, l] of [['five_hour', '5-hour window'], ['seven_day', 'Weekly']]) {
+    const x = a.limits?.[k];
+    if (!x) continue;
+    if (x.resetsAt && msOf(x.resetsAt) < Date.now()) { rows.push({ l, txt: 'Reset', foot: 'new reading after the next session' }); continue; }
+    const p = x.utilization != null ? Math.min(100, Math.round(x.utilization * 100)) : null;
+    const r = fmtReset(x.resetsAt);
+    rows.push({ l, p, txt: p != null ? `${p}%` : LIMIT_STATUS[x.status] || x.status, foot: r ? `resets ${r}` : '', warn: (p ?? 0) >= 80 || x.status === 'allowed_warning', full: x.status === 'rejected' || p >= 100 });
+  }
+  if (!rows.length) { const st = state.acctStatus[a.id]; rows.push({ l: 'Usage', txt: st ? (st.ok ? 'Shows after the first session' : st.detail) : 'Checking…' }); }
+  return rows;
+}
+const ovPeak = (a) => Math.max(-1, ...ovLimitRows(a).map((r) => (r.full ? 101 : r.p ?? (r.warn ? 80 : -1))));
+/** Limit hücresi: tek satır etiket + değer, altında ince çubuk (para satırında çubuk yok). Telefonda kısa etiket (`.ov-ls`), sıfırlanma notu gizli. */
+const OV_SHORT = { '5-hour window': ['5-hour', '5h'], Weekly: ['Weekly', 'Week'], 'Spend today': ['Spend today', 'Today'], 'This month': ['This month', 'Month'], Usage: ['', ''] };
+function ovMeter(r) {
+  if (!r) return '<div></div>';
+  const [long, short] = OV_SHORT[r.l] || [r.l, r.l];
+  const cls = r.money ? 'money' : r.full ? 'full' : r.warn ? 'warn' : '';
+  const foot = r.foot?.replace('new reading after the next session', 'new reading next session');
+  return `<div class="ov-meter ov-cm ${cls}" title="${esc([r.l, r.money || r.txt, r.foot].filter(Boolean).join(' · '))}">
+    <div class="ov-mt"><span><span class="ov-ll">${esc(long)}</span><span class="ov-ls">${esc(short)}</span>${foot ? `<em>${esc(foot)}</em>` : ''}</span><b>${r.money || `${r.full ? '⛔ ' : r.warn ? '⚠ ' : ''}${esc(r.txt)}`}</b></div>
+    ${r.money ? '' : `<div class="ov-track"><i style="width:${r.p != null ? Math.max(r.p, 1.5) : 0}%"></i></div>`}</div>`;
+}
+/** Hesap adı tek satırda: sağlayıcı (+ API) ve yanında soluk hesap adı; hesap adı sağlayıcı adıyla aynıysa yazılmaz */
+function ovAcctHead(a) {
+  const prov = `${PROVIDERS[a.provider]?.name || a.provider}${a.auth === 'api' ? ' API' : ''}`;
+  const sub = a.label && a.label !== prov && a.label !== PROVIDERS[a.provider]?.name ? a.label : '';
+  return `<div class="ov-ah" title="${esc([prov, sub].filter(Boolean).join(' · '))}">${provMark(a.provider)}<b>${esc(prov)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+}
+/**
+ * Limitler: tek kutuda hesap başına tek satır (hesap · 5 saatlik / bugün · haftalık / bu ay). Home'un yüksekliği hesap sayısıyla büyümesin diye
+ * ilk 4 hesap (limite en yakın en üstte); sınıra yakın ya da dolu hesap 4'ün dışında kalmaz. Gerisi "+N more" ile yerinde açılır. Kapalı hesaplar görünmez.
+ */
+const OV_LIMIT_ROWS = 4;
+function ovLimitsHtml() {
+  const accts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (!accts.length) return '<div class="ov-empty">No accounts yet. Add one under Models &amp; hosts.</div>';
+  const sorted = [...accts].sort((a, b) => ovPeak(b) - ovPeak(a));
+  const shown = sorted; // Home'da hepsi açık (kullanıcı isteği 2026-11-21; "+N more" kalktı)
+  return `${shown.map((a) => {
+    const rows = ovLimitRows(a);
+    const r5 = rows.find((r) => r.l === '5-hour window' || r.l === 'Spend today') || rows[0];
+    const rw = rows.find((r) => r.l === 'Weekly' || r.l === 'This month');
+    return `<div class="ov-tr">${ovAcctHead(a)}${ovMeter(r5)}${ovMeter(rw)}</div>`;
+  }).join('')}`;
+}
+function paintOvLimits() { const el = $('#ov-limits'); if (el) el.innerHTML = ovLimitsHtml(); }
+/**
+ * Home = "şimdi ne yapmalıyım" (kullanıcı kararı 2026-11-21; taslak public/_mockups/home-today.html): en üstte seni bekleyenler (onay kartın üstünde),
+ * yan yana "kaldığın yerden devam et" ile To-do + Later, altta yan yana toparlanacaklar (git, dev sunucuları, projesiz klasörler) ile Limits.
+ * Grafikler kalktı (kodu duruyor: ovCharts). En altta proje kartları (2026-11-24 kullanıcı isteğiyle geri geldi; ilk 2 sıra, ovFitProjects).
+ */
+function viewOverview() {
+  const d = state.data;
+  if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
+  const ss = d.sessions.filter((s) => !s.archived && isCurrent(s));
+  const needs = ss.filter((s) => ['need', 'error'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
+  const working = ss.filter((s) => wrState(s) === 'working').length;
+  const h = new Date().getHours();
+  const name = (d.owner || '').split(/\s+/)[0];
+  const tidyN = ovTidyCount();
+  const line = [needs.length ? `${needs.length} ${needs.length === 1 ? 'session needs' : 'sessions need'} you` : 'Nothing needs you',
+    working ? `${working} working` : '', tidyN ? `${tidyN} to tidy up` : ''].filter(Boolean).join(' · ');
+  return `<div class="wr navy ov ov2">
+    <div class="ov-page">
+      <div class="ov2-head">
+        <div class="ov-hello"><h1>${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}${name ? `, ${esc(name)}` : ''}</h1><p id="ov-line">${esc(line)}</p></div>
+        <span class="spacer"></span>
+        <div class="ov-quick"><button class="btn ov-ask ask-glow" type="button" data-askmem="all">${icon('sparkles', 'sm')}Ask memory</button><button class="btn ghost" type="button" data-act="search">${icon('search', 'sm')}Search sessions</button><button class="btn primary" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button></div>
+      </div>
+      ${ovStart(ss)}
+      <section class="panel ov2-sec ov2-need${needs.length ? ' hot' : ''}" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('hand')}<h2>Needs you</h2>${needs.length ? `<span class="ov2-n warn">${needs.length}</span>` : ''}<button class="linkish ov2-more" type="button" data-go="warroom">Open War Room ›</button></div>
+        ${needs.length ? `<div class="ov2-rows">${needs.slice(0, 6).map((s) => ovRow(s, true)).join('')}</div>` : '<p class="ov2-empty">Nothing is waiting for you.</p>'}</section>
+      <div class="ov2-pair">
+        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('chat')}<h2>Pick up where you left off</h2><button class="linkish ov2-more" type="button" data-act="search">All sessions ›</button></div>
+          <div class="ov2-rows">${ss.filter((s) => !needs.includes(s)).sort((a, b) => b.updated_at - a.updated_at).slice(0, 5).map((s) => ovRow(s)).join('') || '<p class="ov2-empty">No sessions yet.</p>'}</div></section>
+        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('todo')}<h2>To-do</h2><button class="linkish ov2-more" type="button" data-go="todo">All ›</button></div>
+          <div id="ov-todos">${ovTodos()}</div><div id="ov-later">${ovLater()}</div></section>
+      </div>
+      <section class="panel ov2-sec ov-projects" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('folder')}<h2>Projects</h2><span class="ov2-n">${(d.projects || []).length}</span>${orgBtn(ss.filter((s) => !s.project_id).length)}<button class="linkish ov2-more" type="button" data-act="new-project">New project ›</button></div>${officeByProject(ss, { places: false, head: false })}</section>
+      <div class="ov2-pair">
+        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('branch')}<h2>Tidy up</h2></div><div id="ov-tidy">${ovTidy()}</div></section>
+        <section class="panel ov2-sec ov-limits" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('meters')}<h2>Limits</h2><span class="sub" title="Subscription work counted at API prices">Usage value today <b>$${Object.values(d.stats?.costTodayByAccount || {}).reduce((x, y) => x + y, 0).toFixed(2)}</b></span><button class="btn icon sm ghost ov-ph-set" type="button" data-go="connections" title="Settings" aria-label="Manage model accounts">${icon('gear', 'sm')}</button></div><div id="ov-limits">${ovLimitsHtml()}</div></section>
+      </div>
+    </div>
+  </div>`;
+}
+const ovIc = (n) => `<span class="ov2-ic">${icon(n, 'sm')}</span>`;
+/** İlk açılış: hesap yoksa ya da hiç oturum yoksa nereden başlanacağı (adımlar tamamlanınca kaybolur) */
+function ovStart(ss) {
+  const accts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (accts.length && ss.length) return '';
+  const step = (done, n, t, sub, btn) => `<div class="ov2-step${done ? ' done' : ''}"><span class="ov2-stepn">${done ? icon('check', 'sm') : n}</span><span class="ov2-main"><b>${t}</b><small>${sub}</small></span>${done ? '' : btn}</div>`;
+  return `<section class="panel ov2-sec ov2-start" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('bolt')}<h2>Get started</h2><button class="linkish ov2-more" type="button" data-go="guide">What each screen is for ›</button></div>
+    ${step(accts.length, 1, 'Add a model account', 'Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Set up shows what you need.', `<button class="btn sm primary" type="button" data-go="connections">Add account</button>`)}
+    ${step(ss.length, 2, 'Start your first session', 'Code works in a folder (Claude Code, Codex…); Chat just talks. Pick a project so it is easy to find later.', `<button class="btn sm${accts.length ? ' primary' : ''}" type="button" data-act="new-task">New session</button>`)}
+  </section>`;
+}
+/**
+ * Home satırındaki alt yazı okunur olsun: çalışan oturumda ham komut yerine kısa özet ("Running npm test", "Writing style.css", "Reading app.js"),
+ * boştakinde son cevabın ilk cümlesi. Bekleyen/hatalı oturumda War Room'daki satır (onay ya da hata ne diyorsa).
+ */
+function ovLine(s, st) {
+  if (st === 'need' || st === 'error') return wrLine(s, st);
+  if (st === 'working') return humanAct(s.act) || 'Working…';
+  const t = String(s.last || '').replace(/\s+/g, ' ').trim();
+  const first = t.match(/^.{12,}?[.!?](?=\s|$)/)?.[0] || t;
+  return first.length > 140 ? `${first.slice(0, 139)}…` : first;
+}
+function humanAct(a) {
+  if (!a) return '';
+  if (a.startsWith('› ')) return `Starting: ${a.slice(2)}`;
+  if (!a.startsWith('$ ')) return a;
+  const c = a.slice(2).trim();
+  if (/^[~/][^\s]*$/.test(c)) return `Working on ${base(c)}`; // Read / Edit / Write: dosya yolu
+  // Birleşik komutta asıl iş sondaki parça (cd … && npm test); ortam değişkenleri ve yol atılır
+  const seg = c.split(/&&|\|\||;/).map((x) => x.trim()).filter((x) => x && !/^cd\s/.test(x)).pop() || c;
+  const out = seg.match(/^(?:cat|tee|printf|echo)\b[^>]*>>?\s*['"]?([^\s'"<|;&]+)/);
+  if (out) return `Writing ${base(out[1])}`;
+  const words = seg.replace(/^(?:\w+=\S+\s+)+/, '').split(/\s+/);
+  const prog = base(words[0] || '');
+  const ok = (w) => w && /^[a-z][\w:.-]{0,24}$/i.test(w);
+  const sub = ok(words[1]) ? ` ${words[1]}${words[1] === 'run' && ok(words[2]) ? ` ${words[2]}` : ''}` : ''; // npm run dev
+  if (/^(sed|cat|head|tail|less|grep|rg)$/.test(prog)) { const f = words.slice(1).reverse().find((w) => /[\w-]\.[a-z]{1,5}$/i.test(w)); if (f) return `Reading ${base(f.replace(/['"]/g, ''))}`; }
+  return prog ? `Running ${prog}${sub}` : 'Working…';
+}
+/** Oturum satırı: durum noktası, başlık, son satır, proje; bekleyende onay düğmeleri. Satıra tıklayınca oturum açılır. */
+function ovRow(s, need = false) {
+  const st = wrState(s), p = project(s.project_id);
+  return `<div class="ov2-row" role="button" tabindex="0" data-session="${s.id}"${cmpAttr(s)}>
+    <span class="ov2-dot wr-${st}"></span>
+    <span class="ov2-main"><b>${esc(s.title || 'Untitled')}${cmpTag(s)}</b><small>${esc(ovLine(s, st))}</small></span>
+    <span class="ov2-proj" style="--pc:${p ? p.color : 'var(--dim)'}">${esc(p ? p.name : 'No project')}</span>
+    ${need && st === 'need' && s.ask && !s.ask.choice ? wrAsk(s) : `<span class="ov2-ago">${esc(ago(s.updated_at)).replace(/ ago$/, '')}</span>`}
+  </div>`;
+}
+/** To-do: ekleme satırı + ilk 4 açık madde (yıldızlılar önde) */
+function ovTodos() {
+  loadTodos();
+  if (!state.todos) return '<div class="dim">Loading…</div>';
+  const open = todoOpen();
+  return `${todoAddForm('ov-todo-new', 'Add a to-do… (T)')}${open.length ? `<div class="later-list">${open.slice(0, 4).map(todoRow).join('')}</div>` : '<p class="ov2-empty">Nothing to do.</p>'}${open.length > 4 ? `<button class="linkish ov2-also" type="button" data-go="todo">${open.length - 4} more</button>` : ''}`;
+}
+/** Projelerde Later'a bırakılanlardan ilk 3 (Start ile oturum açılır) */
+function ovLater() {
+  loadLater();
+  const items = laterItems();
+  if (!items.length) return '';
+  return `<div class="ov2-sub">Later in your projects <em>${items.length}</em><button class="linkish" type="button" data-act="open-later">All ›</button></div><div class="later-list">${items.slice(0, 3).map((x) => laterRow(x, true)).join('')}</div>`;
+}
+/** Toparlanacaklar: commit/push bekleyen depolar, açık kalmış dev sunucuları, projesiz klasörler */
+function ovTidyItems() {
+  loadGitState();
+  const repos = new Map();
+  for (const [pid, l] of Object.entries(state.gitState || {})) for (const r of l) if (!repos.has(r.root)) repos.set(r.root, { ...r, pid });
+  return { repos: [...repos.values()], servers: state.previews?.items || [], places: state.data?.unsorted || [] };
+}
+const ovTidyCount = () => { const t = ovTidyItems(); return t.repos.length + t.places.length; };
+function ovTidy() {
+  const { repos, servers, places } = ovTidyItems();
+  const projects = state.data?.projects || [];
+  const rows = [
+    ...repos.map((r) => `<div class="ov2-row static"><span class="ov2-dot wr-need"></span><span class="ov2-main"><b>${esc(base(r.root))} · ${esc(gitText(r))}</b><small>${esc(home(r.root))}${r.branch && r.branch !== 'HEAD' ? ` · ${esc(r.branch)}` : ''}</small></span>
+      <span class="ov2-acts"><button class="btn sm" type="button" data-gitcommit="${esc(r.root)}" data-pid="${esc(r.pid)}" data-push="${r.dirty ? '' : '1'}" title="Opens New session in this folder with the request written; nothing runs until you press Start">${r.dirty ? 'Commit' : 'Push'}</button><button class="btn sm icon ghost" type="button" data-gitdismiss="${esc(r.root)}" data-sig="${esc(r.sig)}" title="Hide until this repository changes" aria-label="Hide">${icon('x', 'sm')}</button></span></div>`),
+    ...servers.map((p) => `<div class="ov2-row static"><span class="ov2-dot"></span><span class="ov2-main"><b>${esc(p.name)} · port ${p.port}</b><small>${esc(home(p.cwd))}${p.open ? ' · shared with your devices' : ''}</small></span>
+      <span class="ov2-acts">${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">Open</a>` : `<button class="btn sm" type="button" data-pv-open="${p.port}">Share</button>`}<button class="btn sm ghost" type="button" data-pv-kill="${p.port}" title="Stop it on this Mac">Stop</button></span></div>`),
+    ...places.map((u) => `<div class="ov2-row static"><span class="ov2-dot"></span><span class="ov2-main"><b>${esc(baseName(u.path))} · ${u.count} sessions, no project</b><small>${esc(home(u.path))}</small></span>
+      <span class="ov2-acts"><label class="tool-pill">${icon('plus', 'sm')}<span class="pill-text"></span><select data-placelink="${esc(u.path)}" aria-label="Add this place to a project"><option value="">Add to project…</option>${projects.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}<option value="__new">New project…</option></select></label><button class="btn sm icon ghost" type="button" data-placedismiss="${esc(u.path)}" title="Don't ask again" aria-label="Don't ask again">${icon('x', 'sm')}</button></span></div>`),
+  ];
+  return rows.length ? `<div class="ov2-rows">${rows.join('')}</div>` : '<p class="ov2-empty">Nothing to tidy up: everything is committed and no dev server is left running.</p>';
+}
+/** Home'daki kutular yerinde tazelenir (git / önizleme / Later sonradan gelir) */
+function paintOvTidy() {
+  if (state.route !== 'home') return;
+  const t = $('#ov-tidy'); if (t) { t.innerHTML = ovTidy(); syncPills(t); }
+  const l = $('#ov-later'); if (l) l.innerHTML = ovLater();
+}
+/** Grafikler: tek seri, ince çubuk (≤22px, 4px yuvarlak uç), ızgarasız, sadece en yüksek ve bugün etiketli; üstüne gelince değer */
+function ovCharts() {
+  const days = $('#ov-days'), proj = $('#ov-proj');
+  if (!days) return;
+  if (ovTok()) { ovTokenChart(days); return; }
+  const css = (v) => getComputedStyle(days).getPropertyValue(v).trim();
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (t, a, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); p.append(e); return e; };
+  const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // Son 14 gün (boş günler 0); sunucu verisi yoksa oturumların son hareket gününden
+  const byDay = new Map((state.usage?.days || []).map((r) => [r.d, r.n]));
+  if (!state.usage?.days) for (const s of state.data.sessions) { const k = key(new Date(s.updated_at)); byDay.set(k, (byDay.get(k) || 0) + 1); }
+  const list = [...Array(14)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 13 + i); return { d, v: byDay.get(key(d)) || 0 }; });
+  days.innerHTML = '';
+  const W = days.clientWidth, H = days.clientHeight, pl = 28, pr = 8, pt = 20, pb = 24, iw = W - pl - pr, ih = H - pt - pb;
+  const max = Math.max(5, Math.ceil(Math.max(...list.map((x) => x.v)) / 5) * 5), band = iw / 14, bw = Math.min(22, band * 0.6);
+  for (const t of [0, max / 2, max]) { // yatay ızgara çizgisi yok (koyu temada beyaz çizgi gibi duruyordu), sadece değer
+    const y = pt + ih - (t / max) * ih;
+    el('text', { x: pl - 8, y: y + 4, 'text-anchor': 'end', 'font-size': 11, fill: css('--dim') }, days).textContent = t;
+  }
+  const peak = list.reduce((m, x, i) => (x.v > list[m].v ? i : m), 0);
+  list.forEach(({ d, v }, i) => {
+    const x = pl + i * band + (band - bw) / 2, hh = (v / max) * ih, y = pt + ih - hh, r = Math.min(4, hh);
+    const g = el('g', {}, days);
+    el('title', {}, g).textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}: ${v} ${v === 1 ? 'session' : 'sessions'}`;
+    el('rect', { x: pl + i * band, y: pt, width: band, height: ih, fill: 'transparent' }, g); // üstüne gelme alanı çubuktan geniş
+    if (hh > 0) el('path', { d: `M${x},${pt + ih} V${y + r} Q${x},${y} ${x + r},${y} H${x + bw - r} Q${x + bw},${y} ${x + bw},${y + r} V${pt + ih} Z`, fill: '#3987e5', opacity: i === 13 ? 1 : 0.78 }, g);
+    if ((i === peak || i === 13) && v) el('text', { x: x + bw / 2, y: y - 6, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, fill: css('--text') }, g).textContent = v;
+    if (i % 2 === 1 || i === 13) el('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: css(i === 13 ? '--muted' : '--dim') }, g).textContent = i === 13 ? 'Today' : d.getDate();
+  });
+  // Bu hafta proje başına oturum (sunucu yoksa son 7 günde güncellenenler)
+  let rows = state.usage?.weekByProject;
+  if (!rows) { const m = new Map(); for (const s of state.data.sessions) if (!s.archived && Date.now() - s.updated_at < 7 * 864e5) m.set(s.project_id || null, (m.get(s.project_id || null) || 0) + 1); rows = [...m].map(([p, n]) => ({ p, n })).sort((a, b) => b.n - a.n); }
+  rows = rows.slice(0, 7);
+  if (!proj) return; // haftalık proje grafiği kalktı (yerine proje kartları); kod istemci tarafında duruyor
+  proj.innerHTML = '';
+  if (!rows.length) { el('text', { x: 0, y: 20, 'font-size': 13, fill: css('--dim') }, proj).textContent = 'No sessions this week.'; return; }
+  const PW = proj.clientWidth, PH = proj.clientHeight, lw = Math.min(190, PW * 0.42), ppr = 30, rowH = PH / Math.max(rows.length, 4), bh = Math.min(14, rowH * 0.5), pmax = Math.max(...rows.map((x) => x.n));
+  rows.forEach(({ p, n: v }, i) => {
+    const pj = project(p), cy = i * rowH + rowH / 2, w = ((PW - lw - ppr) * v) / pmax, x = lw, y = cy - bh / 2, r = Math.min(4, w);
+    const g = el('g', {}, proj);
+    el('title', {}, g).textContent = `${pj ? pj.name : 'No project'}: ${v} ${v === 1 ? 'session' : 'sessions'} this week`;
+    el('rect', { x: 0, y: cy - 4, width: 8, height: 8, rx: 2, fill: pj ? pj.color : css('--dim') }, g);
+    const t = el('text', { x: 16, y: cy + 4, 'font-size': 12.5, fill: css('--muted') }, g);
+    t.textContent = pj ? pj.name : 'No project';
+    while (t.getComputedTextLength() > lw - 26 && t.textContent.length > 4) t.textContent = `${t.textContent.slice(0, -2)}…`;
+    el('path', { d: `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + bh - r} Q${x + w},${y + bh} ${x + w - r},${y + bh} H${x} Z`, fill: '#3987e5' }, g);
+    el('text', { x: x + w + 8, y: cy + 4, 'font-size': 12, 'font-weight': 600, fill: css('--text') }, g).textContent = v;
+  });
+}
+/**
+ * Home proje kartları: ilk 2 tam sıra (telefonda tek sütun, 3 kart), gerisi "Show N more" ile. Sütun sayısı ekran genişliğine göre değiştiği için
+ * sınır çizimden sonra ölçülür; aynı karede olduğu için gizlenen kartlar hiç görünmez.
+ */
+function ovFitProjects() {
+  const grid = $('.ov-projects .proj-grid'), btn = $('.ov-projects [data-projmore]');
+  if (!grid || !btn) return;
+  const cards = [...grid.children];
+  const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+  const limit = cols === 1 ? 3 : cols * 2;
+  cards.forEach((c, i) => c.classList.toggle('pc-hide', !state.ovProjAll && i >= limit));
+  btn.hidden = cards.length <= limit;
+  btn.textContent = state.ovProjAll ? 'Show fewer' : `Show ${cards.length - limit} more`;
+}
+function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); }
+
+// ---------- Home → Tokens: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); önbellekten okunan ayrı, çubuklar yeni girdi + çıktı ----------
+const ovTok = () => store.get('aio-ov-chart') === 'tokens';
+let tokensAt = 0;
+async function loadTokens(force) {
+  if (!force && Date.now() - tokensAt < 60000 && state.tokens) return;
+  tokensAt = Date.now();
+  try { state.tokens = await api('/api/tokens'); } catch { state.tokens = state.tokens || { missing: true }; }
+  if (state.route === 'home' && ovTok()) ovCharts();
+}
+const TOK_FAM = { opus: ['Opus', '#3987e5'], sonnet: ['Sonnet', '#2bb3a3'], haiku: ['Haiku', '#d9a441'], fable: ['Fable', '#a37be8'], gpt: ['GPT', '#7fae5b'], gemini: ['Gemini', '#d77a9c'], kimi: ['Kimi', '#c9875a'], other: ['Other', '#8a93ad'] };
+const fmtTok = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
+function ovTokenChart(svg) {
+  const t = state.tokens, box = $('#ov-tok');
+  svg.innerHTML = '';
+  if (!t || t.missing) { if (box) box.innerHTML = `<span class="muted">${t?.missing ? 'Could not read the token logs.' : 'Reading the logs…'}</span>`; return; }
+  const css = (v) => getComputedStyle(svg).getPropertyValue(v).trim();
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, a, p) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); p.append(e); return e; };
+  const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const byDay = new Map(t.days.map((r) => [r.d, r]));
+  const list = [...Array(14)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 13 + i); const r = byDay.get(key(d)); return { d, r, v: r ? r.fresh + r.out : 0 }; });
+  const fams = Object.keys(TOK_FAM).filter((f) => list.some((x) => (x.r?.by?.[f] || 0) > 0));
+  const W = svg.clientWidth, H = svg.clientHeight, pl = 34, pr = 8, pt = 20, pb = 24, iw = W - pl - pr, ih = H - pt - pb;
+  const top = Math.max(...list.map((x) => x.v), 1), max = top * 1.08, band = iw / 14, bw = Math.min(22, band * 0.6);
+  for (const v of [0, top / 2, top]) el('text', { x: pl - 8, y: pt + ih - (v / max) * ih + 4, 'text-anchor': 'end', 'font-size': 11, fill: css('--dim') }, svg).textContent = fmtTok(v);
+  list.forEach(({ d, r }, i) => {
+    const x = pl + i * band + (band - bw) / 2, g = el('g', {}, svg);
+    el('title', {}, g).textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}: ${fmtTok(r?.fresh)} new · ${fmtTok(r?.out)} out · ${fmtTok(r?.cache)} cache read`
+      + (r ? `\n${fams.filter((f) => r.by[f]).map((f) => `${TOK_FAM[f][0]} ${fmtTok(r.by[f])}`).join(' · ')}` : '');
+    el('rect', { x: pl + i * band, y: pt, width: band, height: ih, fill: 'transparent' }, g);
+    let y = pt + ih;
+    fams.forEach((f, j) => { // aile başına üst üste; en üstteki dilimin ucu yuvarlak
+      const h = ((r?.by?.[f] || 0) / max) * ih;
+      if (h <= 0) return;
+      const last = !fams.slice(j + 1).some((g2) => (r?.by?.[g2] || 0) > 0), rr = last ? Math.min(4, h) : 0;
+      el('path', { d: `M${x},${y} V${y - h + rr} Q${x},${y - h} ${x + rr},${y - h} H${x + bw - rr} Q${x + bw},${y - h} ${x + bw},${y - h + rr} V${y} Z`, fill: TOK_FAM[f][1], opacity: i === 13 ? 1 : 0.8 }, g);
+      y -= h;
+    });
+    // Çubukların üstünde değer yazılmaz: tepe değeri eksende, bugünün değeri hemen altta (Today satırı); yazılar dar ekranda yan çubuğa biniyordu
+    if (i % 2 === 1 || i === 13) el('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: css(i === 13 ? '--muted' : '--dim') }, g).textContent = i === 13 ? 'Today' : d.getDate();
+  });
+  if (!box) return;
+  const line = (l, o) => `<div class="ov-tok-row"><span class="ov-tok-l">${l}</span><b>${fmtTok(o.fresh)}</b> new · <b>${fmtTok(o.out)}</b> out<span class="ov-tok-c">${fmtTok(o.cache)} cache read</span></div>`;
+  const tops = (t.weekByProject || []).slice(0, 3).map(({ p, n }) => `<span class="ov-tok-p" title="New + out in the last 7 days"><i style="background:${project(p)?.color || 'var(--dim)'}"></i>${esc(project(p)?.name || 'No project')} <b>${fmtTok(n)}</b></span>`).join('');
+  box.innerHTML = `${line('Today', t.today)}${line('7 days', t.week)}
+    <div class="ov-tok-row ov-tok-legend"><span class="ov-tok-l">Models</span>${fams.map((f) => `<span><i style="background:${TOK_FAM[f][1]}"></i>${TOK_FAM[f][0]}</span>`).join('')}</div>
+    ${tops ? `<div class="ov-tok-row ov-tok-legend"><span class="ov-tok-l">Projects</span>${tops}</div>` : ''}`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ovchart]');
+  if (!b) return;
+  store.set('aio-ov-chart', b.dataset.ovchart);
+  render();
+});
+window.addEventListener('resize', () => { if (state.route === 'home') { ovCharts(); ovFitProjects(); } });
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-ovwr], [data-ovall], [data-projmore]');
+  if (!t) return;
+  if (t.dataset.projmore != null) { state.ovProjAll = !state.ovProjAll; ovFitProjects(); return; }
+  if (t.dataset.ovwr) { state.wrFilter = t.dataset.ovwr; go('warroom'); return; }
+  state.ovAll = !state.ovAll; paintOvLimits(); ovCharts();
+});
+
+// ---------- Session ----------
+async function openSession(id) {
+  stopStream();
+  state.tools.clear(); state.perms.clear();
+  const v = $('#view');
+  v.innerHTML = '<div class="loading">Loading…</div>';
+  let d;
+  try { d = await api(`/api/sessions/${id}`); } catch (e) { v.innerHTML = `<div class="page"><div class="empty panel">Could not open this session: ${esc(e.message)}</div></div>`; return; }
+  if (state.sessionId !== id) return;
+  await getModels(d.session.account_id);
+  if (state.sessionId !== id) return;
+  state.current = d.session;
+  if (!state.seenReady) baselineSeen();
+  markSeen(id);
+  v.innerHTML = sessionShell(d.session);
+  syncPills(v);
+  paintRail();
+  // Açılan oturum rafta ve şeritte görünür olsun
+  for (const sel of ['#rail .rail-item.on', '#strip .strip-item.on']) $(sel)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const draftText = state.drafts.get(id);
+  if (draftText) { const ta = $('#composer-text'); ta.value = draftText; fitComposer(ta); }
+  const th = $('#thread');
+  if (d.truncated) th.append(note(`${d.truncated} earlier items are not shown`));
+  state.threadEvents = d.events;
+  state.threadFrom = Math.max(0, d.events.length - THREAD_PAGE);
+  if (state.threadFrom) th.append(html(`<button class="btn sm thread-earlier" id="thread-earlier" type="button" data-act="thread-earlier">Show earlier messages</button>`));
+  renderSlice(d.events, state.threadFrom, d.events.length);
+  if (!d.events.length) th.append(note('No messages yet'));
+  qOpen(d.session);
+  setStatus(effStatus(d.session));
+  showContext(d.session.ctx_tokens, d.session.ctx_max);
+  renderSessionPreviews();
+  renderSessionRun();
+  loadPreviews(true);
+  state.lastSeq = d.seq;
+  if (d.session.live || EMBED) startStream(id, d.seq); // bölme her durumda kaydolur: oturum sonradan canlanırsa olaylar gelir
+  unseen = 0;
+  th.addEventListener('scroll', updateJump, { passive: true });
+  scrollThread(true);
+  chgOpened(d);
+  pvOpened(d);
+}
+
+/**
+ * Mesaj kutusu yazıya göre uzar. Yükseklik yanındaki görünmez kopyada ölçülür: kutunun kendisini "auto"ya çekip ölçmek her harfte
+ * sohbetin tamamını yeniden yerleştiriyordu (2000+ olaylı sohbette yazarken takılma). Kopyada kaydırma çubuğu yok: macOS'ta
+ * "her zaman göster" açıkken çubuk satırı erken kırıyordu.
+ */
+function fitComposer(ta) {
+  const max = innerHeight * 0.3;
+  let m = ta.nextElementSibling?.classList.contains('fit-mirror') ? ta.nextElementSibling : null;
+  if (!m) {
+    m = ta.cloneNode(false);
+    m.removeAttribute('id'); m.removeAttribute('style'); m.className = 'fit-mirror'; m.tabIndex = -1; m.setAttribute('aria-hidden', 'true');
+    ta.after(m);
+  }
+  m.style.width = `${ta.offsetWidth}px`;
+  m.value = ta.value;
+  const h = m.scrollHeight;
+  const height = `${Math.min(h, max)}px`;
+  const overflow = h > max ? 'auto' : 'hidden';
+  if (ta.style.height !== height) ta.style.height = height;
+  if (ta.style.overflowY !== overflow) ta.style.overflowY = overflow;
+}
+function sessionShell(s) {
+  const a = acct(s.account_id);
+  const sameProv = (state.data?.accounts || []).filter((x) => x.enabled && x.provider === s.provider);
+  return `<div class="session ${store.get('aio-rail') === 'off' ? 'rail-off' : ''}" id="session">
+    <div class="session-col">
+      <div class="session-head sh${matchMedia('(max-width: 860px)').matches ? ' navy' : ''}">
+        <div class="sh-row">
+          <button class="btn icon ghost sh-back" type="button" data-act="session-back" aria-label="Back">${icon('back')}</button>
+          <div class="sh-titles">
+            <h1 id="s-title" title="Click to rename">${esc(s.title)}</h1>
+            <div class="sh-meta"><span id="s-status"></span>${sidChip(s)}<span id="s-ctx" class="sh-ctx" hidden></span><span class="sh-who">${provMark(s.provider)}${esc(a?.label || PROVIDERS[s.provider].name)}${a?.auth === 'api' ? ' (API)' : ''}</span><span>${esc(modeLabel(s))}</span>${s.cwd ? `<span class="sh-dir" title="${esc(s.cwd)}">${esc(base(s.cwd))}</span>` : ''}</div>
+          </div>
+          <button class="btn sm icon ghost rail-toggle ${store.get('aio-rail') === 'off' ? '' : 'on'}" type="button" data-act="rail-toggle" aria-label="Show or hide your sessions list" title="Show or hide your sessions list">${icon('sessions', 'sm')}</button>
+          <button class="btn sm icon ghost to-grid" type="button" data-act="to-grid" aria-label="Show in the grid" title="Show this session in the 4-up grid">${icon('panes', 'sm')}</button>
+          <button class="btn sm icon ghost ctx-toggle" type="button" data-act="ctx" aria-label="Details">${icon('panel', 'sm')}</button>
+        </div>
+        <div class="strip" id="strip" role="toolbar" aria-label="Switch session" hidden></div>
+        <div class="sh-tools" role="toolbar" aria-label="Session settings">
+          <button class="tool-pill chg-pill" id="s-changes" type="button" data-chg="open" hidden title="What this session changed in its folder"></button>
+          <button class="tool-pill pg-pill" id="s-preview" type="button" data-pg="open" hidden title="Show the page this session wrote, next to the chat"></button>
+          <span class="s-run" id="s-run"></span>
+          <span class="s-previews" id="s-previews"></span>
+          ${EMBED ? '' : versionPill(s, 'id="s-version"')}
+          ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}Compact</button>` : ''}
+          ${s.mode === 'agent' && s.cwd && s.provider_sid && s.provider !== 'gemini' ? `<button class="tool-pill" type="button" data-act="resume-terminal" title="Continue this session in Terminal on your Mac with ${PROVIDERS[s.provider].agent}">${icon('terminal', 'sm')}Terminal</button>` : ''}
+          ${s.mode === 'agent' && s.cwd ? `<button class="tool-pill" type="button" data-openin="vscode" data-path="${esc(s.cwd)}" title="Open this session's folder in VS Code">${icon('code', 'sm')}VS Code</button>` : ''}
+          <label class="tool-pill" title="Model for the next messages">${icon('spark', 'sm')}<span class="pill-text"></span><select id="s-model" aria-label="Model">${modelOptions(state.models?.[s.account_id], s.model)}</select></label>
+          ${s.mode === 'agent' && s.provider === 'openai' ? `<span class="tool-pill static" title="Codex sandbox">${icon('shield', 'sm')}${esc(CODEX_SANDBOX[s.permission] || s.permission || '')}</span>` : ''}
+          <label class="tool-pill" title="Project">${icon('folder', 'sm')}<span class="pill-text"></span><select id="s-project" aria-label="Project">
+            <option value="">No project</option>
+            ${(state.data?.projects || []).map((p) => `<option value="${p.id}" ${s.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            <option value="__new">+ New project…</option>
+          </select></label>
+          <button class="tool-pill" type="button" data-act="transfer" title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}New version</button>
+          <button class="tool-pill" type="button" data-act="archive" title="${s.archived ? 'Move back to the lists' : 'Hide from the lists; still searchable'}">${icon('archive', 'sm')}${s.archived ? 'Unarchive' : 'Archive'}</button>
+        </div>
+      </div>
+      <div class="thread-wrap">
+        <div class="thread" id="thread"></div>
+        <button class="jump-btn" id="jump-btn" type="button" data-act="jump" hidden aria-label="Go to the latest message">${icon('down', 'sm')}<span>Latest</span><span class="jump-new" id="jump-new" hidden></span></button>
+      </div>
+      <form class="composer" id="composer">
+        <div class="heavy-bar" id="heavy-bar" role="status" hidden></div>
+        <div class="q-box" id="q-box" hidden></div>
+        <div class="composer-box">
+          ${uplList(s.id)}
+          <textarea id="composer-text" rows="1" placeholder="Message ${esc(PROVIDERS[s.provider].name)} · ${esc(a?.label || '')}…"></textarea>
+          <div class="composer-row">
+            ${uplButton(s.id)}
+            <label class="tool-pill acct-pill" title="Account for the next messages">${provMark(s.provider)}<span class="pill-text"></span><select id="switch-acct" aria-label="Account">
+              ${sameProv.map((x) => `<option value="${x.id}" ${x.id === s.account_id ? 'selected' : ''}>${esc(x.label)}${x.auth === 'api' ? ' (API)' : ''}</option>`).join('')}
+            </select></label>
+            ${s.mode === 'agent' && PERM_MODES[s.provider] ? `<label class="tool-pill mode-pill" title="What ${PROVIDERS[s.provider].agent} may do without asking">${icon('hand', 'sm')}<span class="pill-text"></span><select id="s-mode" aria-label="Permission mode">${Object.entries(PERM_MODES[s.provider]).map(([k, l]) => `<option value="${k}" ${s.permission === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+            <span class="spacer"></span>
+            <span class="q-hint" id="q-hint" hidden>↵ queue · ⌘↵ stop and send now</span>
+            <button class="btn sm stop-btn" type="button" data-act="stop" id="stop-btn" hidden title="Stop the current answer or task">${icon('stop', 'sm')}Stop</button>
+            <button class="btn primary sm" type="submit" id="send-btn">${icon('send', 'sm')}Send</button>
+          </div>
+        </div>
+      </form>
+    </div>
+    <nav class="rail" id="rail" aria-label="Your sessions"></nav>
+    <aside class="ctx" aria-label="Details">
+      <div class="ctx-close"><b>Details</b><button class="btn sm icon ghost" type="button" data-act="ctx" aria-label="Close">${icon('x', 'sm')}</button></div>
+      <section>
+        <h3>Where it runs</h3>
+        <dl class="kv">
+          <dt>Model</dt><dd id="d-model">${PROVIDERS[s.provider].name} · ${esc(s.model ? modelName(s.account_id, s.model) : defaultModelLabel(state.models?.[s.account_id]))}</dd>
+          <dt>Account</dt><dd>${esc(a?.label || '?')}${a?.auth === 'api' ? ' (API)' : ''}</dd>
+          <dt>Mode</dt><dd>${esc(modeLabel(s))}</dd>
+          <dt>Host</dt><dd>${esc(state.data?.hosts[0]?.name || 'This Mac')}</dd>
+          ${s.cwd ? `<dt>Folder</dt><dd title="${esc(s.cwd)}">${esc(home(s.cwd))}</dd>` : ''}
+          ${s.permission ? `<dt>${s.provider === 'openai' ? 'Sandbox' : 'Permissions'}</dt><dd>${esc((s.provider === 'openai' ? CODEX_SANDBOX : PERM_MODES[s.provider])?.[s.permission] || s.permission)}</dd>` : ''}
+          <dt>Tokens</dt><dd>${s.tokens ? s.tokens.toLocaleString('en-US') : '—'}</dd>
+          ${a?.auth === 'api' ? `<dt>Cost</dt><dd>$${s.cost_usd.toFixed(3)}</dd>` : ''}
+          <dt>Started</dt><dd>${new Date(s.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</dd>
+        </dl>
+      </section>
+    </aside>
+  </div>`;
+}
+
+const note = (text, err) => { const d = document.createElement('div'); d.className = 'note-line'; if (err) d.style.color = 'var(--bad)'; d.textContent = text; return d; };
+/**
+ * Uzun sohbette ilk açılışta son 300 olay çizilir, öncesi "Show earlier messages" ile parça parça: 2000+ olayın hepsi sayfadayken
+ * kaydırma, yazma ve canlı olaylar takılıyordu. Olaylar zaten yüklü (`state.threadEvents`), düğme sadece çizer.
+ */
+const THREAD_PAGE = 300;
+let addInto = null; // doluysa add() oraya ekler: önceki parça tek seferde başa konur
+function renderSlice(evs, from, to) {
+  const tools = new Set();
+  for (let i = from; i < to; i++) { renderEvent(evs[i]); if (evs[i].kind === 'tool' && evs[i].id) tools.add(evs[i].id); }
+  // Bu parçadaki araçların sonucu sonraki (zaten çizilmiş) parçada olabilir
+  if (to < evs.length && tools.size) for (let i = to; i < evs.length; i++) if (evs[i].kind === 'tool_result' && tools.has(evs[i].toolUseId)) renderEvent(evs[i]);
+}
+function showEarlier() {
+  const th = $('#thread'); const btn = $('#thread-earlier'); const evs = state.threadEvents;
+  if (!th || !btn || !evs) return;
+  const to = state.threadFrom; const from = Math.max(0, to - THREAD_PAGE);
+  const frag = document.createDocumentFragment();
+  addInto = frag;
+  try { renderSlice(evs, from, to); } finally { addInto = null; }
+  const h = th.scrollHeight;
+  btn.after(frag);
+  state.threadFrom = from;
+  if (!from) btn.remove();
+  th.scrollTop += th.scrollHeight - h; // okunan yer kaymasın
+  rwApply(); chgPaintCards();
+}
+function add(node) {
+  const into = addInto || $('#thread'); if (!into) return;
+  if (renderSeq && node.dataset && !node.dataset.seq) node.dataset.seq = renderSeq;
+  const t = addInto ? null : $('#typing');
+  const before = t && t.parentNode === into ? t : null;
+  // Art arda gelen araç satırları tek satırda toplanır ("7 steps · Bash ×4, Read ×2"); metin, onay kartı ya da not araya girince yeni grup başlar
+  if (node.matches?.('details.tool-d')) {
+    const prev = before ? before.previousElementSibling : into.lastElementChild;
+    if (prev?.matches('details.tool-g')) { prev.querySelector(':scope > .body').append(node); syncToolGroup(prev); return; }
+    if (prev?.matches('details.tool-d')) {
+      const g = html(`<details class="tool-d tool-g"><summary>${icon('terminal', 'sm')}<b></b><span class="arg"></span><span class="st"></span></summary><div class="body"></div></details>`);
+      if (prev.dataset.seq) g.dataset.seq = prev.dataset.seq;
+      prev.replaceWith(g);
+      g.querySelector(':scope > .body').append(prev, node);
+      syncToolGroup(g);
+      return;
+    }
+  }
+  into.insertBefore(node, before);
+}
+function syncToolGroup(g) {
+  const items = [...g.querySelector(':scope > .body').children];
+  const counts = new Map(); let errs = 0;
+  for (const x of items) {
+    const nm = x.querySelector(':scope > summary b').textContent;
+    counts.set(nm, (counts.get(nm) || 0) + 1);
+    if (x.classList.contains('err')) errs++;
+  }
+  const last = items.at(-1).querySelector(':scope > summary');
+  const busy = last.querySelector('.st').textContent === '…';
+  const sum = g.querySelector(':scope > summary');
+  sum.querySelector('b').textContent = `${items.length} steps`;
+  // Çalışırken o anki adım, bitince adların özeti
+  sum.querySelector('.arg').textContent = busy ? `${last.querySelector('b').textContent}: ${last.querySelector('.arg').textContent}`
+    : [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
+  sum.querySelector('.st').textContent = errs ? `${errs} error${errs > 1 ? 's' : ''}` : busy ? '…' : '✓';
+  g.classList.toggle('err', errs > 0);
+  // Üretilen dosyaların Open bağlantıları grubu açmadan da tıklanır (son 3); link henüz gelmediyse queueFileLinks ikisini de doldurur
+  sum.querySelectorAll('.tool-open').forEach((a) => a.remove());
+  const seen = new Set();
+  const opens = [...g.querySelectorAll(':scope > .body > details > summary .tool-open')].reverse().filter((a) => { const b = base(a.dataset.file); return !seen.has(b) && seen.add(b); }).slice(0, 3).reverse();
+  for (const a of opens) {
+    const c = html(`<a class="tool-open" data-file="${esc(a.dataset.file)}" target="_blank" rel="noopener" title="Open ${esc(a.dataset.file)}">${icon('globe', 'sm')}${esc(base(a.dataset.file))}</a>`);
+    c.hidden = a.hidden;
+    if (a.getAttribute('href')) c.href = a.getAttribute('href');
+    sum.querySelector('.st').before(c);
+  }
+}
+function scrollThread(force) {
+  const th = $('#thread'); if (!th) return;
+  if (force || nearBottom(th)) requestAnimationFrame(() => { th.scrollTop = th.scrollHeight; updateJump(); });
+}
+const nearBottom = (th) => th.scrollHeight - th.scrollTop - th.clientHeight < 200;
+
+// "Latest" düğmesi: yukarı kaydırınca çıkar; o sırada gelen yeni mesajları sayar
+let unseen = 0;
+function updateJump() {
+  const th = $('#thread'); const btn = $('#jump-btn'); if (!th || !btn) return;
+  const far = th.scrollHeight - th.scrollTop - th.clientHeight > 300;
+  if (!far) unseen = 0;
+  btn.hidden = !far;
+  const n = $('#jump-new'); if (n) { n.hidden = !unseen; n.textContent = `${unseen} new`; }
+}
+function jumpToLatest() {
+  const th = $('#thread'); if (!th) return;
+  unseen = 0;
+  th.scrollTo({ top: th.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function html(str) { const t = document.createElement('template'); t.innerHTML = str.trim(); return t.content.firstChild; }
+
+let renderSeq = 0; // çizilen olayın sırası: add() düğüme yazar
+function renderEvent(ev) {
+  const s = state.current;
+  renderSeq = ev.seq || 0;
+  switch (ev.kind) {
+    case 'user': {
+      const n = html(`<div class="msg-user">${msgUploads(ev)}${esc(ev.text)}</div>`);
+      add(n);
+      rwDecorate(n, ev);
+      if (ev.attachments?.length) loadUploadImages(n);
+      break;
+    }
+    case 'text': {
+      const n = html(`<div class="msg-ai">${provMark(s.provider)}<div class="md">${md(ev.text)}</div></div>`);
+      add(n);
+      outFilesRow(n, mentionedFiles(ev.text, s.mode === 'agent'));
+      break;
+    }
+    case 'tool': {
+      const files = toolFiles(ev);
+      const opens = files.map((f) => `<a class="tool-open" hidden data-file="${esc(f)}" target="_blank" rel="noopener" title="Open ${esc(f)}">${icon('globe', 'sm')}${files.length > 1 ? esc(base(f)) : 'Open'}</a>`).join('');
+      const n = html(`<details class="tool-d"><summary>${icon('terminal', 'sm')}<b>${esc(ev.name)}</b><span class="arg">${esc(ev.summary || '')}</span>${opens}<span class="st">…</span></summary><div class="body"><div class="lbl">Input</div><pre>${esc(ev.input || '')}</pre></div></details>`);
+      if (ev.id) state.tools.set(ev.id, n);
+      add(n);
+      if (files.length) queueFileLinks(files);
+      break;
+    }
+    case 'tool_result': {
+      const n = state.tools.get(ev.toolUseId);
+      if (n) {
+        n.querySelector('.st').textContent = ev.isError ? 'error' : '✓';
+        if (ev.isError) n.classList.add('err');
+        if (ev.text) n.querySelector('.body').append(html('<div class="lbl">Output</div>'), html(`<pre>${esc(ev.text)}</pre>`));
+        // Komutun ürettiği resim / PDF / HTML (ekran görüntüsü, rapor…): komutta ya da çıktısında geçen yol, sonuç gelince (dosya artık var)
+        if (!ev.isError && SHELL_TOOLS.has(n.querySelector('summary b')?.textContent)) {
+          const files = mentionedFiles(`${n.querySelector('.arg')?.textContent || ''}\n${ev.text || ''}`, s.mode === 'agent').filter((f) => !n.querySelector(`a.tool-open[data-file="${CSS.escape(f)}"]`));
+          if (files.length) {
+            n.querySelector('.st').insertAdjacentHTML('beforebegin', files.map((f) => `<a class="tool-open" hidden data-file="${esc(f)}" target="_blank" rel="noopener" title="Open ${esc(f)}">${icon('globe', 'sm')}${esc(base(f))}</a>`).join(''));
+            queueFileLinks(files);
+          }
+        }
+        const g = n.parentElement?.closest('details.tool-g');
+        if (g) syncToolGroup(g);
+      }
+      break;
+    }
+    case 'permission': renderPermission(ev); break;
+    case 'permission_done': {
+      const c = state.perms.get(ev.reqId);
+      if (c) { c.classList.add('resolved'); c.querySelectorAll('.actions, .q').forEach((x) => x.remove()); c.querySelector('h3').innerHTML = `${icon('check')}${esc(ev.decision[0].toUpperCase() + ev.decision.slice(1))}`; }
+      else add(note(`${ev.toolName || 'Action'}: ${ev.decision}`));
+      break;
+    }
+    case 'result': {
+      const bits = [ev.ok === false ? `Finished (${ev.subtype || 'error'})` : '✓ Done'];
+      if (ev.durationMs) bits.push(`${Math.round(ev.durationMs / 1000)} s`);
+      if (ev.tokens) bits.push(`${ev.tokens.toLocaleString('en-US')} tokens`);
+      if (ev.cost && acct(s.account_id)?.auth === 'api') bits.push(`$${ev.cost.toFixed(3)}`);
+      add(note(bits.join(' · '), ev.ok === false));
+      break;
+    }
+    case 'status': setStatus(ev.status); break;
+    case 'queue': qApply(ev); break;
+    case 'mode': { const sel = $('#s-mode'); if (sel) sel.value = ev.mode; break; }
+    case 'info': {
+      const n = note(ev.text);
+      // Yeni oturuma geçişte iki oturum birbirine bağlanır
+      const link = ev.next || ev.from;
+      if (link) n.append(' ', html(`<button class="link-btn" type="button" data-go="session" data-session="${esc(link)}">${ev.next ? 'Open it' : ev.copied ? 'Open the original' : 'Open the earlier session'}</button>`));
+      add(n);
+      break;
+    }
+    case 'context': showContext(ev.tokens, ev.max); break;
+    case 'rewind': case 'rewind_undo': rwEvent(ev); break;
+    case 'error': add(note(`Error: ${ev.message}`, true)); break;
+    default: break;
+  }
+}
+
+// Oturumun yazdığı dosyaları açma: araç satırına "Open" (sunucu imzalı, süreli link verir; sadece oturum klasörü)
+const VIEWABLE = /\.(html?|svg|png|jpe?g|gif|webp|avif|pdf|md|markdown|txt|csv|tsv|json|log)$/i;
+function toolFiles(ev) {
+  if (state.current?.mode !== 'agent') return [];
+  const list = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(ev.name) ? [ev.summary]
+    : ev.name === 'Edit files' ? String(ev.summary || '').split(', ') : [];
+  return [...new Set(list.filter((f) => f && VIEWABLE.test(f)))].slice(0, 6);
+}
+/**
+ * Dosya linkleri (`POST /api/sessions/:id/file-links`, imzalı ve süreli): aynı anda istenenler tek istekte, 50'şer.
+ * Açılamayan (yok, izin dışı) dosya için null.
+ */
+let linkBatch = null;
+function fileLink(p) {
+  const sid = state.current?.id;
+  if (!sid) return Promise.resolve(null);
+  if (!linkBatch || linkBatch.sid !== sid) {
+    const b = linkBatch = { sid, wait: new Map() };
+    setTimeout(async () => {
+      if (linkBatch === b) linkBatch = null;
+      const paths = [...b.wait.keys()];
+      const links = {};
+      for (let i = 0; i < paths.length; i += 50) {
+        try { Object.assign(links, (await api(`/api/sessions/${b.sid}/file-links`, { method: 'POST', body: { paths: paths.slice(i, i + 50) } })).links); } catch { /* bağlantı yok: link de yok */ }
+      }
+      for (const [p, w] of b.wait) w.resolve(links[p]?.url || null);
+    }, 150);
+  }
+  let w = linkBatch.wait.get(p);
+  if (!w) { w = {}; w.promise = new Promise((r) => { w.resolve = r; }); linkBatch.wait.set(p, w); }
+  return w.promise;
+}
+function queueFileLinks(files) {
+  const sid = state.current?.id;
+  for (const f of files) {
+    fileLink(f).then((url) => {
+      if (!url || state.current?.id !== sid) return;
+      document.querySelectorAll(`#thread a.tool-open[data-file="${CSS.escape(f)}"]`).forEach((a) => { a.href = url; a.hidden = false; });
+    });
+  }
+}
+
+// Modelin "kaydettim" dediği çıktı dosyaları (resim, PDF, HTML, SVG): modellerin kullanıcıya dosya gönderme aracı yok, yolu yazıyorlar.
+// Mesajda geçen yollar diskte varsa mesajın altında kart olur (resim küçük önizleme). Oturuma talimat eklenmez.
+// Yol: mutlak, ~/… ya da (Code oturumunda) klasöre göre; URL'ler sayılmaz. Mesaj başına en çok 8.
+const OUT_FILE_RE = /(?:^|[\s`'"(\[<=:*])((?:~\/|\/|\.{1,2}\/)?[^\s`'"()<>\[\]=*]+?\.(?:png|jpe?g|gif|webp|avif|svg|pdf|html?))(?=$|[\s`'"),\].:;!?>*])/gim;
+const OUT_IMG = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
+const SHELL_TOOLS = new Set(['Bash', 'Shell', 'run_shell_command']);
+function mentionedFiles(text, agent) {
+  const t = String(text || '').replace(/\b[a-z][\w+.-]*:\/\/[^\s)>\]`'"]+/gi, ' ');
+  const out = new Set();
+  for (const m of t.matchAll(OUT_FILE_RE)) {
+    const p = m[1].replace(/^\.\/(?=.)/, '');
+    if (!agent && !/^(~\/|\/)/.test(p)) continue;
+    out.add(p);
+    if (out.size >= 8) break;
+  }
+  return [...out];
+}
+function outFilesRow(node, files) {
+  if (!files.length) return;
+  const sid = state.current?.id;
+  Promise.all(files.map((f) => fileLink(f).then((url) => url && { f, url }))).then((list) => {
+    list = list.filter(Boolean);
+    if (!list.length || state.current?.id !== sid || !node.isConnected) return;
+    node.append(html(`<div class="upl-msg out-files">${list.map(({ f, url }) => (OUT_IMG.test(f)
+      ? `<a class="upl-thumb" href="${esc(url)}" target="_blank" rel="noopener" data-outimg="${esc(base(f))}" title="${esc(f)}"><img src="${esc(url)}" alt="${esc(base(f))}" loading="lazy"></a>`
+      : `<a class="upl-file" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(f)}">${icon('file', 'sm')}<span>${esc(base(f))}</span></a>`)).join('')}</div>`));
+    node.querySelectorAll('.out-files img').forEach((img) => img.addEventListener('load', () => scrollThread(), { once: true }));
+    scrollThread();
+  });
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-outimg]');
+  if (!a) return;
+  e.preventDefault(); e.stopImmediatePropagation(); // ana ekran uygulamasındaki link yakalayıcı ikinci kez açmasın
+  openViewer(a.href, a.dataset.outimg, true);
+}, true);
+
+function renderPermission(ev) {
+  if (state.perms.has(ev.reqId)) return;
+  const s = state.current;
+  let body;
+  if (ev.toolName === 'AskUserQuestion' && Array.isArray(ev.questions)) {
+    body = `<h3>${icon('hand')}${esc(PROVIDERS[s.provider].name)} is asking</h3>${ev.detail ? `<pre>${esc(ev.detail)}</pre>` : ''}${ev.questions.map((q, qi) => `<div class="q" data-qi="${qi}"><b>${esc(q.question)}</b>${q.options.map((o) => `<button class="btn q-opt" type="button" data-opt="${esc(o.label)}"><span>${esc(o.label)}</span>${o.description ? `<small class="muted">${esc(o.description)}</small>` : ''}</button>`).join('')}${ev.noOther ? '' : '<input class="input" placeholder="Other answer" data-other>'}</div>`).join('')}
+      <div class="actions"><button class="btn primary" type="button" data-qsend>Answer</button><button class="btn" type="button" data-pdeny>Skip</button></div>`;
+  } else {
+    let shown = ev.input || '';
+    try { const o = JSON.parse(ev.input); shown = ev.showFullInput ? JSON.stringify(o, null, 2) : o.command || JSON.stringify(o, null, 2); } catch { /* düz metin */ }
+    body = `<h3>${icon('hand')}${esc(ev.title || `${PROVIDERS[s.provider].name} wants to use ${ev.toolName}`)}</h3>
+      ${ev.description ? `<div class="rule">${esc(ev.description)}</div>` : ''}
+      <pre>${esc(shown)}</pre>
+      ${ev.reason ? `<div class="rule">${icon('shield', 'sm')}${esc(ev.reason)}</div>` : ''}
+      <div class="actions">
+        <button class="btn primary" type="button" data-pallow>${icon('check', 'sm')}Approve</button>
+        ${ev.allowAlways === false ? '' : `<button class="btn" type="button" data-palways>Always ${esc(ev.toolName)} in this session</button>`}
+        <button class="btn danger" type="button" data-pdeny>Deny</button>
+      </div>`;
+  }
+  const card = html(`<div class="approval-card" data-req="${esc(ev.reqId)}">${body}</div>`);
+  state.perms.set(ev.reqId, card);
+  add(card);
+  scrollThread(true);
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('AI Office: approval needed', { body: ev.title || ev.toolName });
+}
+
+/** Başlıkta bağlamın büyüklüğü: her mesajla gönderilen token ("Context 145k"); yeni oturum önerisinin eşiğinden (`heavyAt`) sonra uyarı rengi */
+function showContext(tokens, max) {
+  const el = $('#s-ctx'); if (!el || !tokens) return;
+  const k = tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+  el.hidden = false;
+  el.textContent = `Context ${k}`;
+  el.title = `About ${tokens.toLocaleString('en-US')} tokens go with every message${max ? ` (window: ${max.toLocaleString('en-US')})` : ''}. Compact to make it smaller.`;
+  el.classList.toggle('warn', tokens >= heavyAt(max));
+  syncHeavy(tokens, max);
+}
+
+/**
+ * Oturum büyüyünce yeni oturuma geçme önerisi (mesaj kutusunun üstünde şerit). Eşik: 400k ya da pencerenin %70'i, hangisi önce gelirse
+ * (1M pencerede 400k, 200k pencerede 140k). 200k'dı; 1M pencereli oturumların çoğu onu geçtiği için hep çıkıyordu (kullanıcı kararı: 400k, ayar yok). Her mesaj bağlamın tamamını yeniden gönderdiği için bu noktadan sonra her tur pahalı ve yavaş.
+ * "Not now" o oturumda 150k daha büyüyene kadar susturur (cihazda, `aio-heavy`). Model kendiliğinden çağrılmaz.
+ */
+const HEAVY_AT = 400000;
+const HEAVY_SNOOZE = 150000;
+const heavyAt = (max) => Math.min(HEAVY_AT, max ? Math.round(max * 0.7) : HEAVY_AT);
+const heavySnoozed = () => { try { return JSON.parse(store.get('aio-heavy') || '{}'); } catch { return {}; } };
+function syncHeavy(tokens, max) {
+  const s = state.current; const bar = $('#heavy-bar'); if (!s || !bar) return;
+  s.ctx_tokens = tokens; s.ctx_max = max || s.ctx_max;
+  const snooze = heavySnoozed()[s.id];
+  const show = tokens >= heavyAt(max) && !(snooze && tokens < snooze + HEAVY_SNOOZE);
+  bar.hidden = !show;
+  if (!show) return;
+  const k = `${Math.round(tokens / 1000)}k`;
+  const canCompact = s.provider === 'claude' && s.provider_sid;
+  bar.innerHTML = `<span class="hb-text"><b>This session has grown.</b> Every message sends about ${k} tokens, so replies get slower and use your limits faster. A new version with a handover note works better.</span>
+    <span class="hb-acts"><button class="btn sm primary" type="button" data-act="takeover">${icon('transfer', 'sm')}New version</button>${canCompact ? `<button class="btn sm" type="button" data-act="compact">${icon('layers', 'sm')}Compact</button>` : ''}<button class="btn sm ghost" type="button" data-act="heavy-later">Not now</button></span>`;
+}
+function heavyLater() {
+  const s = state.current; if (!s) return;
+  const m = heavySnoozed(); m[s.id] = s.ctx_tokens || 0;
+  // Eski kayıtlar birikmesin: en son 100 oturum
+  const keep = Object.fromEntries(Object.entries(m).slice(-100));
+  store.set('aio-heavy', JSON.stringify(keep));
+  $('#heavy-bar').hidden = true;
+}
+/** Taşınan oturumun mesaj kutusu: oturum sayfasında kendisi, War Room penceresinden taşırken penceredeki çerçevenin içindeki */
+const composerEl = () => $('#composer-text') || (transfer.pop ? $('.wr-frame')?.contentDocument?.getElementById('composer-text') : null);
+/** Aktarımda mesaj kutusunda yazılı duran (gönderilmemiş) metin yeni oturumun mesaj kutusuna geçer; eski oturumda kalınca kayboldu sanılıyordu */
+function carryDraft(fromId, toId) {
+  const ta = composerEl();
+  const text = ta?.value || state.drafts.get(fromId) || '';
+  if (!text.trim()) return;
+  setDraft(toId, text); setDraft(fromId, '');
+  if (ta) ta.value = '';
+}
+const draftNote = () => (composerEl()?.value.trim() ? '<p class="muted" style="margin:0">The message you were writing moves to the new session’s message box.</p>' : '');
+// Organize: Claude projesiz oturumlara proje önerir; kullanıcı düzenler, onaylarsa uygulanır, Undo ile geri alınır.
+// Sadece AI Office'in proje etiketleri değişir; klasörlere ve oturumlara dokunulmaz (kabuk kararıyla uyumlu).
+const orgBtn = (n) => (n ? `<button class="btn sm org-btn" type="button" data-act="organize" title="Claude suggests projects for sessions that are not in one; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled ${n === 1 ? 'session' : 'sessions'}</button>` : '');
+let orgFlow = { phase: 'intro', data: null, error: '' };
+function sheetOrganize() {
+  const ss = (state.data?.sessions || []).filter((s) => !s.archived && !s.project_id);
+  const acc = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === 'claude');
+  const who = acc.find((a) => a.is_default) || acc.find((a) => a.auth === 'subscription') || acc[0];
+  const head = sheetHead('Organize sessions into projects', `${ss.length} ${ss.length === 1 ? 'session is' : 'sessions are'} not in a project`);
+  if (orgFlow.phase === 'loading') {
+    openSheet(`${head}<div class="sheet-body org-wait"><span class="spinner"></span><p>Claude is reading titles and first messages…<br><span class="dim">This takes up to a minute.</span></p></div>
+      <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
+    return;
+  }
+  if (orgFlow.phase !== 'review') {
+    openSheet(`${head}<div class="sheet-body">
+      <p style="margin:0">Claude reads the title, folder, first message and last reply of each unfiled session, then suggests projects: existing ones where a session fits, new ones for the rest.</p>
+      <p class="muted" style="margin:0">Nothing changes until you review and apply. Sessions already in a project are never moved, and your files stay where they are. You can undo right after.</p>
+      <p class="hint" style="margin:0">One call to Claude Sonnet${who ? ` on ${esc(who.label)}${who.auth === 'api' ? ' (API, usually a few cents)' : ' (your subscription)'}` : ''}. Nothing runs in the background.</p>
+      ${orgFlow.error ? `<p class="org-err">${esc(orgFlow.error)}</p>` : ''}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-suggest" ${who ? '' : 'disabled'}>${icon('spark', 'sm')}Suggest projects</button></div>`, { wide: true });
+    return;
+  }
+  const d = orgFlow.data;
+  const row = (s, gi) => `<label class="org-row"><input type="checkbox" ${gi == null ? '' : 'checked'} data-orgsid="${s.id}" data-gi="${gi ?? ''}">${provMark(s.provider)}<span>${esc(s.title)}</span></label>`;
+  openSheet(`${head}<div class="sheet-body org-body">
+    ${d.groups.length ? d.groups.map((g, gi) => `<section class="org-group">
+      <div class="org-ghead">${g.existing ? `<b>${esc(g.name)}</b><span class="org-tag">existing project</span>` : `<input class="input org-name" data-orgname="${gi}" value="${esc(g.name)}" maxlength="60" aria-label="Project name"><span class="org-tag new">new</span>`}</div>
+      ${g.folder ? `<label class="org-folder"><input type="checkbox" data-orgfolder="${gi}">${icon('folder', 'sm')}<span>Start this project's new sessions in <b>${esc(g.folder)}</b></span></label>` : ''}
+      <div class="org-list">${g.sessions.map((s) => row(s, gi)).join('')}</div>
+    </section>`).join('') : '<p class="muted">Claude found no clear groups for these sessions.</p>'}
+    ${d.leave.length ? `<details class="org-leave"><summary>Left unfiled (${d.leave.length})</summary><div class="org-list">${d.leave.map((s) => row(s, null)).join('')}</div></details>` : ''}
+    ${d.cost && d.auth === 'api' ? `<p class="hint" style="margin:0">This suggestion cost $${d.cost.toFixed(3)}.</p>` : ''}
+  </div>
+  <div class="sheet-foot"><button class="btn ghost" type="button" data-act="org-again">Suggest again</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-apply">${icon('check', 'sm')}Apply</button></div>`, { wide: true });
+}
+async function organizeSuggest() {
+  orgFlow = { phase: 'loading', data: null, error: '' };
+  sheetOrganize();
+  try { orgFlow = { phase: 'review', data: await api('/api/organize/suggest', { method: 'POST' }), error: '' }; }
+  catch (er) { orgFlow = { phase: 'intro', data: null, error: er.message }; }
+  if ($('#sheet-root .sheet')) sheetOrganize();
+}
+async function organizeApply() {
+  const d = orgFlow.data;
+  const groups = d.groups.map((g, gi) => ({
+    existing: g.existing,
+    name: g.existing ? g.name : ($(`[data-orgname="${gi}"]`)?.value.trim() || g.name),
+    folder: g.folder && $(`[data-orgfolder="${gi}"]`)?.checked ? g.folder : null, // klasör sadece işaretlenirse
+    session_ids: [...document.querySelectorAll(`[data-orgsid][data-gi="${gi}"]`)].filter((c) => c.checked).map((c) => c.dataset.orgsid),
+  })).filter((g) => g.session_ids.length);
+  if (!groups.length) { toast('Nothing ticked to apply', false); return; }
+  try {
+    const r = await api('/api/organize/apply', { method: 'POST', body: { groups } });
+    closeSheet(); await refresh();
+    toast(`Filed ${r.moved} ${r.moved === 1 ? 'session' : 'sessions'}${r.created ? ` into ${r.created} new ${r.created === 1 ? 'project' : 'projects'}` : ''}`, true, { label: 'Undo', fn: async () => {
+      try { const u = await api('/api/organize/undo', { method: 'POST', body: { undo: r.undo } }); await refresh(); toast(`Undone: ${u.restored} ${u.restored === 1 ? 'session is' : 'sessions are'} unfiled again`); }
+      catch (e) { toast(e.message, false); }
+    } });
+  } catch (er) { toast(er.message, false); }
+}
+
+function setStatus(st) {
+  const pill = $('#s-status'); if (pill) pill.innerHTML = statusPill(st);
+  const busy = st === 'running' || st === 'waiting';
+  const stop = $('#stop-btn'); if (stop) stop.hidden = !busy;
+  let t = $('#typing');
+  if (st === 'running') {
+    if (!t) { t = html('<div class="typing" id="typing"><i></i><i></i><i></i> working…</div>'); $('#thread')?.append(t); }
+    scrollThread();
+  } else if (t) t.remove();
+  if (state.current) state.current.live = busy || st === 'idle' ? st : null;
+  qSyncBusy(busy);
+}
+
+function stopStream() { state.stream?.abort(); state.stream = null; }
+function onStreamEvent(id, ev) {
+  if (ev.seq && ev.kind !== 'permission') { if (ev.seq <= state.lastSeq) return; state.lastSeq = ev.seq; }
+  const th = $('#thread');
+  const wasNear = th ? nearBottom(th) : true;
+  renderEvent(ev);
+  if ((ev.kind === 'text' || ev.kind === 'result' || ev.kind === 'permission') && !document.hidden) markSeen(id); // arka plandaki sekme "gördüm" demesin
+  if (!wasNear && ['text', 'tool', 'permission', 'result', 'error'].includes(ev.kind)) unseen++;
+  scrollThread(ev.kind === 'user');
+  updateJump();
+  chgOnEvent(ev);
+  pvOnEvent(ev);
+}
+async function startStream(id, after) {
+  stopStream();
+  // Bölme: kendi bağlantısını açmaz (tarayıcının bağlantı sınırı); 4'lü sayfaya kaydolur, olaylar ondan gelir
+  if (EMBED) {
+    state.lastSeq = after;
+    state.stream = { abort() {} };
+    parent.postMessage({ type: 'pane-stream', id, after }, location.origin);
+    return;
+  }
+  const ctrl = new AbortController();
+  state.stream = ctrl;
+  state.lastSeq = after;
+  let delay = 1000;
+  while (!ctrl.signal.aborted && state.sessionId === id && state.route === 'session') {
+    try {
+      await sse(`/api/sessions/${id}/stream?after=${state.lastSeq}`, (ev) => onStreamEvent(id, ev), ctrl.signal);
+      delay = 1000;
+    } catch (e) {
+      if (ctrl.signal.aborted) return;
+      if (e.status === 404) { setStatus('closed'); return; }
+    }
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, 15000);
+  }
+}
+
+// ---------- Ekler (resim, PDF) ----------
+// Mesaj kutusunda ataç, yapıştırma (ekran görüntüsü) ve sürükle-bırak. Dosya eklenir eklenmez yüklenir (POST /api/uploads),
+// mesajla sadece id'leri gider. Anahtar: oturum id'si ya da yeni oturum penceresi için 'new'.
+// Büyük resimler tarayıcıda küçültülür (uzun kenar 2000px): modeller zaten küçültüyor, telefon fotoğrafı sınırı aşmasın.
+const UPL_MAX = 20 * 1024 * 1024, UPL_FILES = 10, UPL_EDGE = 2000, UPL_IMG_BYTES = 3.5 * 1024 * 1024;
+const UPL_OK = /^(image\/(png|jpeg|gif|webp)|application\/pdf)$/;
+const UPL_ACCEPT = 'image/*,application/pdf';
+const uploads = new Map(); // anahtar -> [{ lid, name, mime, size, id?, err?, busy?, url?, job? }]
+let uplSeq = 0;
+const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const uplKeyOf = (el) => (el?.closest('#new-form') ? 'new' : el?.closest('#composer') ? state.current?.id : null);
+
+/** Mesaj kutusundaki ataç düğmesi ve gizli dosya alanı */
+const uplButton = (key, cls = 'tool-pill') => `<button class="${cls} upl-btn" type="button" data-upl="${esc(key)}" title="Attach images or PDFs (or paste / drop them here)" aria-label="Attach files">${icon('clip', 'sm')}</button><input type="file" hidden multiple accept="${UPL_ACCEPT}" data-uplinput="${esc(key)}">`;
+const uplList = (key) => `<div class="upl-list" data-upllist="${esc(key)}" ${uploads.get(key)?.length ? '' : 'hidden'}>${uplChips(key)}</div>`;
+function uplChips(key) {
+  return (uploads.get(key) || []).map((u) => `<span class="upl-chip ${u.busy ? 'busy' : ''} ${u.err ? 'err' : ''}" title="${esc(u.err || `${u.name} · ${kb(u.size)}`)}">
+    ${u.url ? `<img src="${esc(u.url)}" alt="">` : `<span class="upl-ic">${icon('file', 'sm')}</span>`}<span class="upl-name">${esc(u.err || u.name)}</span>
+    <button type="button" data-uplrm="${esc(key)}:${u.lid}" aria-label="Remove ${esc(u.name)}">${icon('x', 'sm')}</button></span>`).join('');
+}
+function paintUploads(key) {
+  for (const el of document.querySelectorAll(`[data-upllist="${CSS.escape(key)}"]`)) { el.innerHTML = uplChips(key); el.hidden = !uploads.get(key)?.length; }
+}
+
+/** Büyük resmi küçült; tarayıcının açabildiği başka biçimi (iPhone'dan HEIC) JPEG'e çevir. GIF olduğu gibi (animasyon). */
+async function shrinkImage(file) {
+  const plain = /^image\/(png|jpeg|webp)$/.test(file.type);
+  if (file.type === 'image/gif') return { blob: file, name: file.name };
+  let bmp; try { bmp = await createImageBitmap(file); } catch { return { blob: file, name: file.name }; }
+  const scale = Math.min(1, UPL_EDGE / Math.max(bmp.width, bmp.height));
+  if (plain && scale === 1 && file.size <= UPL_IMG_BYTES) { bmp.close?.(); return { blob: file, name: file.name }; }
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+  const to = (type, q) => new Promise((r) => c.toBlob(r, type, q));
+  let blob = file.type === 'image/png' ? await to('image/png') : null; // ekran görüntüsü PNG kalsın (yazılar net)
+  if (!blob || blob.size > UPL_IMG_BYTES) blob = await to('image/jpeg', 0.85);
+  if (!blob) return { blob: file, name: file.name };
+  const ext = blob.type === 'image/png' ? '.png' : '.jpg';
+  return { blob, name: `${(file.name || 'image').replace(/\.[^.]+$/, '')}${ext}` };
+}
+
+async function uploadBlob(blob, name) {
+  const res = await fetch('/api/uploads', { method: 'POST', body: blob, headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': blob.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(name || 'file') } });
+  if (res.status === 401) { logout(); throw new Error('Unauthorized'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || (res.status === 413 ? 'File is too large' : `Upload failed (HTTP ${res.status})`));
+  return data;
+}
+
+async function addUploads(key, files) {
+  if (!key) return;
+  const list = uploads.get(key) || [];
+  uploads.set(key, list);
+  for (const file of files) {
+    if (list.length >= UPL_FILES) { toast(`Up to ${UPL_FILES} files per message`, false); break; }
+    const isImg = file.type.startsWith('image/');
+    if (!isImg && file.type !== 'application/pdf') { toast(`${file.name}: only images and PDF files can be attached`, false); continue; }
+    if (!isImg && file.size > UPL_MAX) { toast(`${file.name}: PDFs can be up to ${UPL_MAX / 1024 / 1024} MB`, false); continue; }
+    const u = { lid: ++uplSeq, name: file.name || (isImg ? 'image.png' : 'file.pdf'), mime: file.type, size: file.size, busy: true };
+    list.push(u);
+    u.job = (async () => {
+      try {
+        const { blob, name } = isImg ? await shrinkImage(file) : { blob: file, name: u.name };
+        if (isImg && !UPL_OK.test(blob.type)) throw new Error(`${u.name}: this image format cannot be read`);
+        if (blob.size > UPL_MAX) throw new Error(`${u.name} is larger than ${UPL_MAX / 1024 / 1024} MB`);
+        if (isImg) u.url = URL.createObjectURL(blob);
+        paintUploads(key);
+        const r = await uploadBlob(blob, name);
+        Object.assign(u, { id: r.id, name: r.name, mime: r.mime, size: r.size });
+        if (!list.includes(u)) api(`/api/uploads/${r.id}`, { method: 'DELETE' }).catch(() => {}); // yüklenirken kaldırıldı
+      } catch (e) { u.err = e.message; }
+      finally { u.busy = false; paintUploads(key); }
+    })();
+  }
+  paintUploads(key);
+}
+function removeUpload(key, lid) {
+  const list = uploads.get(key) || [];
+  const i = list.findIndex((u) => u.lid === Number(lid));
+  if (i === -1) return;
+  const [u] = list.splice(i, 1);
+  if (u.url) URL.revokeObjectURL(u.url);
+  if (u.id) api(`/api/uploads/${u.id}`, { method: 'DELETE' }).catch(() => {});
+  paintUploads(key);
+}
+/** Gönderirken: yüklemelerin bitmesini bekle; hatalı dosya varsa gönderme */
+async function readyUploads(key) {
+  const list = uploads.get(key) || [];
+  await Promise.all(list.map((u) => u.job));
+  const bad = list.find((u) => u.err);
+  if (bad) throw new Error(`${bad.err}. Remove it to send.`);
+  return list.map((u) => u.id);
+}
+function clearUploads(key) {
+  for (const u of uploads.get(key) || []) if (u.url) URL.revokeObjectURL(u.url);
+  uploads.delete(key); paintUploads(key);
+}
+
+// Gönderilmiş ekler: giriş anahtarı başlıkta gittiği için <img src> değil, fetch + blob adresi (bir kez)
+const uplBlobs = new Map(); // id -> Promise<blob: adresi>
+function uploadUrl(id) {
+  if (!uplBlobs.has(id)) {
+    uplBlobs.set(id, fetch(`/api/uploads/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${state.token}` } })
+      .then((r) => { if (!r.ok) throw new Error(r.status === 404 ? 'File no longer available' : `HTTP ${r.status}`); return r.blob(); })
+      .then((b) => URL.createObjectURL(b))
+      .catch((e) => { uplBlobs.delete(id); throw e; }));
+  }
+  return uplBlobs.get(id);
+}
+const msgUploads = (ev) => (ev.attachments?.length ? `<div class="upl-msg">${ev.attachments.map((a) => (a.mime?.startsWith('image/')
+  ? `<button type="button" class="upl-thumb" data-uplopen="${esc(a.id)}" data-name="${esc(a.name)}" data-mime="${esc(a.mime)}" title="${esc(a.name)}"><img data-uplimg="${esc(a.id)}" alt="${esc(a.name)}"></button>`
+  : `<button type="button" class="upl-file" data-uplopen="${esc(a.id)}" data-name="${esc(a.name)}" data-mime="${esc(a.mime)}" title="Open ${esc(a.name)}">${icon('file', 'sm')}<span>${esc(a.name)}</span><small>${kb(a.size || 0)}</small></button>`)).join('')}</div>` : '');
+function loadUploadImages(root) {
+  for (const img of root.querySelectorAll?.('img[data-uplimg]') || []) {
+    uploadUrl(img.dataset.uplimg).then((u) => { img.src = u; }).catch(() => img.closest('.upl-thumb')?.classList.add('gone'));
+  }
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-upl], [data-uplrm], [data-uplopen]');
+  if (!b) return;
+  if (b.dataset.upl != null) { b.parentElement.querySelector(`[data-uplinput="${CSS.escape(b.dataset.upl)}"]`)?.click(); return; }
+  if (b.dataset.uplrm) { const [key, lid] = b.dataset.uplrm.split(':'); removeUpload(key, lid); return; }
+  try { openViewer(await uploadUrl(b.dataset.uplopen), b.dataset.name, b.dataset.mime?.startsWith('image/')); }
+  catch (err) { toast(err.message, false); }
+});
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (!t.matches?.('[data-uplinput]')) return;
+  addUploads(t.dataset.uplinput, [...t.files]);
+  t.value = '';
+});
+document.addEventListener('paste', (e) => {
+  const key = ['composer-text', 'new-text'].includes(e.target.id) && uplKeyOf(e.target);
+  const files = [...(e.clipboardData?.files || [])];
+  if (!key || !files.length) return;
+  e.preventDefault();
+  addUploads(key, files);
+});
+// Sürükle-bırak: mesaj kutusuna ya da yeni oturum penceresine
+const uplDropTarget = (e) => (e.dataTransfer?.types?.includes('Files') ? e.target.closest?.('#composer, #new-form') : null);
+document.addEventListener('dragover', (e) => { const f = uplDropTarget(e); if (!f) return; e.preventDefault(); f.classList.add('upl-drop'); });
+document.addEventListener('dragleave', (e) => { const f = uplDropTarget(e); if (f && !f.contains(e.relatedTarget)) f.classList.remove('upl-drop'); });
+document.addEventListener('drop', (e) => {
+  const f = uplDropTarget(e); if (!f) return;
+  e.preventDefault(); f.classList.remove('upl-drop');
+  addUploads(uplKeyOf(f), [...e.dataTransfer.files]);
+});
+
+async function sendMessage({ now = false } = {}) {
+  if (qBusy()) return qSubmit(now); // ajan çalışıyor: kuyruğa (⌘Enter: durdur ve hemen gönder)
+  const ta = $('#composer-text');
+  const text = ta?.value.trim();
+  const key = state.current?.id;
+  if (!state.current || (!text && !uploads.get(key)?.length)) return;
+  $('#send-btn').disabled = true;
+  try {
+    const attachments = await readyUploads(key);
+    const r = await api(`/api/sessions/${state.current.id}/messages`, { method: 'POST', body: { text, attachments } });
+    ta.value = ''; ta.style.height = '';
+    clearUploads(key);
+    setDraft(state.current.id, '');
+    if (!state.stream) startStream(state.current.id, r.seq - 1);
+    if (EMBED) parent.postMessage({ type: 'pane-sent' }, location.origin);
+    askNotify();
+  } catch (e) { add(note(`Could not send: ${e.message}`, true)); }
+  finally { $('#send-btn').disabled = false; }
+}
+
+// ---------- Settings (model hesapları, hostlar, cihazlar, klasörler) ----------
+function viewConnections() {
+  const d = state.data;
+  if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
+  const t = state.connTab;
+  return `<div class="page">
+    <div class="page-head"><div><h1>Settings</h1><p>Model accounts, the machines and phones you use, and where your projects live.</p></div><span class="spacer"></span>
+      ${t === 'accounts' ? `<button class="btn primary" type="button" data-act="add-account">${icon('plus', 'sm')}Add account</button>` : ''}
+      ${t === 'hosts' ? `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a phone</button>` : ''}
+    </div>
+    <div class="seg conn-seg" role="tablist">
+      <button type="button" class="${t === 'accounts' ? 'on' : ''}" data-ctab="accounts"><span class="lbl-l">Model Accounts</span><span class="lbl-s">Accounts</span> <span class="dim num">${d.accounts.length}</span></button>
+      <button type="button" class="${t === 'hosts' ? 'on' : ''}" data-ctab="hosts"><span class="lbl-l">Hosts & Devices</span><span class="lbl-s">Devices</span></button>
+      <button type="button" class="${t === 'folders' ? 'on' : ''}" data-ctab="folders">Folders</button>
+      <button type="button" class="${t === 'appearance' ? 'on' : ''}" data-ctab="appearance"><span class="lbl-l">Appearance</span><span class="lbl-s">Look</span></button>
+      <button type="button" class="${t === 'security' ? 'on' : ''}" data-ctab="security">Security</button>
+    </div>
+    ${t === 'accounts' ? Object.entries(PROVIDERS).map(([pk, p]) => {
+      const list = d.accounts.filter((a) => a.provider === pk);
+      const rd = provReadiness(pk);
+      return `<section class="panel prov-group">
+        <div class="prov-group-head">${provMark(pk)}<div><b>${p.name}</b><small>${p.maker} · ${list.length} ${list.length === 1 ? 'account' : 'accounts'}</small></div>${rd ? `<span class="prov-ready ${rd.k}"><span class="dot"></span>${rd.t}</span>` : ''}<span class="spacer"></span><button class="btn sm ${rd?.k === 'ok' ? 'ghost' : ''}" type="button" data-setup="${pk}">${icon('sparkles', 'sm')}Set up</button><button class="btn sm ghost" type="button" data-act="add-account" data-prov="${pk}">${icon('plus', 'sm')}Account</button></div>
+        ${list.map((a) => {
+          const st = state.acctStatus[a.id];
+          return `<div class="acct">
+            <div class="an"><b>${esc(a.label)}${a.is_default ? '<span class="default-pill">default</span>' : ''}</b><small>${esc(a.email || (a.auth === 'api' ? 'API key in Keychain' : a.custom_dir ? 'Separate sign-in' : 'Signed in on this Mac'))}</small></div>
+            <div class="kind">${icon(a.auth === 'api' ? 'key' : 'lock', 'sm')}${a.auth === 'api' ? 'API key' : 'Subscription'}${a.plan ? ` · ${esc(a.plan)}` : ''}</div>
+            <div class="acct-status ${st ? (st.ok ? 'ok' : 'bad') : ''}"><span class="dot"></span>${st ? esc(st.detail) : 'Checking…'}</div>
+            <div class="acts">
+              ${st && !st.ok && a.custom_dir ? `<button class="btn sm" type="button" data-signin="${a.id}">Sign in</button>` : ''}
+              ${!a.is_default ? `<button class="btn sm icon ghost" type="button" data-delacct="${a.id}" aria-label="Remove ${esc(a.label)}" title="Remove">${icon('x', 'sm')}</button>` : ''}
+              <label class="toggle" title="Enabled"><input type="checkbox" data-acct-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label)} enabled"><i></i></label>
+            </div>
+          </div>`;
+        }).join('') || `<div class="acct"><div class="an"><small>${{ claude: 'Sign in with a Claude subscription or add an Anthropic API key to use Claude chat and Claude Code.', openai: 'Sign in with your ChatGPT subscription to use ChatGPT chat and Codex.',
+          gemini: 'Add a Gemini API key to use Gemini chat and Gemini CLI. Google sign-in comes later.', kimi: 'Add a Kimi account to use Kimi chat and Kimi Code: sign in with a Kimi plan that includes Kimi Code, or add a Kimi Platform API key.' }[pk] || ''}
+          Not sure how? <b>Set up</b> shows what you need.</small></div></div>`}
+      </section>`;
+    }).join('') : ''}
+    ${t === 'hosts' ? `<div class="hd-sec"><div class="hd-h"><h2>Hosts</h2><span class="meta">where sessions run</span></div>
+    <div class="hosts">${d.hosts.map((h) => `<article class="host">
+        <div class="host-top"><span class="host-icon">${icon('laptop', 'lg')}</span><div style="min-width:0"><b>${esc(h.name)}</b><small>This Mac · ${esc(h.via)}</small></div><span class="status online"><span class="dot"></span>Online</span></div>
+        <div class="host-tags">${h.agents.map((x) => `<span class="chip">${icon('bolt', 'sm')}${esc(x)}</span>`).join('')}</div>
+      </article>`).join('')}
+      <div class="host add" style="cursor:default"><span style="display:grid;gap:8px;justify-items:center">${icon('plus', 'lg')}<b style="color:var(--text)">More hosts</b><span style="font-size:13px">Servers and customer machines come in the next phase.</span></span></div>
+    </div>
+    <div class="hd-h"><h2>Phones & browsers</h2><span class="meta">connected with a QR code</span></div>
+    ${devicesSec()}</div>` : ''}
+    ${t === 'folders' ? foldersSec() : ''}
+    ${t === 'appearance' ? `<section class="panel panel-pad appear"><div class="section-title"><h2>Theme</h2><span class="meta">on this device</span></div>
+      <div class="seg" role="group" aria-label="Theme">${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></section>` : ''}
+    ${t === 'security' ? `<div class="trust">
+      <div class="trust-item">${icon('lock')}<div><b>Private network only</b>The office listens on localhost and your Tailscale address; nothing is exposed to the internet. Everyone on your tailnet can reach the address, so the sign-in key is what keeps them out (your Tailscale admin can limit it to your own devices).</div></div>
+      <div class="trust-item">${icon('key')}<div><b>API keys in Keychain</b>Claude API keys are stored in the macOS Keychain and passed only to that account's sessions.</div></div>
+      <div class="trust-item">${icon('shield')}<div><b>Sign-in key</b>Every request needs the sign-in key from ~/.ai-office/token, or the key of a phone connected under Hosts & Devices. A phone not used for 30 days is signed out.
+        <div class="trust-act"><button class="btn sm${state.rotateArm ? ' danger' : ''}" type="button" data-act="rotate-key">${state.rotateArm ? 'Change it? Phones and open file links stop working' : 'Change sign-in key'}</button></div></div></div>
+      <div class="trust-item">${icon('hand')}<div><b>Approvals</b>Claude Code and Codex show approval requests here when an action needs your permission.</div></div>
+    </div>` : ''}
+  </div>`;
+}
+
+/** Proje seçenekleri (Move to project ve Edit session pencerelerinde ortak): projeler, projeden çıkar, yeni proje */
+function projChoices(s, sid) {
+  const ps = state.data?.projects || [];
+  return `${s?.project_id ? `<button class="result" type="button" data-setproj="" data-sid="${sid}"><span class="ri">${icon('x')}</span><span><div class="rt">Remove from ${esc(project(s.project_id)?.name || 'project')}</div><div class="rs">The session stays, without a project</div></span><span></span></button>` : ''}
+      ${ps.map((p) => `<button class="result" type="button" data-setproj="${p.id}" data-sid="${sid}"><span class="ri" style="color:${p.color}">${icon('folder')}</span><span style="min-width:0"><div class="rt">${esc(p.name)}</div><div class="rs">${p.count} ${p.count === 1 ? 'session' : 'sessions'}</div></span><span>${s?.project_id === p.id ? icon('check') : ''}</span></button>`).join('')}
+      <button class="result" type="button" data-act="new-project-for" data-sid="${sid}"><span class="ri">${icon('plus')}</span><span><div class="rt">New project…</div><div class="rs">Create it and move this session in</div></span><span></span></button>`;
+}
+function sheetMoveProject(sid) {
+  const s = state.data?.sessions.find((x) => x.id === sid) || (state.current?.id === sid ? state.current : null);
+  openSheet(`${sheetHead('Move to project', esc(s?.title || ''))}
+    <div class="sheet-body" style="gap:8px">${projChoices(s, sid)}</div>`);
+}
+/** War Room kartındaki "Edit": oturumun adı, projesi (taşı / çıkar / yeni), sabitleme ve arşiv tek pencerede */
+function sheetEditSession(sid) {
+  const s = state.data?.sessions.find((x) => x.id === sid); if (!s) return;
+  openSheet(`${sheetHead('Edit session', esc(s.title || ''))}
+    <div class="sheet-body edit-sess" style="gap:8px">
+      <form class="edit-name" data-editname="${sid}"><input class="input" id="edit-title" value="${esc(s.title || '')}" maxlength="200" aria-label="Session name"><button class="btn" type="submit">Rename</button></form>
+      <div class="section-title"><h2>Project</h2></div>
+      ${projChoices(s, sid)}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-act="edit-pin" data-sid="${sid}">${icon(s.pinned ? 'star-fill' : 'star', 'sm')}${s.pinned ? 'Unpin' : 'Pin'}</button><button class="btn ghost" type="button" data-act="edit-archive" data-sid="${sid}">${icon('archive', 'sm')}${s.projArchived ? 'Unarchive project' : s.archived ? 'Unarchive' : 'Archive'}</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>`);
+}
+
+const ARCHIVED_MSG = 'Archived. Find it in War Room → Archived.';
+/** Sabitleme/arşiv/proje değişince: sunucudan tazele, kaydırma yerini koru. */
+async function afterFlagChange() {
+  const y = $('#view')?.scrollTop || 0;
+  await refresh().catch(() => {});
+  if (state.route !== 'session') requestAnimationFrame(() => { $('#view').scrollTop = y; });
+}
+
+// ---------- Ayarlar ----------
+/** Proje adından klasör adı: "Website (Marketing)" → "website-marketing" */
+function slug(name) {
+  const tr = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
+  return String(name || '').toLocaleLowerCase('tr').replace(/[çğıöşü]/g, (c) => tr[c]).normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+}
+const workDir = () => state.data?.settings?.work_dir || null;
+/** Yeni oturum için önerilen klasör: projenin kendi klasörü → varsayılan klasör/proje-adı → (projesizse) varsayılan klasör → son oturum klasörü. */
+function suggestedFolder(pid) {
+  const p = project(pid);
+  const wd = workDir();
+  if (p?.folder) return { path: p.folder, why: 'This project’s folder', src: 'custom' };
+  if (p?.places?.length) return { path: p.places[0].path, why: 'This project’s first place', src: 'place' };
+  if (p && wd) return { path: `${wd}/${slug(p.name)}`, why: 'Projects folder + project name', src: 'default' };
+  if (!p && wd) return { path: wd, why: 'Your projects folder', src: 'workdir' };
+  const r = recentFolders(pid)[0];
+  if (!r) return { path: '', why: '', src: null };
+  const inProject = p && (state.data?.sessions || []).some((s) => s.project_id === p.id && s.cwd === r);
+  return { path: r, why: inProject ? 'Latest session folder in this project' : 'Latest session folder', src: 'recent' };
+}
+const insideWorkDir = (p) => { const wd = workDir(); return !!(wd && p && (p === wd || p.startsWith(`${wd}/`))); };
+
+/** Settings → Folders: projeler klasörü ve projelerin klasörleri */
+function foldersSec() {
+  const st = state.data?.settings || {};
+  const ps = state.data?.projects || [];
+  return `<div class="folders-sec">
+    <section class="panel panel-pad settings-sec">
+      <div class="section-title"><h2>Projects folder</h2><span class="meta">optional</span></div>
+      <p class="muted">If you keep your work in one place, pick it here. New projects get a folder inside it, named after the project
+        (for example <code>${esc(home(st.work_dir || '~/projects'))}/${esc(slug(ps[0]?.name || 'my-project'))}</code>), created with the first session.
+        Sessions started inside it, from any app, are sorted into the project with that folder name. You can still give any project its own folder.</p>
+      <form class="set-row" id="settings-form">
+        <input class="input" id="work-dir" value="${esc(home(st.work_dir || ''))}" placeholder="e.g. ~/projects" autocomplete="off" spellcheck="false" aria-label="Projects folder">
+        ${browseBtn('work-dir')}
+        <button class="btn primary" type="submit">Save</button>
+        ${st.work_dir ? '<button class="btn ghost" type="button" data-act="clear-workdir">Clear</button>' : ''}
+      </form>
+      <span class="hint">${st.work_dir ? (st.work_dir_exists ? 'Folder found on this Mac.' : 'This folder does not exist yet; it is created with the first session.') : 'Not set: you pick a folder for each project, and sessions are sorted by the folders you add to projects.'}</span>
+    </section>
+  </div>`;
+}
+// ---------- Cihazlar: telefonu QR ile bağlama (Settings → Hosts & Devices); ana giriş anahtarı da çalışmaya devam eder ----------
+const DEVICE_ACTIVE = 3 * 60 * 1000; // son görülme en çok dakikada bir yazılıyor; açık uygulama 30 sn'de bir istek atar
+function devicesSec() {
+  const dv = state.devices;
+  const rows = !dv ? '<div class="loading">Loading…</div>'
+    : dv.devices.length ? dv.devices.map((x) => {
+      const on = x.last_seen && Date.now() - x.last_seen < DEVICE_ACTIVE;
+      return `<article class="host dev">
+        <div class="host-top"><span class="host-icon">${icon(/iPhone|Android/.test(x.name) ? 'phone' : 'laptop', 'lg')}</span>
+          <div style="min-width:0"><b>${esc(x.name)}</b><small>${x.id === dv.current ? 'This device · ' : ''}Added ${ago(x.created_at)}</small></div></div>
+        <div class="host-foot"><span class="status ${on ? 'online' : 'offline'}"><span class="dot"></span>${on ? 'Active now' : `Seen ${ago(x.last_seen) || 'never'}`}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-act="device-remove" data-id="${x.id}">Remove</button></div>
+      </article>`;
+    }).join('')
+      : `<button class="host add dev-empty" type="button" data-act="device-pair"><span style="display:grid;gap:8px;justify-items:center">${icon('phone', 'lg')}<b style="color:var(--text)">Connect a phone</b>
+          <span style="font-size:13px">Scan a QR code with the phone's camera. No key to type.</span></span></button>`;
+  return `<div id="dev-sec" class="dev-sec">
+    <p class="muted dev-intro">Each one has its own key, so a lost phone can be removed without signing out anywhere else.
+      Browsers signed in with the sign-in key from <code>~/.ai-office/token</code> still work and are not listed here.</p>
+    <div class="hosts">${rows}</div>
+  </div>`;
+}
+async function loadDevices() {
+  try { state.devices = await api('/api/devices'); } catch { return; }
+  const el = $('#dev-sec');
+  if (el) el.outerHTML = devicesSec();
+}
+let pairRun = 0;
+async function sheetPair() {
+  const run = ++pairRun;
+  const head = sheetHead('Connect a phone', 'Tailscale needs to be on, on the phone too.');
+  openSheet(`${head}<div class="sheet-body"><p class="muted">Making a code…</p></div>`);
+  let p;
+  try { p = await api('/api/devices/pair', { method: 'POST' }); } catch (e) { p = { error: e.message }; }
+  if (run !== pairRun || !$('#sheet-root .sheet')) return; // bu arada kapatıldı ya da yeniden açıldı
+  if (p.error) { openSheet(`${head}<div class="sheet-body"><p>${esc(p.error)}</p></div><div class="sheet-foot"><button class="btn" type="button" data-close>Close</button></div>`); return; }
+  openSheet(`${head}<div class="sheet-body pair-body">
+      <div class="pair-qr">${p.svg}</div>
+      <ol class="pair-steps"><li>Open the camera on your phone and point it at the code.</li>
+        <li>Tap the link that appears. AI Office opens, already signed in.</li>
+        <li>Optional: Share → Add to Home Screen, to use it like an app.</li></ol>
+      <p class="muted pair-left" id="pair-left"></p>
+      <details class="pair-url"><summary>Camera cannot read it?</summary><p>Open this address on the phone: <code>${esc(p.url)}</code></p></details>
+    </div>
+    <div class="sheet-foot" id="pair-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`);
+  // Pencere açık kaldıkça: geri sayım ve kod kullanıldı mı (pencere kapanınca durur)
+  const tick = async () => {
+    if (run !== pairRun || !$('#pair-left')) return;
+    const s = await api(`/api/devices/pair/${encodeURIComponent(p.code)}`).catch(() => null);
+    const left = $('#pair-left');
+    if (run !== pairRun || !left) return;
+    if (s?.status === 'paired') {
+      openSheet(`${sheetHead('Phone connected')}<div class="sheet-body"><p>${icon('check', 'sm')} <b>${esc(s.device?.name || 'Device')}</b> is signed in. You can remove it any time under Settings → Hosts & Devices.</p></div>
+        <div class="sheet-foot"><button class="btn primary" type="button" data-close>Done</button></div>`);
+      loadDevices();
+      return;
+    }
+    const ms = (p.expires || 0) - Date.now();
+    if (s?.status === 'expired' || ms <= 0) {
+      left.textContent = 'This code has expired.';
+      $('.pair-qr')?.classList.add('off');
+      $('#pair-foot').innerHTML = `<button class="btn ghost" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="device-pair">New code</button>`;
+      return;
+    }
+    left.textContent = `The code works once and expires in ${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.`;
+    setTimeout(tick, 1500);
+  };
+  tick();
+}
+
+async function saveWorkDir(value) {
+  try {
+    state.data.settings = await api('/api/settings', { method: 'PATCH', body: { work_dir: value } });
+    toast(value ? 'Projects folder saved' : 'Projects folder cleared');
+    refreshSoon();
+    render();
+  } catch (e) { toast(e.message, false); }
+}
+
+// ---------- Guide: her ekran tek kart, en çok üç satır ----------
+const GUIDE = [
+  { icon: 'plug', t: 'Start here', go: 'connections', btn: 'Settings', lines: [
+    'Add an account under <b>Settings</b>: Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Not sure how? Press <b>Set up</b> next to the model.',
+    'Press <b>+ New session</b>. <b>Code</b> works in a folder (Claude Code, Codex…), <b>Chat</b> just talks.',
+    'Pick a project so the session is easy to find later.',
+  ] },
+  { icon: 'radar', t: 'War Room', go: 'warroom', btn: 'Open War Room', lines: [
+    'Every session on one board. <b>Orange</b> means it needs you, <b>green</b> is working, a blue dot is a new reply.',
+    'Click a card to answer it in place. <kbd>N</kbd> opens the next one waiting for you.',
+    'Projects are on the left; the pencil renames, sorts and deletes them. <b>Later</b> lists what you left for later in each project.',
+  ] },
+  { icon: 'chat', t: 'In a session', lines: [
+    'Approve or deny tool requests on the card; <b>Stop</b> sits next to Send.',
+    'Attach images or PDFs with the clip, paste or drag and drop.',
+    'Long session? <b>New version</b> continues in a fresh one; pick <b>Copy</b> there to branch off and keep this one going. <b>Open in…</b> opens VS Code, Terminal, or the same session in Terminal.',
+  ] },
+  { icon: 'home', t: 'Home', go: 'home', btn: 'Open Home', lines: [
+    'Account limits, sessions per day and your projects at a glance.',
+    'Background and Previews show dev servers and jobs left running; share a preview to your phone or stop it.',
+    '<b>To-do</b> on Home is your own task list (press <kbd>T</kbd> anywhere to add one). Star the important ones to keep them on top.',
+  ] },
+  { icon: 'layers', t: 'Memory', go: 'memory', btn: 'Open Memory', lines: [
+    'Claude and Codex keep their own notes; AI Office only shows them and never adds anything to your sessions.',
+    '<b>Sync project memory</b> merges notes from a project\'s folders. <b>Ask memory</b> answers questions from them.',
+    '<b>Session search</b>: connect once, and Claude Code and Codex find your past work and notes from any folder.',
+  ] },
+  { icon: 'panes', t: 'Grid', go: 'grid', btn: 'Open Grid', lines: [
+    'Watch and drive several sessions side by side.',
+  ] },
+  { icon: 'globe', t: 'On your phone', act: 'open-devices', btn: 'Connect a phone', lines: [
+    'Turn on Tailscale, then scan the QR code under <b>Settings → Hosts & Devices</b> with the phone\'s camera. No key to type.',
+    'Add it to the Home Screen to use it like an app.',
+  ] },
+  { icon: 'bolt', t: 'Shortcuts', lines: [
+    '<kbd>⌘K</kbd> search all sessions · <kbd>T</kbd> add a to-do · <kbd>N</kbd> next waiting · <kbd>/</kbd> search the board · <kbd>Esc</kbd> close',
+  ] },
+];
+function viewGuide() {
+  return `<div class="page">
+    <div class="page-head"><div><h1>Guide</h1><p>What each screen is for. One minute, then you are set.</p></div></div>
+    <div class="guide-grid">${GUIDE.map((g) => `<section class="panel panel-pad guide-card">
+      <div class="section-title"><span class="guide-ic">${icon(g.icon)}</span><h2>${g.t}</h2>${g.go || g.act ? `<span class="spacer"></span><button class="btn sm ghost" type="button" ${g.act ? `data-act="${g.act}"` : `data-go="${g.go}"`}>${g.btn}</button>` : ''}</div>
+      <ul>${g.lines.map((l) => `<li>${l}</li>`).join('')}</ul>
+    </section>`).join('')}</div>
+  </div>`;
+}
+
+
+// ---------- Pencereler ----------
+function openSheet(inner, { wide = false } = {}) {
+  const root = $('#sheet-root');
+  const open = root.querySelector('.sheet');
+  if (open) {
+    // Pencere zaten açık: sadece içini değiştir (animasyon yeniden oynamasın, kaydırma yeri korunsun)
+    const body = open.querySelector('.sheet-body');
+    const y = body ? body.scrollTop : 0;
+    const focusId = document.activeElement?.id;
+    open.className = `sheet ${wide ? 'wide' : ''}`;
+    open.innerHTML = inner;
+    const nb = open.querySelector('.sheet-body'); if (nb) nb.scrollTop = y;
+    if (focusId && matchMedia('(min-width: 861px)').matches) document.getElementById(focusId)?.focus();
+    return;
+  }
+  root.innerHTML = `<div class="scrim" data-close-scrim><div class="sheet ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">${inner}</div></div>`;
+  const f = root.querySelector('textarea, input:not([type=checkbox]):not([type=radio]), select');
+  if (f && matchMedia('(min-width: 861px)').matches) f.focus();
+}
+const closeSheet = () => { $('#sheet-root').innerHTML = ''; };
+const sheetHead = (title, sub) => `<div class="sheet-head"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><button class="btn icon sm ghost" type="button" data-close aria-label="Close">${icon('x', 'sm')}</button></div>`;
+
+// Yeni oturum
+const draft = { accts: [], mode: 'agent', cwd: '', claudePerm: 'acceptEdits', codexSandbox: 'workspace-write', geminiMode: 'autoEdit', kimiMode: 'default', // yeni oturum varsayılanı: düzenlemeler sormadan (Kimi'de karşılığı yok)
+  text: store.get('aio-new-text') || '', title: '', project: '', models: { claude: '', openai: '', gemini: '', kimi: '' } };
+/** Klasör önerileri: önce seçili projenin oturumları, sonra son oturumlar, sonra bilinen klasörler (geçici klasörler hariç). */
+function recentFolders(projectId) {
+  const ss = (state.data?.sessions || []).filter((s) => s.cwd && s.mode === 'agent' && !s.archived).sort((a, b) => b.updated_at - a.updated_at);
+  const seen = new Set();
+  const out = [];
+  const push = (cwd) => { if (cwd && !seen.has(cwd) && !/^\/(private\/)?(tmp|var\/folders)\//.test(cwd)) { seen.add(cwd); out.push(cwd); } };
+  if (projectId) ss.filter((s) => s.project_id === projectId).forEach((s) => push(s.cwd));
+  ss.forEach((s) => push(s.cwd));
+  (state.folders || []).forEach(push);
+  return out;
+}
+
+/**
+ * Seçilen klasör projenin ana klasörü değilse uyarı (engellemez): Claude her klasör için ayrı hafıza tutar,
+ * projenin hafızası ana klasörde toplanır.
+ */
+function cwdWarn() {
+  const p = project(draft.project);
+  const main = p?.home?.path;
+  const cwd = (draft.cwd || '').trim().replace(/\/+$/, '');
+  if (!p || draft.mode !== 'agent' || !main || !cwd || cwd === home(main)) return '';
+  const inside = (d) => cwd === home(d) || cwd.startsWith(`${home(d)}/`);
+  const known = inside(main) || (p.places || []).some((x) => inside(x.path));
+  return `${icon('alert', 'sm')}<span>${known ? `Claude keeps a separate memory for each folder. ${esc(p.name)}’s main folder is <code>${esc(home(main))}</code>.` : `Outside ${esc(p.name)}’s folders. Its memory and notes are in <code>${esc(home(main))}</code>.`}</span>`;
+}
+const paintCwdWarn = () => { const el = $('#new-cwd-warn'); if (el) el.innerHTML = cwdWarn(); };
+const paintNsSum = () => { const el = $('#new-sum'); if (el) el.innerHTML = nsSummary(); };
+/**
+ * Projenin hafıza durumu (önbellekten; en fazla dakikada bir tazelenir, aynı anda tek istek). Gelince onLoad çağrılır.
+ * Sadece dosya tarihleri okunur, model yok.
+ */
+const projMemWaiting = new Map(); // proje -> istek bitince çağrılacaklar (aynı anda tek istek)
+function projMemFor(pid, onLoad) {
+  const m = state.projMem?.[pid];
+  if (m && Date.now() - (m.at || 0) <= 60_000) return m;
+  const wait = projMemWaiting.get(pid);
+  if (wait) { if (onLoad) wait.push(onLoad); return m; }
+  projMemWaiting.set(pid, onLoad ? [onLoad] : []);
+  api(`/api/projects/${pid}/memory`).then((r) => { state.projMem = { ...(state.projMem || {}), [pid]: { ...r, at: Date.now() } }; })
+    .catch(() => {}).finally(() => { const fns = projMemWaiting.get(pid) || []; projMemWaiting.delete(pid); fns.forEach((fn) => fn()); });
+  return m;
+}
+/** Son birleştirmeden beri projenin diğer klasörlerinde değişen notlar varsa öneri */
+function memDueHtml(pid, label) {
+  const m = state.projMem?.[pid];
+  if (!m?.main || !m.new_since) return '';
+  return `<div class="mem-due">${icon('layers', 'sm')}<span>${esc(syncState(m))}. Sync them into <code>${esc(home(m.main))}</code>${label}?</span><button class="btn sm" type="button" data-sync="${pid}">${label ? 'Sync first' : 'Sync'}</button></div>`;
+}
+function newMemNote() {
+  const pid = draft.project;
+  if (!pid || draft.mode !== 'agent') return '';
+  projMemFor(pid, () => { const el = $('#new-memnote'); if (el && draft.project === pid) el.innerHTML = newMemNote(); });
+  return memDueHtml(pid, ' first');
+}
+async function sheetNew() {
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
+  // Tek hesap: aynı görevi birden çok modele birden göndermek yok
+  if (draft.accts.length !== 1 || !accounts.some((a) => a.id === draft.accts[0])) draft.accts = accounts[0] ? [accounts[0].id] : [];
+  const provs = new Set(draft.accts.map((id) => acct(id)?.provider));
+  const folders = state.folders || (state.folders = await api('/api/folders').catch(() => []));
+  // Klasör: elle değiştirilmediyse önerilen klasör (projenin klasörü, varsayılan klasör + proje adı ya da son oturum klasörü)
+  const sug = suggestedFolder(draft.project);
+  if (!draft.cwdTouched) draft.cwd = home(sug.path);
+  const recent = [...new Set([sug.path, ...recentFolders(draft.project)].filter(Boolean))];
+  // Her sağlayıcı için seçili ilk hesabın model listesi (önbellekli)
+  const models = {};
+  for (const p of provs) {
+    const first = draft.accts.find((id) => acct(id)?.provider === p);
+    if (first) models[p] = await getModels(first);
+  }
+  const a = acct(draft.accts[0]);
+  const p = a?.provider;
+  const agent = draft.mode === 'agent';
+  const perm = p && agent ? NS_PERM[p] : null;
+  openSheet(`${sheetHead('New session')}
+    <form class="sheet-body ns-body" id="new-form">
+      <div class="ns-who">
+        ${cmpSwitch(accounts)}${draft.compare ? cmpWho(accounts) : `<div class="ns-acct">
+          <button type="button" class="tool-pill ns-acct-btn" data-nsacct aria-haspopup="listbox" aria-expanded="false" title="Who works on it">${a ? `${provMark(p)}<b>${esc(PROVIDERS[p].name)}${a.auth === 'api' ? ' API' : ''}</b>${nsAcctSub(a) ? `<small>${esc(nsAcctSub(a))}</small>` : ''}` : 'Add an account first'}</button>
+          <div class="ns-menu" role="listbox" aria-label="Account" hidden>${nsAcctMenu(accounts)}</div>
+        </div>
+        ${p ? `<label class="tool-pill" title="Model">${icon('spark', 'sm')}<span class="pill-text"></span><select id="new-model-${p}" aria-label="Model">${modelOptions(models[p], draft.models[p])}</select></label>` : ''}`}
+        <div class="seg ns-mode" role="group" aria-label="Mode"><button type="button" class="${agent ? 'on' : ''}" data-nmode="agent" title="Works in a folder with ${esc(PROVIDERS[p]?.agent || 'Claude Code / Codex')}">Code</button><button type="button" class="${agent ? '' : 'on'}" data-nmode="chat" title="Just talks; no folder, no tools">Chat</button></div>
+      </div>
+      <div class="ns-comp">
+        <input class="ns-title" id="new-title" maxlength="120" placeholder="Title · optional" value="${esc(draft.title)}" autocomplete="off" aria-label="Title (optional)">
+        <textarea id="new-text" placeholder="Ask anything, or describe a task…" aria-label="What should be done?">${esc(draft.text)}</textarea>
+        <div class="ns-bar">${uplButton('new', 'btn sm ghost ns-attach').replace('</button>', 'Attach</button>')}${uplList('new')}<span class="ns-kb hide-mobile"><kbd>⌘</kbd><kbd>↵</kbd> to start</span></div>
+      </div>
+      ${agent ? `<div class="ns-where">
+        <span class="path-row"><input class="input ns-path" id="new-cwd" list="folder-list" placeholder="${esc(workDir() ? `${home(workDir())}/…` : '~/code/…')}" value="${esc(draft.cwd)}" autocomplete="off" spellcheck="false" required aria-label="Folder on this Mac" title="${esc(draft.cwdTouched ? '' : `${sug.why}${insideWorkDir(sug.path) ? ' (created if missing)' : ''}`)}">${browseBtn('new-cwd')}</span>
+        <datalist id="folder-list">${folders.map((f) => `<option value="${esc(home(f))}"></option>`).join('')}</datalist>
+        ${recent.length ? `<span class="folder-chips"><span class="ns-why">Recent</span>${recent.slice(0, 6).map((f, i, all) => `<button type="button" class="chip folder-chip ${home(f) === draft.cwd ? 'on' : ''}" data-cwd="${esc(home(f))}" title="${esc(home(f))}">${esc(home(f) === '~' ? 'Home (~)' : all.some((g) => g !== f && base(g) === base(f)) ? f.split('/').slice(-2).join('/') : base(f))}</button>`).join('')}</span>` : ''}
+        <span class="cwd-warn" id="new-cwd-warn">${cwdWarn()}</span>
+      </div>` : ''}
+      <div id="new-memnote">${newMemNote()}</div>
+      ${cmpPermNote()}
+      <div class="ns-two ${perm && !draft.compare ? '' : 'one'}">
+        ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
+          : `<button class="ns-sel ns-newproj" type="button" data-act="ns-new-project" title="Group this session with related ones"><small>Project</small><span>${icon('plus', 'sm')}New project</span></button>`}
+        ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+      </div>
+      <p class="error" id="new-error" hidden style="color:var(--bad);margin:0"></p>
+    </form>
+    <div class="sheet-foot ns-foot"><span class="ns-sum" id="new-sum">${nsSummary()}</span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="new-form" id="new-go">${icon('play', 'sm')}Start</button></div>`);
+  syncPills($('#sheet-root'));
+}
+/** İzin seçici: sağlayıcıya göre etiket, alan ve seçenekler (sohbette yok) */
+const NS_PERM = {
+  claude: { id: 'new-perm', key: 'claudePerm', label: 'Permissions', hint: 'What Claude Code may do without asking', opts: () => CLAUDE_MODES },
+  openai: { id: 'new-sandbox', key: 'codexSandbox', label: 'Sandbox', hint: 'Codex sandbox. Codex asks for approval when it needs to go beyond it.', opts: () => CODEX_SANDBOX },
+  gemini: { id: 'new-gmode', key: 'geminiMode', label: 'Permissions', hint: 'What Gemini CLI may do without asking', opts: () => GEMINI_MODES },
+  kimi: { id: 'new-kmode', key: 'kimiMode', label: 'Permissions', hint: 'What Kimi Code may do without asking', opts: () => KIMI_MODES },
+};
+/** Hesap adı, sağlayıcı adıyla aynı değilse */
+const nsAcctSub = (a) => (a.label && a.label !== PROVIDERS[a.provider]?.name && a.label !== `${PROVIDERS[a.provider]?.name} API` ? a.label : '');
+/** Hesap menüsü: abonelikler ve API anahtarları ayrı, yanında 5 saatlik limit ya da bugünkü harcama */
+function nsAcctMenu(accounts) {
+  const item = (a) => {
+    const r = ovLimitRows(a)[0];
+    const lim = r?.money ? `${r.money} today` : r?.p != null ? `5h ${r.p}%` : '';
+    return `<button type="button" class="ns-mi ${draft.accts[0] === a.id ? 'on' : ''}" role="option" aria-selected="${draft.accts[0] === a.id}" data-pick="${a.id}">${provMark(a.provider)}
+      <span class="ns-mn"><b>${esc(PROVIDERS[a.provider].name)}${a.auth === 'api' ? ' API' : ''}</b><small>${esc(nsAcctSub(a) || PROVIDERS[a.provider].agent)}</small></span>
+      <span class="ns-lim ${r?.warn ? 'warn' : ''} ${r?.full ? 'full' : ''}">${esc(lim)}${r?.p != null ? `<i style="--w:${Math.max(r.p, 2)}%"></i>` : ''}</span>
+      <span class="ns-ck">${draft.accts[0] === a.id ? icon('check', 'sm') : ''}</span></button>`;
+  };
+  const subs = accounts.filter((a) => a.auth !== 'api'), keys = accounts.filter((a) => a.auth === 'api');
+  return `${subs.length ? `<div class="ns-mg">Subscriptions</div>${subs.map(item).join('')}` : ''}${keys.length ? `<div class="ns-mg">API keys</div>${keys.map(item).join('')}` : ''}`;
+}
+/** Alt satırdaki özet: ne başlayacak */
+function nsSummary() {
+  if (draft.compare) return cmpSummary();
+  const a = acct(draft.accts[0]);
+  if (!a) return '';
+  if (draft.mode !== 'agent') return `${esc(PROVIDERS[a.provider].name)} chat · no folder`;
+  const c = (draft.cwd || '').trim().replace(/\/+$/, '');
+  return `${esc(PROVIDERS[a.provider].agent)}${c ? ` in <b>${esc(c === '~' ? 'Home (~)' : base(c))}</b>` : ''}`;
+}
+function saveDraft() {
+  const t = $('#new-text'); if (t) draft.text = t.value;
+  const ti = $('#new-title'); if (ti) draft.title = ti.value;
+  const c = $('#new-cwd'); if (c) draft.cwd = c.value;
+  const p = $('#new-perm'); if (p) draft.claudePerm = p.value;
+  const sb = $('#new-sandbox'); if (sb) draft.codexSandbox = sb.value;
+  const gm = $('#new-gmode'); if (gm) draft.geminiMode = gm.value;
+  const km = $('#new-kmode'); if (km) draft.kimiMode = km.value;
+  const pj = $('#new-project'); if (pj) draft.project = pj.value;
+  for (const p of ['claude', 'openai', 'gemini', 'kimi']) { const m = $(`#new-model-${p}`); if (m) draft.models[p] = m.value; }
+}
+async function startNew() {
+  saveDraft();
+  if (draft.compare) return cmpStartNew();
+  const err = $('#new-error'); err.hidden = true;
+  if (!draft.text.trim() && !uploads.get('new')?.length) { err.textContent = 'Write what should be done.'; err.hidden = false; return; }
+  $('#new-go').disabled = true;
+  const created = [];
+  try {
+    const attachments = await readyUploads('new');
+    for (const id of draft.accts) {
+      const a = acct(id);
+      const r = await api('/api/sessions', { method: 'POST', body: { account_id: id, mode: draft.mode, cwd: draft.cwd, permission: { claude: draft.claudePerm, openai: draft.codexSandbox, gemini: draft.geminiMode, kimi: draft.kimiMode }[a.provider], text: draft.text, title: draft.title.trim() || null, attachments, project_id: draft.project || null, model: draft.models[a.provider] || null } });
+      created.push(r);
+    }
+  } catch (e) { err.textContent = e.message; err.hidden = false; $('#new-go').disabled = false; if (!created.length) return; }
+  closeSheet();
+  draft.text = ''; draft.title = ''; store.del('aio-new-text'); clearUploads('new');
+  await refresh();
+  askNotify();
+  if (created.length === 1) { if (state.route === 'warroom') wrOpenSession(created[0].id); else go('session', { session: created[0].id }); }
+  else { go('office'); toast(`${created.length} sessions started`); }
+}
+
+// New version / Copy: oturum sayfasından (ya da bölmeden) state.current, War Room penceresinin başlığından açık oturum (`pop`).
+// New version: devir notlu yeni oturum, eski oturum önceki sürüm olur (moved_to). Copy: devir notlu ayrı oturum, eski oturum olduğu gibi kalır.
+// İlk seçenek "aynı modelle": token eşiğini beklemeden de istenince yapılır (kullanıcı isteği; eskiden sadece #heavy-bar'dan).
+const FRESH = '__fresh';
+const transfer = { sid: null, pop: false, to: null, mode: null, copy: false, history: true, carry: true, info: null };
+const transferSession = () => (transfer.pop ? gridSession(transfer.sid) : state.current);
+function openTransfer(pop = false) {
+  const s = pop ? gridSession(state.wrOpen) : state.current; if (!s) return;
+  Object.assign(transfer, { sid: s.id, pop, to: FRESH, mode: null, copy: false });
+  sheetTransfer();
+}
+function sheetTransfer() {
+  const s = transferSession(); if (!s) return;
+  const targets = (state.data?.accounts || []).filter((a) => a.enabled && a.id !== s.account_id);
+  if (transfer.to !== FRESH && !targets.some((a) => a.id === transfer.to)) transfer.to = FRESH;
+  const fresh = transfer.to === FRESH, copy = transfer.copy;
+  transfer.mode = transfer.mode || s.mode;
+  const t = fresh ? acct(s.account_id) : acct(transfer.to);
+  // Aynı sağlayıcıda hesap değiştirmek yeni oturum açmaz: sadece New version'da; Copy her zaman yeni oturum
+  const sameProvider = !copy && !fresh && t && t.provider === s.provider;
+  // Yeni modelin bu klasörde göremediği notlar (sadece okunur, devir notuna eklenir): bir kez yüklenir, gelince pencere yeniden çizilir
+  if (transfer.info?.sid !== s.id) {
+    transfer.info = { sid: s.id, loading: true };
+    api(`/api/sessions/${s.id}/carry`).then((r) => { transfer.info = { sid: s.id, ...r }; if ($('[data-act="do-transfer"]') && transfer.sid === s.id) sheetTransfer(); }).catch(() => { transfer.info = { sid: s.id }; });
+  }
+  const carry = fresh ? null : carryOption(s, t, transfer.mode || s.mode);
+  const model = s.model ? modelName(s.account_id, s.model) : 'Default model';
+  const k = s.ctx_tokens ? ` (now about ${Math.round(s.ctx_tokens / 1000)}k tokens per message)` : '';
+  openSheet(`${sheetHead(copy ? 'Copy session' : 'New version', copy ? 'A separate session with this one’s context; this one goes on as is' : 'Continue in a fresh session; this one becomes the previous version')}
+    <div class="sheet-body">
+      <div class="seg t-kind" role="group"><button type="button" class="${copy ? '' : 'on'}" data-tkind="version" aria-pressed="${!copy}">${icon('transfer', 'sm')}New version</button><button type="button" class="${copy ? 'on' : ''}" data-tkind="copy" aria-pressed="${copy}">${icon('copy', 'sm')}Copy</button></div>
+      <div class="field">${copy ? 'Copy to' : 'Continue with'}
+        <div class="pick-grid"><button type="button" class="pick ${fresh ? 'on' : ''}" data-tto="${FRESH}" aria-pressed="${fresh}"><span class="prov">${icon(copy ? 'copy' : 'transfer', 'sm')}Same model</span><small>${esc(model)} · ${esc(acct(s.account_id)?.label || PROVIDERS[s.provider].name)}</small></button>${targets.map((a) => `<button type="button" class="pick ${transfer.to === a.id ? 'on' : ''}" data-tto="${a.id}" aria-pressed="${transfer.to === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('')}</div>
+      </div>
+      ${fresh && copy ? `<p style="margin:0">A copy starts with the same account, model, folder and project. Its first message is a handover note with the task and the recent messages and commands, not the whole history${k}. This session stays as it is and keeps going; the two are separate from now on.</p>`
+      : fresh ? `<p style="margin:0">A new version starts with the same account, model, folder and project. Its first message is a handover note with the task and the recent messages and commands, not the whole history${k}, so every message after that is light again. This session becomes the previous version: lists show the new one, and “Version 1 of 2” opens either.</p>`
+      : sameProvider ? `<div class="wait">${icon('transfer', 'sm')}Same model: the session continues as is${s.provider === 'claude' ? ' with its full history' : ''}, only the account changes.</div>` : `
+        <div class="field">Mode
+          <div class="seg" role="group"><button type="button" class="${transfer.mode === 'chat' ? 'on' : ''}" data-tmode="chat">Chat</button><button type="button" class="${transfer.mode === 'agent' ? 'on' : ''}" data-tmode="agent">Agent</button></div>
+        </div>
+        <label class="check"><input type="checkbox" id="t-history" ${transfer.history ? 'checked' : ''}><span><b>Include the conversation</b><small>The new model gets a handover note with the recent messages and commands. Without it, only the task title goes over.</small></span></label>`}
+      ${!sameProvider && carry ? `<div><label class="check"><input type="checkbox" id="t-carry" ${transfer.carry ? 'checked' : ''}><span><b>${esc(carry.label)}</b><small>${esc(carry.hint)} It goes into the handover note only; no file is changed.</small></span></label>
+        <details class="carry-peek"><summary>Show ${carry.files.length === 1 ? 'it' : 'them'}</summary><div class="md">${md(carry.text)}</div></details></div>` : ''}
+      ${sameProvider ? '' : draftNote()}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="do-transfer">${icon(copy ? 'copy' : 'transfer', 'sm')}${copy ? 'Create copy' : sameProvider ? 'Switch account' : 'Start new version'}</button></div>`);
+}
+/** Taşırken getirilebilecek klasör notları: Claude'dan başkasına Claude'un hafızası, başkasından Claude'a AGENTS.md (yoksa null) */
+function carryOption(s, t, mode) {
+  const i = transfer.info;
+  if (!t || mode !== 'agent' || s.mode !== 'agent' || i?.sid !== s.id) return null;
+  if (s.provider === 'claude' && t.provider !== 'claude' && i.claude) return { ...i.claude, label: `Bring what Claude learned in this folder (${i.claude.files.length} ${i.claude.files.length === 1 ? 'note' : 'notes'})`, hint: `Claude keeps notes about ${base(s.cwd)}; ${PROVIDERS[t.provider].name} cannot read them on its own.` };
+  if (s.provider !== 'claude' && t.provider === 'claude' && i.agents) return { ...i.agents, label: "Bring this folder's AGENTS.md (Codex's notes)", hint: 'Claude does not read AGENTS.md here unless a CLAUDE.md imports it.' };
+  return null;
+}
+async function doTransfer() {
+  const s = transferSession(); if (!s) return;
+  const fresh = transfer.to === FRESH, copy = transfer.copy;
+  const t = fresh ? acct(s.account_id) : acct(transfer.to);
+  const h = $('#t-history'); if (h) transfer.history = h.checked;
+  const c = $('#t-carry'); if (c) transfer.carry = c.checked;
+  try {
+    if (fresh) {
+      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: s.account_id, mode: s.mode, history: true, copy } });
+      carryDraft(s.id, r.id);
+      await afterMove(r.id, copy ? 'Copy created; the original goes on as is' : 'Continuing in a new version');
+    } else if (!copy && t.provider === s.provider) {
+      await api(`/api/sessions/${s.id}/account`, { method: 'POST', body: { account_id: t.id } });
+      await afterMove(s.id, `Now using ${t.label}`);
+    } else {
+      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: t.id, mode: transfer.mode, history: transfer.history, carry: !!c?.checked, copy } });
+      carryDraft(s.id, r.id);
+      await afterMove(r.id, `${copy ? 'Copied' : 'New version'} on ${PROVIDERS[t.provider].name} · ${t.label}`);
+    }
+  } catch (e) { toast(e.message, false); }
+}
+/** Taşımadan sonra: War Room penceresinde yeni (ya da hesabı değişen) oturum aynı pencerede açılır; bölmedeysek pencereye haber verilir */
+async function afterMove(id, msg) {
+  closeSheet();
+  if (transfer.pop) { await refresh(); if (state.wrOpen) wrOpenSession(id); toast(msg); return; }
+  if (EMBED) parent.postMessage({ type: 'pane-moved', id }, location.origin);
+  await refresh(); go('session', { session: id }); toast(msg);
+}
+// Proje hafızasını ana klasörde birleştirme: AI Office görünür bir oturum açar, dosyaları model yazar (kaynaklar sadece okunur)
+let syncFlow = { pid: null, claude: true, codex: true, account: null };
+function sheetSync(pid) {
+  const p = project(pid); if (!p) return;
+  if (syncFlow.pid !== pid) syncFlow = { pid, claude: true, codex: true, account: syncFlow.account, model: syncFlow.model };
+  const m = state.projMem?.[pid];
+  if (!m || Date.now() - (m.at || 0) > 10_000) {
+    api(`/api/projects/${pid}/memory`).then((r) => { state.projMem = { ...(state.projMem || {}), [pid]: { ...r, at: Date.now() } }; if ($('[data-act="sync-go"]') && syncFlow.pid === pid) sheetSync(pid); }).catch((e) => toast(e.message, false));
+    if (!m) { openSheet(`${sheetHead('Sync project memory', esc(p.name))}<div class="sheet-body"><div class="dim">Loading…</div></div>`); return; }
+  }
+  // Claude'un hafızasını sadece Claude yazabilir; yalnız ChatGPT seçiliyse Codex hesapları da seçilebilir
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled && (a.provider === 'claude' || (!syncFlow.claude && a.provider === 'openai')));
+  if (!accounts.some((a) => a.id === syncFlow.account)) { syncFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; syncFlow.model = null; }
+  const src = m.folders.filter((f) => f.claude.length || f.instr.length).map((f) => `<li><code>${esc(home(f.dir))}</code>${f.main ? ' <span class="mem-main">main</span>' : ''}<small>${[f.claude.length ? `Claude’s memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}` : '', ...f.instr.map((x) => x.name)].filter(Boolean).join(' · ')}${f.home ? ' · home folder: only what concerns this project' : f.shared ? ' · mostly other work: only what concerns this project' : ''}</small></li>`).join('');
+  const target = (k, title, sub) => `<button type="button" class="pick ${syncFlow[k] ? 'on' : ''}" data-synctarget="${k}" aria-pressed="${syncFlow[k]}"><span class="prov">${provMark(k === 'claude' ? 'claude' : 'openai')}${title}</span><small>${sub}</small></button>`;
+  const ready = m.main && (syncFlow.claude || syncFlow.codex) && syncFlow.account;
+  openSheet(`${sheetHead('Sync project memory', esc(p.name))}
+    <div class="sheet-body">
+      ${m.main ? `<p style="margin:0">Merges what the assistants learned in this project’s folders into its main folder, <code>${esc(home(m.main))}</code>. ${esc(syncState(m))}.</p>` : '<p style="margin:0">Give this project a folder first.</p>'}
+      <div class="field">Reads (never changed)<ul class="sync-src">${src || '<li class="dim">No notes yet</li>'}</ul></div>
+      <div class="field">Writes, for
+        <div class="pick-grid">${target('claude', 'Claude', 'its own memory for this folder')}${target('codex', 'ChatGPT', `AGENTS.md in this folder${m.folders.find((f) => f.main)?.instr.some((x) => x.name === 'AGENTS.md') ? ' (updates it)' : ''}; shows up in git`)}</div>
+      </div>
+      <div class="field">Done by
+        <div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${syncFlow.account === a.id ? 'on' : ''}" data-syncacct="${a.id}" aria-pressed="${syncFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('') || '<div class="dim">Add a Claude account first.</div>'}</div>
+      </div>
+      ${syncFlow.account ? memModelField(syncFlow, 'sync-model', () => { if ($('[data-act="sync-go"]')) sheetSync(pid); }) : ''}
+      <p class="hint" style="margin:0">A session opens in the main folder and does the merge while you watch; you can stop it any time. The sources are only read and nothing is committed.</p>
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="sync-go" ${ready ? '' : 'disabled'}>${icon('refresh', 'sm')}Start sync</button></div>`);
+}
+/** Hafıza işleri (birleştirme, genel kurallar) not okuyup ayıklamak: varsayılan hafif model (Claude: Sonnet, ChatGPT: listedeki hızlı/ucuz model) */
+function lightModel(accountId) {
+  const list = state.models?.[accountId]?.list || [];
+  const pick = acct(accountId)?.provider === 'claude' ? list.find((x) => x.value === 'sonnet') : list.find((x) => /luna|mini/i.test(x.value));
+  return pick?.value || '';
+}
+/** Pencerelerdeki model seçici; liste yüklenmediyse yükleyip pencereyi yeniden çizer */
+function memModelField(flow, id, redraw, hint = 'Reading and merging notes is light work; a smaller model uses less of your limits.') {
+  const m = state.models?.[flow.account];
+  if (!m) { getModels(flow.account).then(() => { if (flow.model == null) flow.model = lightModel(flow.account); redraw(); }); return ''; }
+  if (flow.model == null) flow.model = lightModel(flow.account);
+  return `<label class="field">Model<select class="input" id="${id}">${modelOptions(m, flow.model)}</select>${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
+}
+/**
+ * Ask memory: seçilen kapsamın (proje, General, All) notlarına soru. Oturum açılmaz, dosya yazılmaz; cevap pencerede akar.
+ * Sorular ve cevaplar pencere kapanınca da (aynı kapsamda) durur; kapsam değişince temizlenir.
+ */
+let askFlow = { scope: null, account: null, model: null, q: '', log: [] };
+/** Kapsamlar: All, General, notu olan projeler (Memory özeti yüklenmediyse bütün projeler) */
+const askScopes = () => {
+  const withNotes = state.memOverview ? new Set(state.memOverview.projects.filter((p) => p.files).map((p) => p.id)) : null;
+  const projects = (state.data?.projects || []).filter((p) => !withNotes || withNotes.has(p.id) || p.id === askFlow.scope);
+  return [['all', 'All memory'], ['general', 'General · rules for all your work'], ...projects.map((p) => [p.id, p.name])];
+};
+const askScopeName = (scope) => (scope === 'all' ? 'All memory' : scope === 'general' ? 'General · rules for all your work' : project(scope)?.name || 'Project');
+function sheetAsk(scope) {
+  if (scope && askFlow.scope !== scope) { askFlow.log.forEach((x) => x.ctl?.abort()); askFlow = { ...askFlow, scope, log: [] }; } // yazılmakta olan soru kalır, cevaplar o kapsama aitti
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
+  if (!accounts.some((a) => a.id === askFlow.account)) { askFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; askFlow.model = null; }
+  const busy = askFlow.log.some((x) => x.busy);
+  openSheet(`${sheetHead('Ask memory', esc(askScopeName(askFlow.scope)))}
+    <div class="sheet-body">
+      <label class="field">Notes<select class="input" id="ask-scope">${askScopes().map(([v, l]) => `<option value="${esc(v)}" ${v === askFlow.scope ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <p class="hint" style="margin:0">Answers only from these notes, and names the file for each fact. Nothing is written and no session opens.</p>
+      ${askFlow.log.length ? `<div class="ask-log">${askFlow.log.map((x, i) => askItemHTML(x, i)).join('')}</div>` : ''}
+      <label class="field">Question<textarea class="input" id="ask-q" rows="3" placeholder="What did we decide about…?">${esc(askFlow.q)}</textarea></label>
+      <div class="field">Asked to
+        <div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${askFlow.account === a.id ? 'on' : ''}" data-askacct="${a.id}" aria-pressed="${askFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('') || '<div class="dim">Add a Claude or ChatGPT account first.</div>'}</div>
+      </div>
+      ${askFlow.account ? memModelField(askFlow, 'ask-model', () => { if ($('[data-act="ask-go"]')) sheetAsk(); }) : ''}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="ask-go" ${askFlow.account && !busy ? '' : 'disabled'}>${icon('send', 'sm')}Ask</button></div>`, { wide: true });
+}
+function askItemHTML(x, i) {
+  const meta = x.busy ? `Reading ${x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'}` : 'the notes'}…`
+    : [x.who, x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'} read` : '', x.cost ? `$${x.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ');
+  return `<div class="ask-item" id="ask-item-${i}"><div class="ask-q">${esc(x.q)}</div>
+    ${x.error ? `<div class="ask-err">${icon('alert', 'sm')}${esc(x.error)}</div>` : `<div class="md note-md ask-a">${x.a ? md(x.a) : '<span class="dim">…</span>'}</div>`}
+    <small class="dim">${esc(meta)}</small></div>`;
+}
+function paintAskItem(x) {
+  const i = askFlow.log.indexOf(x), el = $(`#ask-item-${i}`);
+  if (el) el.outerHTML = askItemHTML(x, i);
+  if (!x.busy) { const b = $('[data-act="ask-go"]'); if (b) b.disabled = !askFlow.account || askFlow.log.some((y) => y.busy); }
+}
+async function startAsk() {
+  const q = ($('#ask-q')?.value || '').trim();
+  if (!q || !askFlow.account) { $('#ask-q')?.focus(); return; }
+  const a = acct(askFlow.account);
+  const x = { q, a: '', busy: true, files: 0, who: `${PROVIDERS[a.provider].name} · ${askFlow.model ? modelName(a.id, askFlow.model) : 'default model'}`, ctl: new AbortController() };
+  askFlow.log.push(x); askFlow.q = '';
+  const scope = askFlow.scope;
+  sheetAsk();
+  $(`#ask-item-${askFlow.log.length - 1}`)?.scrollIntoView({ block: 'nearest' });
+  let frame = 0;
+  const paint = () => { frame = 0; if (askFlow.scope === scope && $('[data-act="ask-go"]')) paintAskItem(x); };
+  try {
+    const res = await fetch('/api/memory/ask', { method: 'POST', signal: x.ctl.signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+      body: JSON.stringify({ scope, question: q, account_id: a.id, model: askFlow.model || null }) });
+    if (res.status === 401) { logout(); throw new Error('Unauthorized'); }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `HTTP ${res.status}`); }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let n;
+      while ((n = buf.indexOf('\n')) >= 0) {
+        const m = JSON.parse(buf.slice(0, n)); buf = buf.slice(n + 1);
+        if (m.t === 'start') x.files = m.files;
+        else if (m.t === 'delta') x.a += m.text;
+        else if (m.t === 'done') x.cost = a.auth === 'api' ? m.cost : 0;
+        else if (m.t === 'error') x.error = m.error;
+      }
+      if (!frame) frame = requestAnimationFrame(paint);
+    }
+    if (!x.a && !x.error) x.error = 'No answer came back';
+  } catch (e) { if (e.name !== 'AbortError') x.error = e.message; }
+  x.busy = false; x.ctl = null;
+  if (frame) cancelAnimationFrame(frame);
+  paint();
+}
+// Genel kuralları toplama: ev klasöründe görünür bir oturum; model bütün klasörlerin hafızasını okur, sadece seçilen genel dosyalara yazar
+let collectFlow = { claude: true, codex: true, account: null, model: null };
+function sheetCollect() {
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
+  if (!accounts.some((a) => a.id === collectFlow.account)) { collectFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; collectFlow.model = null; }
+  const g = state.memGeneral?.general || state.memOverview?.general || [];
+  const file = (tool) => g.find((x) => x.tool === tool);
+  const target = (k, tool, title) => `<button type="button" class="pick ${collectFlow[k] ? 'on' : ''}" data-collecttarget="${k}" aria-pressed="${collectFlow[k]}"><span class="prov">${provMark(k === 'claude' ? 'claude' : 'openai')}${title}</span><small>${esc(home(file(tool)?.path || ''))}${file(tool)?.exists ? ' (updates it)' : ' (creates it)'}</small></button>`;
+  const ready = (collectFlow.claude || collectFlow.codex) && collectFlow.account;
+  openSheet(`${sheetHead('Collect general rules', 'Rules for all your work')}
+    <div class="sheet-body">
+      <p style="margin:0">Reads the notes in every folder and keeps only what holds everywhere: how to talk to you, how to work with you, what never to do. Project facts stay in their folders.</p>
+      <div class="field">Writes, for
+        <div class="pick-grid">${target('claude', 'Claude', 'Claude')}${target('codex', 'Codex', 'ChatGPT')}</div>
+      </div>
+      <div class="field">Done by
+        <div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${collectFlow.account === a.id ? 'on' : ''}" data-collectacct="${a.id}" aria-pressed="${collectFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('') || '<div class="dim">Add an account first.</div>'}</div>
+      </div>
+      ${collectFlow.account ? memModelField(collectFlow, 'collect-model', () => { if ($('[data-act="collect-go"]')) sheetCollect(); }) : ''}
+      <p class="hint" style="margin:0">A session opens in your home folder and does it while you watch; you can stop it any time. The notes it reads are not changed and nothing is committed.</p>
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="collect-go" ${ready ? '' : 'disabled'}>${icon('refresh', 'sm')}Start</button></div>`);
+}
+async function startCollect() {
+  try {
+    const r = await api('/api/memory/collect', { method: 'POST', body: { account_id: collectFlow.account, claude: collectFlow.claude, codex: collectFlow.codex, model: collectFlow.model || null } });
+    closeSheet(); state.memGeneral = null;
+    await refresh();
+    go('session', { session: r.id });
+    toast('Collecting your general rules');
+  } catch (e) { toast(e.message, false); }
+}
+async function startSync() {
+  const p = project(syncFlow.pid); if (!p) return;
+  try {
+    const r = await api(`/api/projects/${p.id}/sync`, { method: 'POST', body: { account_id: syncFlow.account, claude: syncFlow.claude, codex: syncFlow.codex, model: syncFlow.model || null } });
+    closeSheet();
+    delete state.projMem?.[p.id];
+    await refresh();
+    if (state.route === 'warroom' || state.route === 'project') wrOpenSession(r.id); else go('session', { session: r.id });
+    toast(`Syncing ${p.name}’s memory`);
+  } catch (e) { toast(e.message, false); }
+}
+
+// Hesap ekleme
+const acctFlow = { provider: 'claude', auth: 'subscription', step: 1, account: null, command: null };
+function sheetAccount() {
+  if (acctFlow.step === 2) return sheetSignIn();
+  if (acctFlow.provider === 'openai') acctFlow.auth = 'subscription';
+  if (acctFlow.provider === 'gemini') acctFlow.auth = 'api'; // Google girişi sonra
+  openSheet(`${sheetHead('Add account', 'Add as many accounts per model as you like')}
+    <form class="sheet-body" id="acct-form">
+      <div class="field">Model
+        <div class="pick-grid">${Object.entries(PROVIDERS).map(([k, p]) => `<button type="button" class="pick ${acctFlow.provider === k ? 'on' : ''}" data-aprov="${k}" aria-pressed="${acctFlow.provider === k}"><span class="prov">${provMark(k)}${p.name}</span><small>${p.maker}</small></button>`).join('')}</div>
+      </div>
+      <div class="field">How to connect
+        <div class="checks">
+          ${acctFlow.provider === 'gemini' ? `<label class="check"><input type="radio" name="auth" value="api" checked data-aauth="api"><span><b>API key</b><small>Pay as you go through the Gemini API. Sign-in with a Google account comes later.</small></span></label>` : ''}
+          ${acctFlow.provider === 'gemini' ? '' : `<label class="check"><input type="radio" name="auth" value="subscription" ${acctFlow.auth === 'subscription' ? 'checked' : ''} data-aauth="subscription"><span><b>Sign in with my ${PROVIDERS[acctFlow.provider].name} account</b><small>${acctFlow.provider === 'kimi' ? 'Needs a Kimi plan that includes Kimi Code. You confirm a code once in the browser on this Mac.' : 'Uses your subscription. You sign in once in the browser on this Mac.'}</small></span></label>`}
+          ${acctFlow.provider === 'claude' || acctFlow.provider === 'kimi' ? `<label class="check"><input type="radio" name="auth" value="api" ${acctFlow.auth === 'api' ? 'checked' : ''} data-aauth="api"><span><b>API key</b><small>Pay as you go through the ${acctFlow.provider === 'kimi' ? 'Kimi Platform (platform.kimi.ai)' : 'Anthropic API'}.</small></span></label>` : ''}
+        </div>
+      </div>
+      <label class="field">Account name <input class="input" id="acct-label" placeholder="e.g. Personal, Work, Customer X" required autocomplete="off"></label>
+      ${acctFlow.auth === 'api' ? `<label class="field">API key <input class="input" type="password" id="acct-key" autocomplete="off" placeholder="${{ gemini: 'AIza…', kimi: 'sk-…' }[acctFlow.provider] || 'sk-ant-…'}" required><span class="hint">${icon('lock', 'sm')} ${{ gemini: 'Create one at aistudio.google.com/apikey. Checked with Google, then saved', kimi: 'Create one at platform.kimi.ai. Checked with Kimi, then saved' }[acctFlow.provider] || 'Saved'} in the macOS Keychain; it is never shown again.</span></label>` : ''}
+      <p class="error" id="acct-error" hidden style="color:var(--bad);margin:0"></p>
+    </form>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="acct-form" id="acct-go">${acctFlow.auth === 'api' ? 'Save account' : 'Continue'}</button></div>`);
+}
+async function submitAccount() {
+  const err = $('#acct-error'); err.hidden = true;
+  $('#acct-go').disabled = true;
+  try {
+    const r = await api('/api/accounts', { method: 'POST', body: { provider: acctFlow.provider, auth: acctFlow.auth, label: $('#acct-label').value.trim(), key: $('#acct-key')?.value.trim() } });
+    await refresh();
+    if (acctFlow.auth === 'api') { closeSheet(); state.connTab = 'accounts'; go('connections'); toast(`${r.account.label} added`); return; }
+    acctFlow.account = r.account; acctFlow.command = r.loginCommand; acctFlow.step = 2;
+    sheetSignIn();
+  } catch (e) { err.textContent = e.message; err.hidden = false; $('#acct-go').disabled = false; }
+}
+let signInPoll = null;
+function sheetSignIn(status) {
+  const a = acctFlow.account;
+  openSheet(`${sheetHead(`Sign in: ${esc(a.label)}`, `${PROVIDERS[a.provider].name} subscription`)}
+    <div class="sheet-body">
+      <p class="muted" style="margin:0">Open the sign-in page on your Mac and finish in the browser there. This account gets its own sign-in, separate from your other ${PROVIDERS[a.provider].name} accounts.</p>
+      <button class="btn primary" type="button" data-act="signin-start">${icon('globe', 'sm')}Open sign-in on this Mac</button>
+      <div class="field">Or run this in a terminal on the Mac
+        <div class="cmdline"><code class="ink" id="signin-cmd">${esc(acctFlow.command || '')}</code><button class="btn icon" type="button" data-act="copy-cmd" aria-label="Copy">${icon('copy', 'sm')}</button></div>
+      </div>
+      ${status?.url ? `<div class="field">If the browser did not open, open this link on the Mac<div class="cmdline"><code class="ink">${esc(status.url)}</code></div></div>` : ''}
+      ${status?.ok ? `<div class="success">${icon('check')}Signed in: ${esc(status.detail)}</div>` : `<div class="wait"><span class="spinner"></span>${status?.running ? 'Waiting for you to finish in the browser…' : 'Not signed in yet'}</div>`}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-act="signin-close">${status?.ok ? 'Done' : 'Later'}</button></div>`);
+}
+async function pollSignIn() {
+  clearInterval(signInPoll);
+  signInPoll = setInterval(async () => {
+    const a = acctFlow.account; if (!a || !$('#signin-cmd')) { clearInterval(signInPoll); return; }
+    const [st, lg] = await Promise.all([api(`/api/accounts/${a.id}/status?fresh=1`).catch(() => null), api(`/api/accounts/${a.id}/login`).catch(() => null)]);
+    state.acctStatus[a.id] = st;
+    sheetSignIn({ ...(st || {}), running: lg?.state?.running, url: lg?.state?.url });
+    if (st?.ok) { clearInterval(signInPoll); refresh(); }
+  }, 3000);
+}
+
+/** Model kutusunun durumu: açık bir hesabı girişliyse Ready, hesap var ama giriş yoksa Needs sign-in, hiç yoksa Not connected (bakılıyorsa null) */
+function provReadiness(pk) {
+  const list = (state.data?.accounts || []).filter((a) => a.provider === pk && a.enabled);
+  if (list.some((a) => state.acctStatus[a.id]?.ok)) return { k: 'ok', t: 'Ready' };
+  if (!list.length) return { k: 'off', t: 'Not connected' };
+  return list.some((a) => !state.acctStatus[a.id]) ? null : { k: 'bad', t: 'Needs sign-in' };
+}
+/**
+ * Set up: bir modeli bağlamak için ne gerekiyor (abonelik / API anahtarı, nereden alınır), bu Mac'te ne var, Terminal'de kullanmak için komut.
+ * Model çağrısı yok; istenirse Claude / ChatGPT hesabıyla görünür bir kurulum oturumu açılır (komutları o çalıştırır, her adımda onay).
+ */
+let setupFlow = { provider: null, info: null, account: null, model: null };
+async function sheetSetup(pk) {
+  if (pk && pk !== setupFlow.provider) setupFlow = { ...setupFlow, provider: pk, info: null };
+  pk = setupFlow.provider;
+  const name = PROVIDERS[pk].name;
+  if (!setupFlow.info) {
+    openSheet(`${sheetHead(`Set up ${name}`, 'What you need and how to connect')}<div class="sheet-body"><div class="dim">Checking this Mac…</div></div>`, { wide: true });
+    try { setupFlow.info = await api('/api/setup'); } catch (e) { toast(e.message, false); return; }
+    if (setupFlow.provider !== pk || !$('.sheet')) return; // bu arada kapandı ya da başka model açıldı
+  }
+  const info = setupFlow.info, p = info.providers[pk], tools = info.tools;
+  const rd = provReadiness(pk);
+  const okAcct = (state.data?.accounts || []).find((a) => a.provider === pk && a.enabled && state.acctStatus[a.id]?.ok);
+  const needsClaude = pk === 'claude' && !p.terminal;
+  // Kurulum komutları: bu Mac'te aracı (npm / Homebrew) olanlar; hiçbiri yoksa hepsi
+  const can = p.install.filter((x) => x.label === 'npm' ? tools.npm : x.label === 'Homebrew' ? tools.brew : true);
+  const cmds = (can.length ? can : p.install).map((x, i) => `<div class="cmdline"><code class="ink" id="setup-cmd-${i}">${esc(x.cmd)}</code><button class="btn icon" type="button" data-copysel="#setup-cmd-${i}" aria-label="Copy" title="Copy (${esc(x.label)})">${icon('copy', 'sm')}</button></div>`).join('');
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider) && state.acctStatus[a.id]?.ok !== false);
+  if (!accounts.some((a) => a.id === setupFlow.account)) { setupFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; setupFlow.model = null; }
+  openSheet(`${sheetHead(`Set up ${name}`, 'What you need and how to connect')}
+    <div class="sheet-body setup">
+      ${rd?.k === 'ok' ? `<div class="success">${icon('check')}${name} is ready${okAcct ? `: ${esc(okAcct.label)}` : ''}. Add another account below if you like.</div>` : ''}
+      <div class="field">1 · Choose how to connect
+        <div class="setup-ways">${p.ways.map((w) => `<div class="setup-way">
+          <div><b>${esc(w.title)}</b><small>${esc(w.need)} ${esc(w.cost)}${w.auth === 'subscription' && needsClaude ? ' Needs the <code>claude</code> program (step 2).' : ''}</small></div>
+          <span class="setup-way-acts"><a class="btn sm ghost" href="${esc(w.where)}" target="_blank" rel="noopener">${icon('globe', 'sm')}${w.auth === 'api' ? 'Get a key' : 'Plans'}</a><button class="btn sm primary" type="button" data-setupway="${w.auth}">Connect</button></span>
+        </div>`).join('')}</div>
+      </div>
+      <div class="field">2 · On this Mac
+        <div class="setup-mac">
+          <div class="setup-row"><span>${icon('check', 'sm')}</span><div><b>In AI Office</b><small>${p.builtIn ? 'Built in. Nothing to install; you only need an account.' : needsClaude ? 'Claude sessions are built in. To sign in with a subscription, install the <code>claude</code> program first; an API key works without it.' : 'Built in. Nothing to install; you only need an account.'}</small></div></div>
+          <div class="setup-row"><span>${icon(p.terminal ? 'check' : 'terminal', 'sm')}</span><div><b>In Terminal <code>${esc(p.bin)}</code></b><small>${p.terminal ? `Installed: ${esc(p.terminal)}` : `Not installed. ${needsClaude ? 'Install it with one of these:' : `Optional: to use ${name} in Terminal too, run one of these:`}`}</small>
+            ${p.terminal ? '' : `${cmds}${!tools.npm && !tools.brew && pk !== 'claude' ? '<small>These need Node.js (npm) or Homebrew, and neither was found.</small>' : ''}`}</div></div>
+        </div>
+      </div>
+      <div class="field">3 · Or let an assistant walk you through it
+        ${accounts.length ? `<div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${setupFlow.account === a.id ? 'on' : ''}" data-setupacct="${a.id}" aria-pressed="${setupFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('')}</div>
+          ${setupFlow.account ? memModelField(setupFlow, 'setup-model', () => { if ($('[data-act="setup-go"]')) sheetSetup(); }, '') : ''}
+          <span class="hint">Opens a session in your home folder. It checks this Mac, asks before running anything, and never asks for your keys in the chat.</span>`
+          : '<span class="hint">Connect Claude or ChatGPT first to get a guided setup session. Steps 1 and 2 work without it.</span>'}
+      </div>
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button>${accounts.length ? `<button class="btn primary" type="button" data-act="setup-go" ${setupFlow.account ? '' : 'disabled'}>${icon('sparkles', 'sm')}Start setup session</button>` : ''}</div>`, { wide: true });
+}
+async function startSetup() {
+  try {
+    const r = await api(`/api/setup/${setupFlow.provider}/session`, { method: 'POST', body: { account_id: setupFlow.account, model: setupFlow.model || null } });
+    closeSheet();
+    await refresh();
+    go('session', { session: r.id });
+    toast(`Setting up ${PROVIDERS[setupFlow.provider].name}`);
+  } catch (e) { toast(e.message, false); }
+}
+
+// Projeler
+const PROJECT_COLORS = ['#253955', '#2f7a86', '#c2456b', '#1d7a54', '#7a52c7', '#4b536c', '#a23f8c', '#3b4fb0'];
+let projectFlow = { edit: null, assignTo: null, color: null };
+
+function sheetProject() {
+  const p = projectFlow.edit ? project(projectFlow.edit) : null;
+  projectFlow.color = projectFlow.color || p?.color || PROJECT_COLORS[(state.data?.projects || []).length % PROJECT_COLORS.length];
+  openSheet(`${sheetHead(p ? 'Edit project' : 'New project', p ? '' : 'Group related sessions from any model')}
+    <form class="sheet-body" id="project-form">
+      <label class="field">Name <input class="input" id="project-name" value="${esc(p?.name || projectFlow.name || '')}" placeholder="e.g. Bitbucket migration" required autocomplete="off" maxlength="60"></label>
+      <div class="field">Color
+        <div class="swatches">${PROJECT_COLORS.map((c) => `<button type="button" class="swatch ${c === projectFlow.color ? 'on' : ''}" style="background:${c}" data-swatch="${c}" aria-label="Color" aria-pressed="${c === projectFlow.color}"></button>`).join('')}</div>
+      </div>
+      <label class="field">Project folder <span class="dim" style="font-weight:500">(optional)</span>
+        <span class="path-row"><input class="input" id="project-folder" value="${esc(home(p?.folder || projectFlow.folder || ''))}" placeholder="${esc(projectFolderPlaceholder(p?.name || ''))}" autocomplete="off" spellcheck="false">${browseBtn('project-folder')}</span>
+        <span class="hint">New sessions start here, and sessions opened in this folder from any app (AI Office, Terminal, VS Code) belong to this project. ${workDir() ? 'Leave empty to use your projects folder + the project name.' : 'Leave empty to pick a folder each time.'} Add more folders or repositories on the project page.</span>
+        ${projFolderChips(p)}
+      </label>
+      ${projectFlow.assignTo ? '<p class="muted" style="margin:0">This session goes into the new project.</p>' : ''}
+      ${projectFlow.forNew ? '<p class="muted" style="margin:0">Your new session goes into this project; what you wrote there stays.</p>' : ''}
+    </form>
+    <div class="sheet-foot">${p && !p.archived_at ? `<button class="btn ghost" type="button" data-act="project-archive" data-id="${p.id}" title="Hide it and its sessions; it comes back by itself when a new session starts there">${icon('archive', 'sm')}Archive project</button><span class="spacer"></span>` : ''}${projectFlow.forNew ? `<button class="btn ghost" type="button" data-act="project-back">${icon('back', 'sm')}Back</button>` : '<button class="btn ghost" type="button" data-close>Cancel</button>'}<button class="btn primary" type="submit" form="project-form">${p ? 'Save' : 'Create project'}</button></div>`);
+}
+/** New session penceresinden yeni proje: yazılanlar saklanır, oluşturunca New session o proje seçili açılır.
+ * Oturum için elle bir klasör yazıldıysa projenin klasörü olarak önerilir (alan yine değiştirilebilir). */
+function nsNewProject() {
+  saveDraft();
+  projectFlow = { edit: null, assignTo: null, color: null, forNew: true, folder: draft.cwdTouched && draft.mode === 'agent' ? draft.cwd : '' };
+  sheetProject();
+}
+function projectFolderPlaceholder(name) {
+  return workDir() ? home(`${workDir()}/${slug(name || 'project-name')}`) : 'Latest session folder';
+}
+/** Projede kullanılmış klasörler: tek dokunuşla projenin klasörü yapılır */
+function projFolderChips(p) {
+  if (!p) return '';
+  const fs = [...new Set((state.data?.sessions || []).filter((s) => s.project_id === p.id && s.cwd && s.mode === 'agent').map((s) => s.cwd))].slice(0, 5);
+  return fs.length ? `<span class="folder-chips">${fs.map((f) => `<button type="button" class="chip folder-chip" data-pfolder="${esc(home(f))}" title="${esc(home(f))}">${icon('folder', 'sm')}${esc(base(f) || f)}</button>`).join('')}</span>` : '';
+}
+async function submitProject() {
+  const name = $('#project-name').value.trim();
+  if (!name) return;
+  try {
+    const body = { name, color: projectFlow.color, folder: $('#project-folder')?.value.trim() || null };
+    const p = projectFlow.edit
+      ? await api(`/api/projects/${projectFlow.edit}`, { method: 'PATCH', body })
+      : await api('/api/projects', { method: 'POST', body });
+    if (projectFlow.assignTo) await api(`/api/sessions/${projectFlow.assignTo}`, { method: 'PATCH', body: { project_id: p.id } });
+    if (projectFlow.forNew) { await refresh(); draft.project = p.id; await sheetNew(); toast(`${p.name} created`); return; }
+    closeSheet();
+    await refresh();
+    if (state.route === 'session') openSession(state.sessionId);
+    else if (!projectFlow.edit && !projectFlow.assignTo && state.route !== 'warroom') go('project', { project: p.id });
+    toast(projectFlow.edit ? 'Project saved' : projectFlow.assignTo ? `Added to ${p.name}` : `${p.name} created`);
+  } catch (e) { toast(e.message, false); }
+}
+
+async function setFlags(id, body) {
+  const updated = await api(`/api/sessions/${id}`, { method: 'PATCH', body });
+  const s = state.data?.sessions.find((x) => x.id === id);
+  if (s) Object.assign(s, { pinned: updated.pinned, archived: updated.archived, project_id: updated.project_id });
+  if (state.current?.id === id) Object.assign(state.current, { pinned: updated.pinned, archived: updated.archived, project_id: updated.project_id });
+  return updated;
+}
+async function submitPlace(pid) {
+  const dir = $('#place-path')?.value.trim();
+  if (!dir) return;
+  const r = await addPlace(pid, dir, $('#place-branch')?.value.trim() || '');
+  if (r) { state.places = { pid, ...r }; paintPlaces(); }
+}
+let instrSheet = null; // pencerede açık dosya { r, edit }
+async function sheetInstruction(file) {
+  try { instrSheet = { r: await api(`/api/places/file?path=${encodeURIComponent(file)}`), edit: false }; } catch (e) { toast(e.message, false); return; }
+  paintInstrSheet();
+}
+function paintInstrSheet() {
+  const { r, edit } = instrSheet || {}; if (!r) return;
+  openSheet(`${sheetHead(esc(r.name), esc(home(r.path)))}<div class="sheet-body">${edit
+    ? `<textarea class="input mem-editor" id="instr-edit-text" spellcheck="false" aria-label="Edit ${esc(r.name)}">${esc(r.content)}</textarea><span class="hint">Saved only when you press Save. The previous version is kept for Undo.</span>`
+    : `<div class="md">${md(r.content)}</div>`}</div>
+    <div class="sheet-foot">${edit ? '<button class="btn ghost" type="button" data-act="instr-cancel">Cancel</button><button class="btn primary" type="button" data-act="instr-save">Save</button>'
+      : `<button class="btn ghost" type="button" data-close>Close</button><button class="btn" type="button" data-act="instr-edit">${icon('pencil', 'sm')}Edit</button>`}</div>`, { wide: true });
+}
+/** Elle projeye atama sonrası: oturumun yeri projeye bağlı değilse "hep buraya" kuralını öner */
+function movedToast(r, pid, text) {
+  if (!pid) { toast('Removed from the project'); return; }
+  if (r?.placed) { toast(`${text}. Sessions from ${home(r.placed)} go there from now on`, true, { label: 'Undo', fn: async () => { try { await api(`/api/projects/${pid}/places`, { method: 'DELETE', body: { path: r.placed } }); toast(`${home(r.placed)} is no longer tied to the project`); refreshSoon(); } catch (e) { toast(e.message, false); } } }); return; }
+  if (!r?.suggest) { toast(text); return; }
+  toast(`${text}. Always put sessions from ${home(r.suggest.path)} here?`, true, { label: 'Always', fn: () => addPlace(pid, r.suggest.path) });
+}
+async function addPlace(pid, dir, branch = '') {
+  try {
+    const r = await api(`/api/projects/${pid}/places`, { method: 'POST', body: { path: dir, branch } });
+    toast(`${home(dir)} now belongs to ${project(pid)?.name}`);
+    if (state.route === 'project' && state.projectId === pid) { state.places = r; }
+    await refresh();
+    return r;
+  } catch (e) { toast(e.message, false); return null; }
+}
+function rerenderList() {
+  if (state.route === 'home') render();
+  if (state.route === 'warroom' && state.wrProj === 'list') wrPaintBoard();
+}
+
+function sheetMore() {
+  openSheet(`${sheetHead('More')}
+    <div class="sheet-body" style="gap:8px">
+      <button class="result" type="button" data-act="todo-quick"><span class="ri">${icon('todo')}</span><span><div class="rt">Add to-do</div><div class="rs">Something small you will do yourself${todoOpen().length ? ` · ${todoOpen().length} open` : ''}</div></span><span></span></button>
+      <button class="result" type="button" data-act="search"><span class="ri">${icon('search')}</span><span><div class="rt">Search</div><div class="rs">Titles, messages and commands in every session</div></span><span></span></button>
+      <button class="result" type="button" data-go="memory"><span class="ri">${icon('layers')}</span><span><div class="rt">Memory</div><div class="rs">What your assistants keep in their files</div></span><span></span></button>
+      <button class="result" type="button" data-go="skills"><span class="ri">${icon('bolt')}</span><span><div class="rt">Skills</div><div class="rs">What Claude Code and Codex know how to do</div></span><span></span></button>
+      <button class="result" type="button" data-act="theme-toggle" data-close-after><span class="ri">${icon(theme() === 'dark' ? 'sun' : 'moon')}</span><span><div class="rt">${theme() === 'dark' ? 'Light theme' : 'Dark theme'}</div><div class="rs">Switch every page to the ${theme() === 'dark' ? 'light' : 'dark'} look</div></span><span></span></button>
+      <button class="result" type="button" data-go="connections"><span class="ri">${icon('gear')}</span><span><div class="rt">Settings</div><div class="rs">Model accounts, hosts and devices, folders</div></span><span></span></button>
+      <button class="result" type="button" data-act="logout"><span class="ri">${icon('lock')}</span><span><div class="rt">Sign out on this device</div></span><span></span></button>
+    </div>`);
+}
+
+function askNotify() { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); }
+async function copyText(el) {
+  try { await navigator.clipboard.writeText(el.textContent); toast('Copied'); }
+  catch { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast('Selected; copy it now'); }
+}
+
+// ---------- Olaylar ----------
+/** Yeni sekmede açılabilecek adres: oturum, proje ya da sayfa */
+function hrefFor(el) {
+  if (!el) return null;
+  const d = el.dataset;
+  return d.session ? `#session-${d.session}` : d.rail ? `#session-${d.rail}` : d.openproject && d.openproject !== '__none' ? `#project-${d.openproject}` : d.go ? `#${d.go}` : null;
+}
+const NEW_TAB_SEL = '[data-session], [data-rail], [data-openproject], [data-go]';
+// Orta tık: bağlantı olmayan satırları da yeni sekmede aç
+document.addEventListener('auxclick', (e) => {
+  if (e.button !== 1 || e.target.closest('a[href]')) return;
+  const href = hrefFor(e.target.closest(NEW_TAB_SEL));
+  if (href) { e.preventDefault(); window.open(`${location.pathname}${href}`, '_blank'); }
+});
+document.addEventListener('click', async (e) => {
+  const modified = e.metaKey || e.ctrlKey || e.shiftKey;
+  const link = e.target.closest('a[href^="#"]');
+  if (link && modified) return; // tarayıcı yeni sekmede/pencerede açsın
+  if (modified && !e.target.closest('button:not([data-rail]):not([data-go]), input, select, textarea')) {
+    const href = hrefFor(e.target.closest(NEW_TAB_SEL));
+    if (href) { e.preventDefault(); window.open(`${location.pathname}${href}`, '_blank'); return; }
+  }
+  if (link) e.preventDefault(); // düz tık: uygulama içinde gezin
+  const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session]');
+  if (!t) return;
+  if (t.dataset.copyid) {
+    e.preventDefault(); e.stopPropagation();
+    // Tailscale üzerinden http'de navigator.clipboard yok; gizli metin kutusuyla kopyalanır
+    const v = t.dataset.copyid;
+    let ok = false;
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(v); ok = true; } } catch { /* aşağıda dene */ }
+    if (!ok) { const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0;top:0'; document.body.append(ta); ta.select(); ta.setSelectionRange(0, v.length); try { ok = document.execCommand('copy'); } catch { /* yok */ } ta.remove(); }
+    toast(ok ? `Copied session ID ${v}` : `Session ID ${v}`, ok);
+    return;
+  }
+  if (t.matches('[data-close-scrim]') && e.target !== t) return;
+  if (t.matches('[data-close-scrim]') || t.hasAttribute('data-close')) { closeSheet(); return; }
+  const d = t.dataset;
+
+  // Yerler: talimat/hafıza dosyasını oku, hafızayı birleştir, yer sil/doldur, "bir daha sorma"
+  if (d.rail) { switchSession(d.rail); return; }
+  if (d.sethome) { setHome(d.pid, d.sethome); return; }
+  if (d.paneopen) { go('session', { session: d.paneopen }); return; }
+  if (d.gridn) { state.gridN = Number(d.gridn) === 2 ? 2 : 4; store.set('aio-grid-n', String(state.gridN)); render(); return; }
+  if (d.paneclear) { setPane(Number(d.paneclear), null); return; }
+  if (d.panefill) { setPane(Number(d.panefill), d.id); return; }
+  if (d.instr) { sheetInstruction(d.instr); return; }
+  if (d.sync) { if ($('#new-form')) saveDraft(); closeSheet(); sheetSync(d.sync); return; }
+  if (d.memsel) {
+    state.memSel = d.memsel; store.set('aio-mem-sel', d.memsel); state.memRead = null;
+    if (libraryFilters.q) { libraryFilters.q = ''; const q = $('#library-q'); if (q) q.value = ''; }
+    const el = $('#mem-main'); if (el) el.innerHTML = memMainHTML();
+    if (!matchMedia('(min-width: 861px)').matches) $('#mem-detail')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    return;
+  }
+  if (d.memmode) { state.memAllMode = d.memmode; store.set('aio-mem-all-mode', d.memmode); const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML(); return; }
+  if (d.memfile) { if (state.memEdit && !confirm('Discard your changes?')) return; memOpenFile(d.memfile); return; }
+  if (d.memcreate) { state.memRead = { path: d.memcreate, name: d.memcreate.split('/').pop(), content: '', mtime: null }; state.memEdit = true; state.memDraft = ''; const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML(); $('#mem-edit-text')?.focus(); return; }
+  if (d.createfolder) { sheetCreateFolder(d.createfolder); return; }
+  if (d.psfold && state.wrProj) {
+    const set = ((state.wrPsOpen ||= {})[state.wrProj] ||= new Set());
+    if (set.has(d.psfold)) set.delete(d.psfold); else set.add(d.psfold);
+    const el = $('#wr-pj-side'); if (el) keepPanelScroll(el, () => { el.innerHTML = wrProjSide(state.wrProj); });
+    return;
+  }
+  if (d.collecttarget) { collectFlow[d.collecttarget] = !collectFlow[d.collecttarget]; sheetCollect(); return; }
+  if (d.askacct) { if (askFlow.account !== d.askacct) askFlow.model = null; askFlow.account = d.askacct; sheetAsk(); return; }
+  if (d.askmem) { sheetAsk(d.askmem); return; }
+  if (d.collectacct) { if (collectFlow.account !== d.collectacct) collectFlow.model = null; collectFlow.account = d.collectacct; sheetCollect(); return; }
+  if (d.setup) { setupFlow.info = null; sheetSetup(d.setup); return; }
+  if (d.setupacct) { if (setupFlow.account !== d.setupacct) setupFlow.model = null; setupFlow.account = d.setupacct; sheetSetup(); return; }
+  if (d.setupway) { acctFlow.provider = setupFlow.provider; acctFlow.auth = d.setupway; acctFlow.step = 1; sheetAccount(); return; }
+  if (d.copysel) { const el = $(d.copysel); if (el) copyText(el); return; }
+  if ('memclose' in d) { state.memRead = null; const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML(); return; }
+  if (d.synctarget) { syncFlow[d.synctarget] = !syncFlow[d.synctarget]; sheetSync(syncFlow.pid); return; }
+  if (d.syncacct) { if (syncFlow.account !== d.syncacct) syncFlow.model = null; syncFlow.account = d.syncacct; sheetSync(syncFlow.pid); return; }
+  if ('placedel' in d && state.projectId) {
+    try { state.places = { pid: state.projectId, ...(await api(`/api/projects/${state.projectId}/places`, { method: 'DELETE', body: { path: d.placedel, branch: d.branch || '' } })) }; paintPlaces(); toast('Place removed'); refreshSoon(); }
+    catch (er) { toast(er.message, false); }
+    return;
+  }
+  if (d.placefill) { const i = $('#place-path'); if (i) { i.value = d.placefill; i.focus(); } return; }
+  if (d.placedismiss) {
+    try { await api('/api/places/dismiss', { method: 'POST', body: { path: d.placedismiss } }); await refresh(); toast(`Won't ask about ${home(d.placedismiss)} again`); }
+    catch (er) { toast(er.message, false); }
+    return;
+  }
+
+  if (t.id === 's-title') {
+    const cur = state.current; if (!cur) return;
+    const v = window.prompt ? window.prompt('Rename session', cur.title) : null;
+    if (v && v.trim()) { await api(`/api/sessions/${cur.id}/rename`, { method: 'POST', body: { title: v.trim() } }); cur.title = v.trim(); t.textContent = cur.title; refreshSoon(); }
+    return;
+  }
+  if (d.go) { closeSheet(); go(d.go, d.session ? {session:d.session} : {}); return; }
+  if (d.session) { go('session', { session: d.session }); return; }
+  if (d.openproject) { go('project', { project: d.openproject }); return; }
+  if (d.oview) { setOfficeView(d.oview); return; }
+  if (d.unarchive && gridSession(d.unarchive)?.projArchived) { archiveProject(gridSession(d.unarchive).project_id, false); return; }
+  if (d.archive || d.unarchive) {
+    const id = d.archive || d.unarchive;
+    const next = !!d.archive;
+    try {
+      await setFlags(id, { archived: next });
+      await afterFlagChange();
+      if (next) toast(ARCHIVED_MSG, true, { label: 'Undo', fn: async () => { await setFlags(id, { archived: false }); afterFlagChange(); } });
+      else toast('Moved back to the lists');
+    } catch (er) { toast(er.message, false); }
+    return;
+  }
+  if (d.gitdismiss) { gitDismiss(d.gitdismiss, d.sig); return; }
+  if (d.gitcommit) { gitCommit(d.gitcommit, d.pid, d.push === '1'); return; }
+  if (d.laterstart) { laterStart(Number(d.laterstart)); return; }
+  if (d.laterdel) { laterRemove(Number(d.laterdel)); return; }
+  if (d.tododone) { todoDone(d.tododone); return; }
+  if (d.todostar) { todoStar(d.todostar); return; }
+  if (d.tododel) { todoDel(d.tododel); return; }
+  if (d.todoedit) { todoEdit(d.todoedit); return; }
+  if (d.moveproj) { sheetMoveProject(d.moveproj); return; }
+  if ('setproj' in d) {
+    try {
+      const prev = state.data?.sessions.find((x) => x.id === d.sid)?.project_id || null;
+      const r = await setFlags(d.sid, { project_id: d.setproj || null });
+      closeSheet();
+      if (!d.setproj && prev) toast(`Removed from ${project(prev)?.name || 'the project'}`, true, { label: 'Undo', fn: async () => { try { await setFlags(d.sid, { project_id: prev }); afterFlagChange(); } catch (e) { toast(e.message, false); } } });
+      else movedToast(r, d.setproj, `Moved to ${project(d.setproj)?.name}`);
+      if (state.route === 'session') openSession(state.sessionId); else afterFlagChange();
+    } catch (er) { toast(er.message, false); }
+    return;
+  }
+  if (d.pfilter) { state.provFilter = d.pfilter; rerenderList(); return; }
+  if (d.proj) { state.projFilter = d.proj; rerenderList(); return; }
+  if (d.star) {
+    const cur = state.data?.sessions.find((x) => x.id === d.star) || (state.current?.id === d.star ? state.current : null);
+    const next = !cur?.pinned;
+    try {
+      await setFlags(d.star, { pinned: next });
+      t.outerHTML = starBtn({ id: d.star, pinned: next });
+      toast(next ? 'Pinned' : 'Unpinned');
+      afterFlagChange();
+    } catch (er) { toast(er.message, false); }
+    return;
+  }
+  if (d.swatch) {
+    projectFlow.color = d.swatch;
+    document.querySelectorAll('.swatch').forEach((x) => { x.classList.toggle('on', x === t); x.setAttribute('aria-pressed', x === t); });
+    return;
+  }
+  if (d.ctab) { state.connTab = d.ctab; render(); return; }
+  if (d.memconv) { openArchive(d.memconv, d.msg || ''); return; }
+  if (t.hasAttribute('data-nsacct')) { const m = $('.ns-menu'); if (m) { m.hidden = !m.hidden; t.setAttribute('aria-expanded', !m.hidden); } return; }
+  if (d.pick) { saveDraft(); draft.accts = [d.pick]; sheetNew(); return; }
+  if (d.nmode) { saveDraft(); draft.mode = d.nmode; sheetNew(); return; }
+  if (t.classList.contains('folder-chip')) {
+    const inp = $('#new-cwd'); if (inp) inp.value = d.cwd;
+    draft.cwd = d.cwd; draft.cwdTouched = true;
+    document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x === t));
+    paintCwdWarn(); paintNsSum();
+    return;
+  }
+  if (d.pfolder) { const inp = $('#project-folder'); if (inp) inp.value = d.pfolder; document.querySelectorAll('[data-pfolder]').forEach((x) => x.classList.toggle('on', x === t)); return; }
+  if(d.libfile){await openLibraryFile(d.libfile,Number(d.line)||0);return;}
+  if(d.libremove){try{await api('/api/library/sources',{method:'DELETE',body:{path:d.libremove}});await showLibrarySources();}catch(e){toast(e.message,false);}return;}
+  if (d.archive) { openArchive(d.archive, d.message || ''); return; }
+  if (d.svc) {
+    if (d.svcAct === 'stop' && t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = 'Sure?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Stop'; t.classList.remove('danger'); } }, 4000); return; }
+    t.disabled = true;
+    try { await api(`/api/services/${d.svc}/${d.svcAct}`, { method: 'POST' }); toast(d.svcAct === 'stop' ? 'Service stopped. It stays off until you start it.' : 'Service started'); } catch (er) { toast(er.message, false); }
+    setTimeout(() => { loadBackground(true); loadPreviews(true); }, 1200);
+    return;
+  }
+  if (d.bgstop) {
+    if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = 'Sure?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Stop'; t.classList.remove('danger'); } }, 4000); return; }
+    t.disabled = true;
+    try { await api(`/api/background/${d.bgstop}/stop`, { method: 'POST' }); toast('Stopped'); } catch (er) { toast(er.message, false); }
+    setTimeout(() => loadBackground(true), 800);
+    return;
+  }
+  if (d.openin) { openIn(d.openin, d.path); return; }
+  if (d.pvKill) {
+    if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = 'Sure?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Stop'; t.classList.remove('danger'); } }, 4000); return; }
+    t.disabled = true;
+    try { await api(`/api/previews/${d.pvKill}/stop`, { method: 'POST' }); toast('Dev server stopped'); } catch (er) { toast(er.message, false); }
+    setTimeout(() => { loadPreviews(true); loadBackground(true); }, 1000);
+    return;
+  }
+  if (d.pvOpen || d.pvClose) {
+    t.disabled = true;
+    try {
+      if (d.pvOpen) { await api(`/api/previews/${d.pvOpen}/open`, { method: 'POST' }); toast('Shared with your Tailscale devices for 4 hours'); }
+      else { await api(`/api/previews/${d.pvClose}/close`, { method: 'POST' }); toast('No longer shared'); }
+    } catch (er) { toast(er.message, false); }
+    await loadPreviews(true);
+    return;
+  }
+  if (d.tto || d.tmode || d.tkind) {
+    // Yeniden çizimde işaretler kaybolmasın
+    if ($('#t-history')) transfer.history = $('#t-history').checked;
+    if ($('#t-carry')) transfer.carry = $('#t-carry').checked;
+    if (d.tto) transfer.to = d.tto; else if (d.tkind) transfer.copy = d.tkind === 'copy'; else transfer.mode = d.tmode;
+    sheetTransfer(); return;
+  }
+  if (d.aprov) { acctFlow.provider = d.aprov; sheetAccount(); return; }
+  if (d.signin) { acctFlow.account = acct(d.signin); acctFlow.step = 2; const r = await api(`/api/accounts/${d.signin}/login`).catch(() => ({})); acctFlow.command = r.command; sheetSignIn(); pollSignIn(); return; }
+  if (d.delacct) {
+    const a = acct(d.delacct);
+    if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.innerHTML = 'Remove?'; t.classList.remove('icon'); setTimeout(() => { if (t.isConnected) render(); }, 4000); return; }
+    try { await api(`/api/accounts/${a.id}`, { method: 'DELETE' }); delete state.acctStatus[a.id]; await refresh(); toast(`${a.label} removed`); } catch (er) { toast(er.message, false); render(); }
+    return;
+  }
+
+  // Onay kartı
+  const card = t.closest('.approval-card');
+  if (card && (t.hasAttribute('data-pallow') || t.hasAttribute('data-palways') || t.hasAttribute('data-pdeny') || t.hasAttribute('data-qsend') || t.hasAttribute('data-opt'))) {
+    if (t.hasAttribute('data-opt')) { const q = t.closest('.q'); q.querySelectorAll('.q-opt').forEach((x) => x.classList.toggle('sel', x === t)); return; }
+    const body = { reqId: card.dataset.req };
+    if (t.hasAttribute('data-qsend')) {
+      body.allow = true; body.answers = {};
+      card.querySelectorAll('.q').forEach((q) => { const sel = q.querySelector('.q-opt.sel'); const other = q.querySelector('[data-other]')?.value.trim(); body.answers[q.querySelector('b').textContent] = other || sel?.dataset.opt || ''; });
+    } else { body.allow = !t.hasAttribute('data-pdeny'); body.always = t.hasAttribute('data-palways'); }
+    card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      await api(`/api/sessions/${state.current.id}/permission`, { method: 'POST', body });
+      // Bekleyen başka onay kalmadıysa cevap da "gönderildi" sayılır (War Room penceresi kapanabilir)
+      if (EMBED && !document.querySelector('.approval-card button:not(:disabled)')) parent.postMessage({ type: 'pane-sent' }, location.origin);
+    } catch (er) { toast(er.message, false); }
+    return;
+  }
+
+  switch (d.act) {
+    case 'new-task': {
+      // Office'te açık proje ya da seçili proje filtresi yeni oturumun projesi olur
+      closeSheet(); draft.cwdTouched = false; draft.memory = false;
+      if (state.route === 'project') draft.project = project(state.projectId)?.id || '';
+      else if (state.route === 'office') draft.project = state.officeView === 'session' ? project(state.projFilter)?.id || '' : '';
+      sheetNew(); break;
+    }
+    case 'search': closeSheet(); openAllSessions({ focus: true }); break;
+    case 'filter-proj': state.projFilter = d.id; openAllSessions(); $('#view').scrollTop = 0; break;
+    case 'more': sheetMore(); break;
+    case 'todo-quick': sheetTodo(); break;
+    case 'todo-all': openTodoAll(); break;
+    case 'todo-list': if (matchMedia('(max-width: 860px)').matches) openTodoAll(); else sheetTodoList(); break;
+    case 'jump': jumpToLatest(); break;
+    case 'new-project-for': projectFlow = { edit: null, assignTo: d.sid, color: null }; sheetProject(); break;
+    case 'new-in-project': draft.project = d.id; draft.cwdTouched = false; closeSheet(); sheetNew(); break;
+    case 'new-project': projectFlow = { edit: null, assignTo: null, color: null }; sheetProject(); break;
+    case 'ns-new-project': nsNewProject(); break;
+    case 'later-rule': sheetLaterRule(); break;
+    case 'later-rule-on': laterRule(true); break;
+    case 'later-rule-off': laterRule(false); break;
+    case 'project-back': sheetNew(); break;
+    case 'edit-project': projectFlow = { edit: d.id, assignTo: null, color: null }; sheetProject(); break;
+    case 'delete-project': {
+      if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = 'Click again to delete (sessions stay)'; setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Delete project'; } }, 4000); break; }
+      try { await api(`/api/projects/${d.id}`, { method: 'DELETE' }); state.projFilter = 'all'; await refresh(); if (state.route === 'project') { state.officeView = 'project'; go('office'); } toast('Project deleted; its sessions are kept'); } catch (er) { toast(er.message, false); }
+      break;
+    }
+    case 'archive': {
+      const s = state.current;
+      if (gridSession(s.id)?.projArchived) { archiveProject(s.project_id, false); break; }
+      const next = !s.archived;
+      try {
+        await setFlags(s.id, { archived: next });
+        toast(next ? ARCHIVED_MSG : 'Moved back to the lists');
+        await refresh();
+        if (next) go('office'); else openSession(s.id);
+      } catch (er) { toast(er.message, false); }
+      break;
+    }
+    case 'logout': closeSheet(); logout(); break;
+    case 'clear-workdir': saveWorkDir(''); break;
+    case 'device-pair': sheetPair(); break;
+    case 'project-archive': closeSheet(); archiveProject(d.id, true); break;
+    case 'open-devices': state.connTab = 'hosts'; go('connections'); break;
+    case 'mem-arch': store.set('aio-mem-arch', store.get('aio-mem-arch') === '1' ? '0' : '1'); { const m = $('#mem-main'); if (m) m.innerHTML = memMainHTML(); } break;
+    case 'rotate-key': {
+      if (!state.rotateArm) { state.rotateArm = true; render(); setTimeout(() => { state.rotateArm = false; if (state.route === 'connections') render(); }, 5000); break; }
+      state.rotateArm = false;
+      try { const r = await api('/api/token/rotate', { method: 'POST' }); state.token = r.token; store.set('aio-token', r.token); toast('New sign-in key saved in ~/.ai-office/token. This browser stays signed in; connect your phones again.'); }
+      catch (er) { toast(er.message, false); }
+      render(); break;
+    }
+    case 'open-later': state.wrProj = 'later'; store.set('aio-wr-sel', 'later'); go('warroom'); break;
+    case 'device-remove': {
+      const self = d.id === state.devices?.current;
+      if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = self ? 'Sign this device out?' : 'Remove?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Remove'; t.classList.remove('danger'); } }, 4000); break; }
+      try { await api(`/api/devices/${d.id}`, { method: 'DELETE' }); } catch (er) { toast(er.message, false); break; }
+      if (self) { logout(); break; }
+      toast('Device removed; it has to scan a new code to sign in again');
+      loadDevices();
+      break;
+    }
+    // Oturumdan geri: oturumun açıldığı sayfaya (War Room, proje, Office…); doğrudan adresle açıldıysa telefonda War Room, masaüstünde Office
+    case 'thread-earlier': showEarlier(); break;
+    case 'session-back': if (history.state?.aio && state.sessionBack) { history.back(); break; } { const b = state.sessionBack; if (b?.route === 'project' && b.project) go('project', { project: b.project }); else go(b?.route || (matchMedia('(max-width: 860px)').matches ? 'warroom' : 'office')); break; }
+    case 'proj-back': if (history.state?.aio && state.projBack) { history.back(); break; } go(state.projBack && state.projBack !== 'project' && state.projBack !== 'session' ? state.projBack : 'office'); break;
+    case 'back-projects': state.officeView = 'project'; store.set('aio-office-view', 'project'); go('office'); break;
+    case 'compact': {
+      if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; const old = t.innerHTML; t.textContent = 'Compact? Older details get summarized'; setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.innerHTML = old; } }, 5000); break; }
+      t.disabled = true;
+      try {
+        await api(`/api/sessions/${state.current.id}/compact`, { method: 'POST' });
+        if (!state.stream) startStream(state.current.id, state.lastSeq || 0);
+        toast('Compacting… the next messages will send fewer tokens');
+      } catch (er) { toast(er.message, false); }
+      t.disabled = false; t.dataset.confirm = ''; t.innerHTML = `${icon('layers', 'sm')}Compact`;
+      break;
+    }
+    case 'resume-terminal': {
+      // Oturum Terminal'de kendi modeliyle (claude --resume / codex resume) kaldığı yerden açılır; uygulamadaki canlı bağlantı kapanır
+      // Office kartlarından da çağrılır (data-id); sohbet içinde açık oturum kullanılır
+      const rs = t.dataset.id ? (state.data?.sessions || []).find((x) => x.id === t.dataset.id) : state.current;
+      if (!rs) break;
+      t.disabled = true;
+      try {
+        await api(`/api/sessions/${rs.id}/terminal`, { method: 'POST' });
+        toast(`Opened in Terminal with ${rs.provider === 'openai' ? 'Codex' : 'Claude Code'}. What you write there shows up here. Close it there before you write here.`);
+        if (rs === state.current) setStatus('closed');
+      } catch (er) { toast(er.message, false); }
+      t.disabled = false;
+      break;
+    }
+    case 'library-refresh': await refreshLibrary();break;
+    case 'library-stop': await api('/api/library/stop',{method:'POST'});break;
+    case 'library-sources': await showLibrarySources();break;
+    case 'library-add-source': await addLibrarySourceUI();break;
+    case 'library-conversations': libraryView='conversations';state.memTab='archive';render();break;
+    case 'mem-search': openMemSearch(); break;
+    case 'mem-search-on': setMemSearch(true, t); break;
+    case 'mem-search-off': setMemSearch(false, t); break;
+    case 'library-back': libraryView='files';render();break;
+    case 'library-raw': renderLibraryReader(true);break;
+    case 'library-read': renderLibraryReader(false);break;
+    case 'library-download': if(libraryOpened)downloadLibraryText(libraryOpened.name,libraryOpened.content);break;
+    case 'archive-stop': await api('/api/archive/stop',{method:'POST'}); break;
+    case 'archive-sync': await runArchiveJob(false); break;
+    case 'archive-analyze': await runArchiveJob(true); break;
+    case 'archive-import': $('#archive-upload')?.click(); break;
+    case 'archive-prev': archiveFilters.offset = Math.max(0, archiveFilters.offset - 40); await loadArchive(); break;
+    case 'archive-next': archiveFilters.offset += 40; await loadArchive(); break;
+    case 'archive-download': downloadArchive(); break;
+    case 'sync-go': t.disabled = true; await startSync(); t.disabled = false; break;
+    case 'mem-edit': state.memEdit = true; state.memDraft = state.memRead?.content ?? ''; { const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML(); } $('#mem-edit-text')?.focus(); break;
+    case 'mem-cancel': state.memEdit = false; state.memDraft = null; if (!state.memRead?.mtime) state.memRead = null; { const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML(); } break;
+    case 'mem-save': {
+      const r = state.memRead; if (!r) break;
+      t.disabled = true;
+      try { await saveMemFile(r, $('#mem-edit-text')?.value ?? state.memDraft ?? ''); state.memEdit = false; state.memDraft = null; await memOpenFile(r.path, true); }
+      catch (e) { toast(e.message, false); t.disabled = false; }
+      break;
+    }
+    case 'instr-edit': if (instrSheet) { instrSheet.edit = true; paintInstrSheet(); $('#instr-edit-text')?.focus(); } break;
+    case 'instr-cancel': if (instrSheet) { instrSheet.edit = false; paintInstrSheet(); } break;
+    case 'instr-save': {
+      const r = instrSheet?.r; if (!r) break;
+      t.disabled = true;
+      try {
+        await saveMemFile(r, $('#instr-edit-text').value, () => { if ($('#instr-edit-text') || instrSheet?.r.path === r.path) sheetInstruction(r.path); });
+        await sheetInstruction(r.path);
+        const side = $('#wr-pj-side'); if (side && state.wrProj) keepPanelScroll(side, () => { side.innerHTML = wrProjSide(state.wrProj); });
+      } catch (e) { toast(e.message, false); t.disabled = false; }
+      break;
+    }
+    case 'set-workdir': closeSheet(); go('settings'); /* Settings → Folders */ setTimeout(() => { const i = $('#work-dir'); if (i) { i.focus(); i.scrollIntoView({ block: 'center' }); } }, 80); break;
+    case 'cf-use': { const f = $('#cf-form'); if (f) await createFolder(f.dataset.pid, true); break; }
+    case 'collect': if (!state.memGeneral) state.memGeneral = await api('/api/memory/general').catch(() => null); sheetCollect(); break;
+    case 'collect-go': t.disabled = true; await startCollect(); t.disabled = false; break;
+    case 'setup-go': t.disabled = true; await startSetup(); t.disabled = false; break;
+    case 'ask-go': startAsk(); break;
+    case 'ask-memory': sheetAsk(state.memSel === '__general' ? 'general' : project(state.memSel) ? state.memSel : 'all'); break;
+    case 'transfer': case 'takeover': openTransfer(); break;
+    case 'edit-pin': case 'edit-archive': {
+      const id = t.dataset.sid, cur = state.data?.sessions.find((x) => x.id === id);
+      try {
+        if (d.act === 'edit-pin') { await setFlags(id, { pinned: !cur?.pinned }); closeSheet(); toast(cur?.pinned ? 'Unpinned' : 'Pinned'); }
+        else if (cur?.projArchived) { closeSheet(); await archiveProject(cur.project_id, false); return; }
+        else if (cur?.archived) { await setFlags(id, { archived: false }); closeSheet(); toast('Moved back to the lists'); }
+        else { await setFlags(id, { archived: true }); closeSheet(); toast(ARCHIVED_MSG, true, { label: 'Undo', fn: async () => { await setFlags(id, { archived: false }); afterFlagChange(); } }); }
+        afterFlagChange();
+      } catch (er) { toast(er.message, false); }
+      break;
+    }
+    case 'organize': orgFlow = { phase: 'intro', data: null, error: '' }; sheetOrganize(); break;
+    case 'org-suggest': case 'org-again': organizeSuggest(); break;
+    case 'org-apply': t.disabled = true; await organizeApply(); t.disabled = false; break;
+    case 'heavy-later': heavyLater(); break;
+    case 'do-transfer': doTransfer(); break;
+    case 'stop': {
+      t.disabled = true;
+      try { await api(`/api/sessions/${state.current.id}/interrupt`, { method: 'POST' }); toast('Stopping…'); } catch (er) { toast(er.message, false); }
+      t.disabled = false;
+      break;
+    }
+    case 'ctx': $('#session')?.classList.toggle('show-ctx'); break;
+    case 'grid-fill': fillGrid(); render(); break;
+    case 'rail-more': state.railMore += 10; paintRail(); break;
+    case 'rail-less': state.railMore = 0; paintRail(); break;
+    case 'grid-exit': { const b = state.beforeGrid; if (b?.route === 'session' && b.session) go('session', { session: b.session }); else if (b?.route === 'project' && b.project) go('project', { project: b.project }); else go(b?.route && b.route !== 'grid' ? b.route : 'office'); break; }
+    case 'theme-toggle': setTheme(theme() === 'dark' ? 'light' : 'dark'); if ('closeAfter' in d) closeSheet(); break;
+    case 'theme-set': setTheme(d.theme === 'light' ? 'light' : 'dark'); if (state.route === 'connections') render(); break;
+    case 'nav-toggle': {
+      const min = !document.documentElement.classList.contains('nav-min');
+      setNavMin(min);
+      store.set('aio-nav2', min ? 'rail' : 'open');
+      t.blur();
+      break;
+    }
+    case 'rail-toggle': {
+      const off = store.get('aio-rail') !== 'off';
+      store.set('aio-rail', off ? 'off' : 'on');
+      $('#session')?.classList.toggle('rail-off', off);
+      t.classList.toggle('on', !off);
+      if (!off) paintRail();
+      break;
+    }
+    case 'to-grid': {
+      const id = state.sessionId;
+      if (id && !state.grid.includes(id)) { const free = state.grid.indexOf(null); state.grid[free === -1 ? 0 : free] = id; saveGrid(); }
+      go('grid'); break;
+    }
+    case 'add-account': acctFlow.provider = d.prov || 'claude'; acctFlow.auth = 'subscription'; acctFlow.step = 1; sheetAccount(); break;
+    case 'signin-start': try { const r = await api(`/api/accounts/${acctFlow.account.id}/login`, { method: 'POST' }); acctFlow.command = r.command; sheetSignIn({ running: true }); pollSignIn(); } catch (er) { toast(er.message, false); } break;
+    case 'signin-close': clearInterval(signInPoll); closeSheet(); acctFlow.step = 1; state.connTab = 'accounts'; await refresh(); go('connections'); break;
+    case 'copy-cmd': copyText($('#signin-cmd')); break;
+    default: break;
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'mem-edit-text') state.memDraft = t.value;
+  if(t.id==='library-q'){libraryFilters.q=t.value;libraryFilters.offset=0;clearTimeout(libraryTimer);libraryTimer=setTimeout(loadMemFind,250);}
+  if (t.id === 'archive-q') { archiveFilters.q = t.value; archiveFilters.offset = 0; clearTimeout(archiveSearchTimer); archiveSearchTimer = setTimeout(loadArchive, 250); }
+  if (t.id === 'q') { state.q = t.value; clearTimeout(searchTimer); searchTimer = setTimeout(() => { runSearch(); }, 250); }
+  if (t.id === 'project-name') { const f = $('#project-folder'); if (f) f.placeholder = projectFolderPlaceholder(t.value); }
+  if (t.id === 'new-cwd') { draft.cwdTouched = true; draft.cwd = t.value; document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x.dataset.cwd === t.value)); paintCwdWarn(); paintNsSum(); }
+  if (t.id === 'composer-text') { fitComposer(t); if (state.current) setDraft(state.current.id, t.value); }
+  if (t.id === 'new-text') { draft.text = t.value; store.set('aio-new-text', t.value); }
+});
+
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.dataset.archiveProject) { try { await api(`/api/archive/${t.dataset.archiveProject}/project`,{method:'PATCH',body:{project_id:t.value||null}});await loadArchive(); } catch(e){toast(e.message,false);} }
+  if (t.id==='archive-history' && t.value && archiveOpened) { const b=await api(`/api/archive/${archiveOpened.id}/history/${t.value}`); $('#archive-history-content').innerHTML=`<p>${esc(b.content.topic)}</p><ul class="archive-items">${archiveItems(b.content.items)}</ul>`; }
+  if (t.dataset.archiveFilter) { archiveFilters[t.dataset.archiveFilter] = t.value; archiveFilters.offset = 0; await loadArchive(); }
+  if (t.id === 'archive-upload') await uploadArchive(t.files[0]);
+  if (t.matches('[data-acct-toggle]')) {
+    try { await api(`/api/accounts/${t.dataset.acctToggle}`, { method: 'PATCH', body: { enabled: t.checked } }); await refresh(); } catch (er) { toast(er.message, false); }
+  }
+  if (t.matches('[data-aauth]')) { acctFlow.auth = t.value; sheetAccount(); }
+  if (t.id === 's-version' && t.value && t.value !== state.current?.id) { go('session', { session: t.value, replace: true }); return; }
+  if (t.id === 's-project' && state.current) {
+    if (t.value === '__new') { t.value = state.current.project_id || ''; projectFlow = { edit: null, assignTo: state.current.id, color: null }; sheetProject(); return; }
+    try {
+      const r = await setFlags(state.current.id, { project_id: t.value || null });
+      movedToast(r, t.value, `Added to ${project(t.value)?.name}`);
+      refreshSoon();
+    } catch (er) { toast(er.message, false); t.value = state.current.project_id || ''; }
+  }
+  if (t.id === 's-model' && state.current) {
+    const prev = state.current.model || '';
+    try {
+      await api(`/api/sessions/${state.current.id}/model`, { method: 'POST', body: { model: t.value || null } });
+      state.current.model = t.value || null;
+      const dm = $('#d-model'); if (dm) dm.textContent = `${PROVIDERS[state.current.provider].name} · ${t.value ? modelName(state.current.account_id, t.value) : defaultModelLabel(state.models?.[state.current.account_id])}`;
+      if (!state.stream) add(note(`Model: ${t.value ? modelName(state.current.account_id, t.value) : 'account default'}`));
+      toast(`Next messages use ${t.value ? modelName(state.current.account_id, t.value) : 'the default model'}`);
+    } catch (er) { toast(er.message, false); t.value = prev; }
+  }
+  if (t.id === 'sync-model') syncFlow.model = t.value;
+  if (t.id === 'collect-model') collectFlow.model = t.value;
+  if (t.id === 'setup-model') setupFlow.model = t.value;
+  if (t.id === 'ask-model') askFlow.model = t.value;
+  if (t.id === 'ask-scope') { sheetAsk(t.value); return; }
+  if (t.id === 'new-model-claude') draft.models.claude = t.value;
+  if (t.id === 'new-model-openai') draft.models.openai = t.value;
+  if (t.id === 'proj-filter') { state.projFilter = t.value; rerenderList(); return; }
+  if (t.dataset.panepick !== undefined) { setPane(Number(t.dataset.panepick), t.value || null); return; }
+  if (t.dataset.gridproj !== undefined && t.value) { loadProjectIntoGrid(t.value); return; }
+  if (t.dataset.memplace && t.value) {
+    const dir = t.dataset.memplace, pid = t.value; t.value = '';
+    if (await addPlace(pid, dir)) { state.memUnfiled = null; state.memRead = null; delete state.projMem?.[pid]; await loadMemoryOverview(); }
+    return;
+  }
+  if (t.dataset.placelink && t.value) {
+    const dir = t.dataset.placelink;
+    if (t.value === '__new') { t.value = ''; projectFlow = { edit: null, assignTo: null, color: null, folder: dir, name: base(dir) }; sheetProject(); return; }
+    await addPlace(t.value, dir);
+    return;
+  }
+  if (t.id === 'new-project' && t.value === '__new') { t.value = draft.project || ''; nsNewProject(); return; }
+  if (t.id === 'new-project') {
+    draft.project = t.value;
+    // Klasör elle değişmediyse yeni projenin son klasörüne geç; değiştiyse sadece öneriler tazelensin
+    const touched = draft.cwdTouched; saveDraft(); draft.cwdTouched = touched; sheetNew();
+  }
+  if (t.id === 'new-perm') draft.claudePerm = t.value;
+  if (t.id === 'new-sandbox') draft.codexSandbox = t.value;
+  if (t.id === 'new-gmode') draft.geminiMode = t.value;
+  if (t.id === 'new-kmode') draft.kimiMode = t.value;
+  if (t.id === 's-mode') { try { await api(`/api/sessions/${state.current.id}/mode`, { method: 'POST', body: { mode: t.value } }); toast(`Permissions: ${PERM_MODES[state.current.provider]?.[t.value] || t.value}`); } catch (er) { toast(er.message, false); } }
+  if (t.id === 'switch-acct' && state.current && t.value !== state.current.account_id) {
+    try { await api(`/api/sessions/${state.current.id}/account`, { method: 'POST', body: { account_id: t.value } }); await refresh(); go('session', { session: state.current.id }); toast(`Now using ${acct(t.value)?.label}`); } catch (er) { toast(er.message, false); t.value = state.current.account_id; }
+  }
+});
+
+// Yeni oturum: hesap menüsü dışına tıklayınca kapanır
+document.addEventListener('click', (e) => { const m = $('.ns-menu:not([hidden])'); if (m && !e.target.closest('.ns-acct')) { m.hidden = true; $('[data-nsacct]')?.setAttribute('aria-expanded', 'false'); } }, true);
+// Ana change işleyicisinden sonra çalışır; değer geri alınırsa (hata, "+ New project…") etiket de güncel kalır
+document.addEventListener('change', (e) => { if (e.target.matches?.('.tool-pill select')) setTimeout(() => syncPills(), 0); });
+// Memory → Session search: isteğe bağlı iki ayar (izin, hatırlatma)
+document.addEventListener('change', (e) => { const k = e.target.dataset?.msopt; if (k) memSearchOption(k, e.target.checked, e.target); });
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('.tool-pill select')) setTimeout(() => syncPills(), 0); });
+
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (e.target.id === 'composer') sendMessage();
+  if (e.target.id === 'new-form') startNew();
+  if (e.target.id === 'acct-form') submitAccount();
+  if (e.target.id === 'project-form') submitProject();
+  if (e.target.matches('[data-lateradd]')) laterAdd(e.target);
+  if (e.target.matches('[data-todoadd]')) todoAdd(e.target);
+  if (e.target.id === 'place-form') submitPlace(e.target.dataset.pid);
+  if (e.target.id === 'cf-form') createFolder(e.target.dataset.pid);
+  if (e.target.id === 'settings-form') saveWorkDir($('#work-dir').value.trim());
+  if (e.target.id === 'mem-try') memTrySearch();
+  if (e.target.dataset.editname) renameFromEdit(e.target.dataset.editname, $('#edit-title').value.trim());
+});
+async function renameFromEdit(id, title) {
+  const s = state.data?.sessions.find((x) => x.id === id);
+  if (!title || title === s?.title) { closeSheet(); return; }
+  try { await api(`/api/sessions/${id}/rename`, { method: 'POST', body: { title } }); if (s) { s.title = title; s.title_full = null; } closeSheet(); toast('Session renamed'); afterFlagChange(); }
+  catch (er) { toast(er.message, false); }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (state.route === 'session' && e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (/^[1-9]$/.test(e.key)) { const s = railOrder()[Number(e.key) - 1]; if (s) { e.preventDefault(); switchSession(s.id); } return; }
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); closeSheet(); openAllSessions({ focus: true }); }
+  // T: her sayfadan to-do ekle (yazı yazarken, pencere açıkken ve gömülü bölmede değil)
+  if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey && !e.altKey && !EMBED && !state.wrOpen && !$('#sheet-root').innerHTML
+    && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable && state.token) { e.preventDefault(); sheetTodo(); return; }
+  if (e.key === 'Escape' && $('.ns-menu:not([hidden])')) { $('.ns-menu').hidden = true; $('[data-nsacct]')?.setAttribute('aria-expanded', 'false'); return; }
+  if (['new-text', 'new-title'].includes(e.target.id) && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#new-go')?.disabled) startNew(); return; }
+  if (e.key === 'Escape') {
+    if (EMBED && !$('#sheet-root').innerHTML) parent.postMessage({ type: 'pane-escape' }, location.origin);
+    if ($('#sheet-root').innerHTML) closeSheet(); else if (state.wrOpen) wrClose();
+  }
+  if (state.route === 'warroom' && wrKey(e)) return;
+  if (e.key === 'Enter' && e.target.matches?.('[data-rename]')) { e.preventDefault(); e.target.blur(); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-copyid]')) { e.preventDefault(); e.target.click(); return; }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.row[data-session]')) { e.preventDefault(); go('session', { session: e.target.dataset.session }); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.row[data-openproject]')) { e.preventDefault(); e.target.click(); }
+  if (e.target.id === 'ask-q' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('[data-act="ask-go"]')?.disabled) startAsk(); return; }
+  if (e.target.id === 'composer-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && (matchMedia('(min-width: 861px)').matches || (EMBED && matchMedia('(hover: hover) and (pointer: fine)').matches))) { e.preventDefault(); sendMessage({ now: e.metaKey || e.ctrlKey }); }
+});
+
+// Pano akışı: oturum durumları değişince özet yenilenir
+async function boardStream() {
+  for (;;) {
+    try {
+      await sse('/api/board/stream', (ev) => {
+        if (ev.type === 'queue') { qBoardEvent(ev); return; }
+        if (ev.type === 'schedules') { loadSchedules(true); return; }
+        wrBoardEvent(ev);
+        if (ev.type === 'new' || ev.status) refreshSoon();
+        else if (ev.type === 'session' && state.data) {
+          const s = state.data.sessions.find((x) => x.id === ev.id);
+          if (s && ev.last) { s.last = ev.last; s.updated_at = Date.now(); if (onScreen(ev.id) && !document.hidden) markSeen(ev.id); }
+          if (state.route === 'home') refreshSoon();
+          paintRail();
+        }
+      });
+    } catch { /* yeniden bağlan */ }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
+// ---------- Shared conversation archive ----------
+const archiveFilters = { q: '', group: '', source: '', from: '', to: '', offset: 0 };
+let archiveSearchTimer, archivePoll, archiveRequest = 0, archiveOpened;
+const archiveDate = (ts) => ts ? new Date(ts).toLocaleDateString(undefined, {year:'numeric',month:'short',day:'numeric'}) : 'Unknown date';
+function archiveTabs() {
+  return `<div class="archive-tabs" role="tablist" aria-label="Memory sections">${[['overview','Overview'],['archive','Archive'],['decisions','Decisions'],['notes','Assistant memory'],['files','Notes files']].map(([id,label]) => `<button class="btn ${state.memTab === id ? 'primary' : 'ghost'}" role="tab" aria-selected="${state.memTab === id}" data-memtab="${id}">${label}</button>`).join('')}</div>`;
+}
+function viewConversationArchive() {
+ return `<div class="wr navy wr-mempage"><header class="wr-head"><button class="btn sm icon ghost" type="button" data-act="library-back" aria-label="Back to memory files" title="Back to memory files">${icon('back', 'sm')}</button><div class="wr-brand"><span class="wr-mark">${icon('search')}</span><div><h1>Conversations</h1><small class="hide-mobile">Search original conversations when the memory files are not enough.</small></div></div></header>
+ <div class="page archive-page">
+ <div class="archive-toolbar"><button class="btn" data-act="archive-sync">Refresh conversations</button><button class="btn ghost" data-act="archive-import">Import Claude export</button><input hidden type="file" id="archive-upload" accept=".json,application/json"></div>
+ <p class="muted lib-help">Conversation files are scanned only when requested. Searching does not call a model.</p><div id="archive-status">${archiveStatus()}</div>
+ <div class="archive-filters"><label>Project or folder<select id="archive-group" data-archive-filter="group"><option value="">All projects and folders</option></select></label><label>Source<select id="archive-source" data-archive-filter="source"><option value="">All sources</option></select></label><label>From<input type="date" data-archive-filter="from" value="${esc(archiveFilters.from)}"></label><label>Through<input type="date" data-archive-filter="to" value="${esc(archiveFilters.to)}"></label></div>
+ <label class="search-big">${icon('search','lg')}<input id="archive-q" type="search" placeholder="Search conversation text…" value="${esc(archiveFilters.q)}"></label><div id="archive-content">${state.archive?archiveRows(state.archive):'<div class="loading">Loading…</div>'}</div></div></div>`;
+}
+function archiveStatus() {
+  if (state.archiveUnavailable) return '<div class="panel panel-pad"><b>The server needs a restart</b><p>The page has been updated, but the running server has not loaded the conversation archive yet. Restart AI Office on the Mac, then reload this page.</p><code>ai-office restart</code><p>Restarting closes running AI Office sessions. Existing conversations are preserved.</p></div>';
+  const a=state.archive;
+  if (!a) return '<span class="muted">Loading archive…</span>';
+  const j=a.job;
+  return `<div class="archive-stats"><span><b>${a.total}</b> matching conversations</span><span>${a.synced_at ? `Synced ${ago(a.synced_at)}` : 'Not synced yet'}</span></div>
+    ${j?.running ? `<p>${esc(j.phase)}${j.total ? ` · ${j.done}/${j.total}` : '…'} <button class="btn sm" data-act="archive-stop">Stop</button></p>` : ''}
+    ${j?.errors?.length ? `<details class="archive-errors"><summary>${j.errors.length} issues — some records may be incomplete</summary>${j.errors.map((e)=>`<p>${esc(e)}</p>`).join('')}</details>` : ''}
+    <details class="archive-coverage"><summary>Sources and coverage</summary>${a.coverage.map((s)=>`<div><b>${esc(s.label)}</b><span>${s.count} records · ${esc(s.status)}</span></div>`).join('')}<p>Cloud-only Claude chats require a conversations.json export. Attachments are not copied. Source files are read only.</p></details>`;
+}
+function archiveEvidence(item) {
+  return `<div class="archive-evidence">${item.refs.map((ref,i) => { const [id,message]=ref.split(':'); return `<button class="btn sm ghost" data-archive="${esc(id)}" data-message="${esc(message)}">Source ${i+1} ↗</button>`; }).join('')}</div>`;
+}
+const archiveStatusLabel = {proposed:'Proposed',completed:'Completed',verified:'Verified',open:'Open',resolved:'Resolved',decided:'Decided',superseded:'Superseded'};
+function archiveItems(items) {
+  return items.map((item)=>`<li><span class="archive-badge status-${esc(item.status)}">${archiveStatusLabel[item.status] || esc(item.status)}</span><p>${esc(item.text)}</p>${archiveEvidence(item)}</li>`).join('');
+}
+function archiveContent() {
+  if (state.archiveUnavailable) return '';
+  const a=state.archive;
+  if (!a) return '<div class="loading">Loading…</div>';
+  const filtered=archiveFilters.q || archiveFilters.source || archiveFilters.from || archiveFilters.to;
+  if (state.memTab==='archive' || filtered) return archiveRows(a, state.memTab==='decisions');
+  const groups=a.groups.filter((g)=>!archiveFilters.group || g.key===archiveFilters.group);
+  if (!groups.length) return '<div class="empty panel">No conversations indexed yet. Sync conversations to build your archive.</div>';
+  return `<div class="archive-grid">${groups.map((g)=>{
+    const b=g.brief?.content;
+    const categories=state.memTab==='decisions' ? [['decision','Decisions']] : [['work','Recent work'],['decision','Decisions'],['followup','Follow-ups']];
+    return `<article class="panel panel-pad archive-project"><div class="section-title"><h2>${esc(g.name)}</h2><span class="meta">${g.count} conversations</span></div><p class="muted">Latest activity ${archiveDate(g.updated_at)}${g.brief ? ` · Overview built ${ago(g.brief.updated_at)}` : ''}</p>${g.stale ? '<p class="archive-stale">Overview needs updating</p>' : ''}
+    ${b ? `<p>${esc(b.topic)}</p>${categories.map(([kind,label])=>{const items=b.items.filter((i)=>i.kind===kind);return items.length?`<section><h3>${label}</h3><ul class="archive-items">${archiveItems(items.slice(-3).reverse())}</ul>${items.length>3?`<details><summary>${items.length-3} earlier entries</summary><ul class="archive-items">${archiveItems(items.slice(0,-3).reverse())}</ul></details>`:''}</section>`:'';}).join('')}` : '<p class="muted">Conversations are searchable. Choose Update overview to extract work, decisions and follow-ups with source links.</p>'}</article>`;
+  }).join('')}</div>`;
+}
+function archiveRows(a, decisionsOnly=false) {
+  if (!a.records.length) return '<div class="empty panel">No conversations match these filters.</div>';
+  return `${state.memTab!=='archive'?'<p class="muted">Filtered conversation snapshots. Each summary describes the state at that conversation’s date.</p>':''}<div class="archive-records">${a.records.map((r)=>{
+    const b=r.brief?.content;
+    return `<article class="panel panel-pad archive-record"><button class="archive-title" data-archive="${r.id}">${esc(r.title)} ↗</button><div class="archive-meta">${esc(r.group_name)} · ${archiveDate(r.updated_at)} · ${r.message_count} entries</div><div class="archive-meta">${esc(r.sources.map((s)=>s.label).join(' · '))}</div><label class="archive-assignment">Project<select aria-label="Project for ${esc(r.title)}" data-archive-project="${r.id}"><option value="">Unassigned</option>${(state.data?.projects||[]).map((p)=>`<option value="${esc(p.id)}" ${r.project_id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+      ${r.brief?.fingerprint!==r.fingerprint?'<span class="archive-stale">Summary needs updating</span>':''}
+      ${r.hits.map((hit)=>`<button class="archive-hit" data-archive="${r.id}" data-message="${esc(hit.message_id)}">${esc(hit.snippet)}</button>`).join('')}
+      ${b ? `<p>${esc(b.topic)}</p><details><summary>${decisionsOnly?'Decisions':'Work, decisions and follow-ups'}</summary><ul class="archive-items">${archiveItems(b.items.filter((i)=>!decisionsOnly || i.kind==='decision'))}</ul></details>`:''}</article>`;
+  }).join('')}</div><div class="archive-pagination"><button class="btn" data-act="archive-prev" ${archiveFilters.offset===0?'disabled':''}>Previous</button><span>${archiveFilters.offset+1}–${Math.min(archiveFilters.offset+40,a.total)} of ${a.total}</span><button class="btn" data-act="archive-next" ${archiveFilters.offset+40>=a.total?'disabled':''}>Next</button></div>`;
+}
+async function loadArchive() {
+  const request=++archiveRequest;
+  try {
+    const data=await api(`/api/archive?${new URLSearchParams(archiveFilters)}`);
+    if (request!==archiveRequest) return;
+    const first=!state.archive; state.archiveUnavailable=false; state.archive=data;
+    if(state.route==='memory') {
+      if(first && !['notes','files'].includes(state.memTab)) { $('#view').innerHTML=viewMemory(); }
+      else { const content=$('#archive-content');if(content)content.innerHTML=archiveContent();const status=$('#archive-status');if(status)status.innerHTML=archiveStatus(); }
+      const group=$('#archive-group'); if(group)group.innerHTML=`<option value="">All projects and folders</option>${data.groups.map((g)=>`<option value="${esc(g.key)}" ${archiveFilters.group===g.key?'selected':''}>${esc(g.name)}</option>`).join('')}`;
+      const source=$('#archive-source'); if(source)source.innerHTML=`<option value="">All sources</option>${data.sources.map((s)=>`<option ${archiveFilters.source===s?'selected':''}>${esc(s)}</option>`).join('')}`;
+      for (const btn of document.querySelectorAll('[data-act="archive-sync"], [data-act="archive-analyze"], [data-act="archive-import"]')) btn.disabled=!!data.job?.running;
+    }
+    if(data.job?.running) watchArchive();
+  } catch(e) {
+    if (request!==archiveRequest) return;
+    if(e.status===404) {
+      state.archiveUnavailable=true;
+      const el=$('#archive-status');if(el)el.innerHTML=archiveStatus();
+      const content=$('#archive-content');if(content)content.innerHTML='';
+      for(const btn of document.querySelectorAll('[data-act="archive-sync"], [data-act="archive-analyze"], [data-act="archive-import"]'))btn.disabled=true;
+      return;
+    }
+    toast(e.message,false); const el=$('#archive-status');if(el)el.textContent=e.message;
+  }
+}
+function watchArchive() {
+  if(archivePoll)return;
+  archivePoll=setInterval(async()=>{
+    try {
+      const job=await api('/api/archive/job');
+      if(state.archive)state.archive.job=job;
+      const el=$('#archive-status');if(el)el.innerHTML=archiveStatus();
+      if(!job.running){clearInterval(archivePoll);archivePoll=null;await loadArchive();toast(job.errors.length?'Archive finished with issues. Check Sources and coverage.':'Archive updated',!job.errors.length);}
+    }catch{clearInterval(archivePoll);archivePoll=null;}
+  },2500);
+}
+async function runArchiveJob(analyze) {
+  try { const job=await api(`/api/archive/${analyze?'analyze':'sync'}`,{method:'POST'});if(state.archive)state.archive.job=job;await loadArchive();watchArchive(); }
+  catch(e){toast(e.message,false);}
+}
+async function uploadArchive(file) {
+  if(!file)return;
+  try {
+    if(file.size>100*1024*1024)throw new Error('The export must be smaller than 100 MB');
+    const data=JSON.parse(await file.text());
+    const result=await api('/api/archive/import',{method:'POST',body:data});
+    toast(`Imported ${result.imported} conversations`);await loadArchive();
+  }catch(e){toast(e.message,false);}
+}
+async function openArchive(id,message='') {
+  openSheet(`${sheetHead('Loading conversation…')}<div class="sheet-body">Loading…</div>`,{wide:true});
+  try {
+    const r=await api(`/api/archive/${encodeURIComponent(id)}`);archiveOpened=r;
+    openSheet(`${sheetHead(esc(r.title),`${archiveDate(r.updated_at)} · ${esc(r.sources.map((s)=>s.label).join(' · '))}`)}
+      <div class="sheet-body archive-transcript"><details><summary>Archive details · ${r.history.length} summary versions</summary><p>${esc(r.cwd)}</p>${r.sources.filter((s)=>s.path).map((s)=>`<p>${esc(s.path)}</p>`).join('')}<label>Previous summaries<select id="archive-history"><option value="">Choose a version</option>${r.history.map((h)=>`<option value="${h.fingerprint}">${new Date(h.updated_at).toLocaleString()}</option>`).join('')}</select></label><div id="archive-history-content"></div><p>Markdown is stored locally in ~/.ai-office/archive/sessions/ (or your configured AI_OFFICE_HOME).</p></details>
+      ${r.messages.map((m)=>`<article id="archive-msg-${m.id}" class="archive-message ${m.id===message?'archive-highlight':''}"><header>${esc(m.role)} · ${archiveDate(m.ts)}</header>${['tool','result'].includes(m.role)?`<details ${m.id===message?'open':''}><summary>${esc(m.text.slice(0,100))}</summary><pre>${esc(m.text)}</pre></details>`:`<pre>${esc(m.text)}</pre>`}</article>`).join('')}</div>
+      <div class="sheet-foot">${r.office_id?`<button class="btn" data-go="session" data-session="${esc(r.office_id)}">Open live session</button>`:''}<button class="btn" data-act="archive-download">Download Markdown</button><button class="btn" data-close>Close</button></div>`,{wide:true});
+    if(message)document.getElementById(`archive-msg-${message}`)?.scrollIntoView({block:'center'});
+  }catch(e){closeSheet();toast(e.message,false);}
+}
+function downloadArchive() {
+  if(!archiveOpened)return;
+  const url=URL.createObjectURL(new Blob([archiveOpened.markdown],{type:'text/markdown;charset=utf-8'}));
+  const a=document.createElement('a');a.href=url;a.download=`${archiveOpened.title.replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100)||'conversation'}.md`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+// ---------- Markdown memory library ----------
+let libraryView='files',libraryTimer,libraryPoll,libraryRequest=0,libraryOpened;
+const libraryFilters={q:'',scope:'all',offset:0};
+/**
+ * Memory: hafıza araçların kendi dosyalarındadır (Claude Code'un klasör hafızası, CLAUDE.md, AGENTS.md); AI Office sadece okur ve gösterir.
+ * War Room'daki proje panelinin büyük hali: üstte arama ve eşitlenmesi gerekenler, solda projeler (+ projesiz klasörler),
+ * sağda seçilenin klasörleri ve dosyaları (dosya aynı yerde okunur), altta genel kurallar tek satır.
+ */
+state.memSel = store.get('aio-mem-sel') || '';
+state.memAllMode = store.get('aio-mem-all-mode') || 'project';
+function viewMemory(){
+ if(libraryView==='conversations')return viewConversationArchive();
+ if(!state.memSearch&&!memSearchLoading){memSearchLoading=true;loadMemSearch().finally(()=>{memSearchLoading=false;});}
+ return `<div class="wr navy wr-mempage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('layers')}</span><div><h1>Memory</h1><small class="hide-mobile">What your assistants keep in their own files. AI Office only reads and shows them.</small></div></div>
+  <label class="mem-search">${icon('search','sm')}<input id="library-q" type="search" placeholder="Search all memory…" value="${esc(libraryFilters.q)}" aria-label="Search all memory"></label>
+  <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory">${icon('sparkles', 'sm')}Ask memory</button><button class="btn ghost sm" type="button" data-act="mem-search" title="Let Claude Code and Codex sessions search your past work from any folder"><span class="ms-dot ${state.memSearch?.on ? 'on' : ''}"></span>Session search</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button><button class="btn ghost sm" data-act="library-conversations">Search conversations ↗</button></span></header>
+ <div class="page lib-page mem2" id="mem-body">${memBodyHTML()}</div></div>`;
+}
+// ---------- Search from any session (MCP): Claude Code / Codex oturumları her klasörden geçmiş konuşmalarda ve notlarda arar ----------
+// Bağlamak sadece kullanıcı basınca; durum, son 7 günün kullanımı ve "dene" kutusu bu pencerede.
+state.memSearch = null;
+let memSearchLoading = false;
+const memTry = { q: '', text: '', busy: false };
+async function loadMemSearch() {
+  try { state.memSearch = await api('/api/memory/search-state'); } catch (e) { toast(e.message, false); }
+  document.querySelectorAll('.ms-dot').forEach((d) => d.classList.toggle('on', !!state.memSearch?.on));
+}
+async function openMemSearch() {
+  if (!state.memSearch) openSheet(`${sheetHead('Search from any session')}<div class="sheet-body"><div class="dim">Loading…</div></div>`);
+  await loadMemSearch();
+  sheetMemSearch();
+}
+function sheetMemSearch() {
+  const m = state.memSearch; if (!m) return;
+  const stale = m.on && m.targets.some((t) => !t.current);
+  const row = (t) => `<div class="ms-row"><b>${esc(t.label)}</b><span class="${t.current ? 'ok' : t.on ? 'warn' : 'dim'}">${t.current ? 'Connected' : t.on ? 'Needs update' : 'Not connected'}</span></div>`;
+  const st = m.stats;
+  const last = st.last.length ? `<div class="ms-last">${st.last.map((c) => `<div><span class="dim">${ago(c.ts)}</span> ${esc(c.tool.replace('_', ' '))}${c.query ? ` · <code>${esc(c.query)}</code>` : ''} <span class="dim">· ${esc(c.client || '?')} · ~${c.tokens.toLocaleString()} tokens</span></div>`).join('')}</div>` : '';
+  // İsteğe bağlı iki ayar: bağlıyken dosyalardaki durum, değilken Connect'e verilecek seçim
+  const opt = (k) => (m.on ? !!m[k] : !!memOpts[k]);
+  openSheet(`${sheetHead('Search from any session', 'Claude Code and Codex find your past work and notes, whichever folder they are opened in')}
+    <div class="sheet-body">
+      <div class="ms-state ${m.on ? 'on' : ''}"><span class="ms-dot ${m.on ? 'on' : ''}"></span><b>${m.on ? 'On' : 'Off'}</b><span class="dim">${m.on ? 'Sessions use it when you mention earlier work.' : 'Sessions only know their own folder.'}</span></div>
+      <div class="ms-rows">${m.targets.map(row).join('')}</div>
+      <ul class="ms-how">
+        <li>A session calls <code>search_memory</code> only when it needs earlier work; it gets 3–5 short excerpts (~2k tokens). Nothing is added to every message, and no extra process runs per session.</li>
+        <li>Read only. No model runs in AI Office; the session does the thinking. Secrets are masked; only programs on this Mac can ask.</li>
+        <li>Searches your notes and ${m.archive.sessions.toLocaleString()} copied conversations${m.archive.synced_at ? ` (last copy ${ago(m.archive.synced_at)})` : ''}. While on, new conversations are copied before each search and every hour, so Claude Code's 30-day cleanup loses nothing.</li>
+      </ul>
+      <div class="ms-opts">
+        <label class="check"><input type="checkbox" data-msopt="allow" ${opt('allow') ? 'checked' : ''}><span><b>Don't ask before each search</b><small>Claude Code asks once per tool otherwise. Adds <code>mcp__ai-office</code> to <code>~/.claude/settings.json</code>.</small></span></label>
+        <label class="check"><input type="checkbox" data-msopt="remind" ${opt('remind') ? 'checked' : ''}><span><b>Remind sessions to search</b><small>The tool description already says when to use it. This adds a 3-line "Past work" note to <code>~/.claude/CLAUDE.md</code> and <code>~/.codex/AGENTS.md</code>; turn it on if sessions forget to search.</small></span></label>
+      </div>
+      <details class="ms-writes"><summary>What Connect changes</summary>
+        <ul><li>Adds an <code>ai-office</code> server at <code>${esc(m.url)}</code> with each tool's own <code>mcp add</code> (<code>~/.claude.json</code>, <code>~/.codex/config.toml</code>). No key is written.</li>
+        <li>The two options above, only if you tick them. The reminder text:</li></ul>
+        <pre class="ms-pre">${esc(m.rule_text)}</pre>
+        <p class="dim">Disconnect removes all of it. Files are backed up before each change. Sessions that are already open pick it up when they start again.</p></details>
+      ${m.on ? `<div class="field">Last 7 days
+        <div class="ms-stats"><b>${st.calls}</b> ${st.calls === 1 ? 'call' : 'calls'} in <b>${st.sessions}</b> ${st.sessions === 1 ? 'session' : 'sessions'} · about <b>${st.tokens.toLocaleString()}</b> tokens returned</div>${last}</div>` : ''}
+      <form id="mem-try" class="ms-try"><input id="mem-try-q" type="search" placeholder="Try it: a few keywords, e.g. login redirect bug" value="${esc(memTry.q)}" aria-label="Try a search"><button class="btn sm" type="submit" ${memTry.busy ? 'disabled' : ''}>${icon('search', 'sm')}${memTry.busy ? 'Searching…' : 'Search'}</button></form>
+      ${memTry.text ? `<pre class="ms-pre ms-result">${esc(memTry.text)}</pre>` : ''}
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button>${m.on ? `${stale ? `<button class="btn" type="button" data-act="mem-search-on">${icon('refresh', 'sm')}Update</button>` : ''}<button class="btn" type="button" data-act="mem-search-off">Disconnect</button>` : `<button class="btn primary" type="button" data-act="mem-search-on">Connect</button>`}</div>`);
+}
+const memOpts = { allow: false, remind: false };
+async function setMemSearch(on, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = on ? 'Connecting…' : 'Disconnecting…'; }
+  try {
+    // Update (zaten bağlıyken): seçili ayarlar korunur
+    const opts = state.memSearch?.on ? { allow: !!state.memSearch.allow, remind: !!state.memSearch.remind } : memOpts;
+    const r = await api('/api/memory/search-connect', { method: 'POST', body: { on, ...opts } });
+    const bad = r.results.filter((x) => !x.ok);
+    state.memSearch = { ...state.memSearch, ...r };
+    await loadMemSearch();
+    sheetMemSearch();
+    if (bad.length) toast(`${bad.map((x) => x.label).join(', ')}: ${bad[0].error}`, false);
+    else toast(on ? 'Connected. New sessions can search your past work.' : 'Disconnected');
+  } catch (e) { toast(e.message, false); if (btn) btn.disabled = false; }
+}
+async function memSearchOption(k, on, el) {
+  if (!state.memSearch?.on) { memOpts[k] = on; return; }
+  el.disabled = true;
+  try { state.memSearch = { ...state.memSearch, ...(await api('/api/memory/search-options', { method: 'POST', body: { [k]: on } })) }; toast(on ? 'Turned on' : 'Turned off'); }
+  catch (er) { toast(er.message, false); }
+  sheetMemSearch();
+}
+async function memTrySearch() {
+  memTry.q = $('#mem-try-q')?.value.trim() || ''; if (!memTry.q) return;
+  memTry.busy = true; sheetMemSearch();
+  try { memTry.text = (await api('/api/memory/search-try', { method: 'POST', body: { query: memTry.q } })).text; }
+  catch (e) { memTry.text = e.message; }
+  memTry.busy = false;
+  await loadMemSearch();
+  sheetMemSearch();
+  $('#mem-try-q')?.focus();
+}
+/** Projenin hafıza durumu: son birleştirme ve sonrasında diğer klasörlerde değişen notlar */
+const syncState = (m) => (m.new_since ? `${m.new_since} ${m.new_since === 1 ? 'note' : 'notes'} in other folders ${m.synced_at ? 'changed since the last sync' : 'not synced yet'}` : m.synced_at ? `Synced ${ago(m.synced_at)}` : 'Nothing to sync yet');
+function memBodyHTML() {
+  const o = state.memOverview;
+  if (!o) return '<div class="dim">Loading…</div>';
+  const needs = o.projects.filter((p) => p.home && p.new_since);
+  const needsHTML = needs.length ? `<section class="panel panel-pad mem-needs"><div class="section-title"><h2>Needs sync</h2><span class="meta">${needs.length}</span></div>
+    ${needs.map((p) => `<div class="mem-need" style="--pc:${p.color}"><button class="mo-main" type="button" data-memsel="${p.id}"><span class="pc-dot"></span><b>${esc(p.name)}</b></button><span class="mo-sees mo-due">${esc(syncState(p))}</span><button class="btn sm" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button></div>`).join('')}</section>` : '';
+  return `<div id="mem-main">${memMainHTML()}</div>`; // Needs sync kutusu kalktı (2026-11-21): soldaki listede turuncu sayı, sağdaki panelde Sync
+}
+/** Arama varken gruplu sonuçlar, yoksa projeler + seçilenin içeriği */
+function memMainHTML() {
+  if (libraryFilters.q.trim()) return `<section class="panel panel-pad mem-detail" id="mem-detail">${memFindHTML()}</section>`;
+  const o = state.memOverview;
+  // Arşivlenmiş projeler varsayılan gizli (War Room'la aynı); listenin altındaki düğmeyle gösterilir, tercih cihazda
+  const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
+  const showArch = store.get('aio-mem-arch') === '1';
+  const nArch = o.projects.filter((p) => archIds.has(p.id)).length;
+  const projs = o.projects.filter((p) => showArch || !archIds.has(p.id));
+  const ids = [...projs.map((p) => p.id), '__all', '__general', '__unfiled'];
+  if (!ids.includes(state.memSel)) state.memSel = projs.find((p) => p.home && p.new_since)?.id || '__all';
+  const un = state.memUnfiled;
+  const item = (key, label, color, badge) => `<button type="button" class="mem-nav-item ${state.memSel === key ? 'on' : ''}" data-memsel="${esc(key)}" aria-pressed="${state.memSel === key}"><span class="pc-dot" style="background:${color}"></span><span class="ch-name">${esc(label)}</span>${badge}</button>`;
+  const noGeneral = !o.general.some((g) => g.exists);
+  const nav = item('__all', 'All', 'var(--ok)', `<span class="ch-n">${state.memAll ? state.memAll.reduce((n, g) => n + g.folders.reduce((k, f) => k + f.claude.length + f.instr.length, 0), 0) : ''}</span>`)
+    + item('__general', 'General', 'var(--text)', noGeneral ? `<span class="mem-badge warn" title="No general rules yet">${icon('alert', 'sm')}</span>` : '')
+    + '<div class="mem-nav-sep" role="separator"></div>'
+    + projs.map((p) => item(p.id, archIds.has(p.id) ? `${p.name} (archived)` : p.name, p.color, !p.home ? `<span class="mem-badge warn" title="No main folder yet">${icon('alert', 'sm')}</span>` : p.new_since ? `<span class="mem-badge due" title="${esc(syncState(p))}">${p.new_since}</span>` : `<span class="ch-n">${p.files || ''}</span>`)).join('')
+    + item('__unfiled', 'Not in a project', 'var(--dim)', `<span class="ch-n">${un ? un.length : ''}</span>`)
+    + (nArch ? `<button type="button" class="mem-nav-arch" data-act="mem-arch">${icon('archive', 'sm')}${showArch ? 'Hide' : 'Show'} archived projects (${nArch})</button>` : '');
+  return `<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
+}
+function memDetailHTML() {
+  if (libraryFilters.q.trim()) return memFindHTML();
+  const sel = state.memSel;
+  const repaint = () => { const el = $('#mem-detail'); if (el && state.route === 'memory' && state.memSel === sel) el.innerHTML = memDetailHTML(); };
+  if (sel === '__all') {
+    // İki görünüm: projeye göre (her klasör sahibi projenin altında) ya da klasöre göre (notların diskte durduğu gibi; yanında kullanan projeler)
+    const mode = state.memAllMode === 'folder' ? 'folder' : 'project';
+    const seg = `<div class="seg mem-mode" role="group" aria-label="Group">${[['project', 'By project'], ['folder', 'By folder']].map(([k, l]) => `<button type="button" class="${mode === k ? 'on' : ''}" data-memmode="${k}" aria-pressed="${mode === k}">${l}</button>`).join('')}</div>`;
+    const head = (sub) => `<div class="mem-dhead"><div><h2>All memory</h2><p class="dim">${sub}</p></div><span class="mem-dacts"><button class="btn sm ask-glow" type="button" data-askmem="all">${icon('sparkles', 'sm')}Ask</button>${seg}</span></div>`;
+    if (mode === 'folder') {
+      if (!state.memFolders) { api('/api/memory/folders').then((r) => { state.memFolders = r; repaint(); }).catch((e) => toast(e.message, false)); return `${head('Every folder with notes, the way they sit on disk.')}<div class="dim">Loading…</div>`; }
+      const tags = (f) => `<div class="mem-ftags">${f.home ? '<span class="dim">Every topic</span>' : f.projects.length ? f.projects.map((x) => `<button class="mem-ptag" type="button" data-memsel="${esc(x.id)}" style="--pc:${x.color}"><i></i>${esc(x.name)}${x.main ? ' <span class="mem-main">main</span>' : ''}</button>`).join('') : '<span class="dim">Not in a project</span>'}</div>`;
+      const rows = state.memFolders.map((f) => memFolderHTML(f, tags(f))).join('');
+      return `${head('Every folder with notes, the way they sit on disk, with the projects that use it.')}
+        <div class="mem-split"><div class="mem-files">${rows || '<div class="dim">No notes yet.</div>'}</div>${memReaderHTML()}</div>`;
+    }
+    if (!state.memAll) { api('/api/memory/all').then((r) => { state.memAll = r; repaint(); }).catch((e) => toast(e.message, false)); return `${head('Every folder with notes, once, under the project it belongs to.')}<div class="dim">Loading…</div>`; }
+    const hideArch = store.get('aio-mem-arch') !== '1' ? new Set((state.data?.archivedProjects || []).map((p) => p.id)) : new Set();
+    const groups = state.memAll.filter((g) => !hideArch.has(g.id)).map((g) => `<div class="mem-group"><div class="mem-ghead" style="--pc:${g.color || 'var(--dim)'}">${g.color ? '<span class="pc-dot"></span>' : ''}<button class="link-btn" type="button" data-memsel="${esc(g.id)}"><b>${esc(g.name)}</b></button>${g.new_since ? `<span class="mem-badge due" title="Notes in other folders not synced yet">${g.new_since}</span>` : ''}</div>
+      ${g.folders.map((f) => memFolderHTML(f, '')).join('')}</div>`).join('');
+    return `${head('Every folder with notes, once, under the project it belongs to.')}
+      <div class="mem-split"><div class="mem-files">${groups || '<div class="dim">No notes yet.</div>'}</div>${memReaderHTML()}</div>`;
+  }
+  if (sel === '__general') {
+    if (!state.memGeneral) { api('/api/memory/general').then((r) => { state.memGeneral = r; repaint(); }).catch((e) => toast(e.message, false)); return '<div class="dim">Loading…</div>'; }
+    const g = state.memGeneral;
+    const files = g.general.map((x) => x.exists ? `<button type="button" class="mem-file ${state.memRead?.path === x.path ? 'on' : ''}" data-memfile="${esc(x.path)}" title="${esc(home(x.path))}">${icon('file', 'sm')}<span>${esc(x.tool)} · ${esc(home(x.path))}</span><small>${ago(x.mtime)}</small></button>`
+      : `<button type="button" class="mem-file off" data-memcreate="${esc(x.path)}" title="Create ${esc(home(x.path))}">${icon('plus', 'sm')}<span>${esc(x.tool)} · ${esc(home(x.path))}</span><small>Create</small></button>`).join('');
+    return `<div class="mem-dhead"><div><h2>General</h2><p class="dim">Rules for all your work, whatever the project. Every session reads its own tool’s file, from AI Office, Terminal or VS Code.</p></div>
+      <span class="mem-dacts">${g.general.some((x) => x.exists) || g.home ? `<button class="btn sm ask-glow" type="button" data-askmem="general">${icon('sparkles', 'sm')}Ask</button>` : ''}<button class="btn sm ${g.general.some((x) => x.exists) ? 'ghost' : ''}" type="button" data-act="collect">${icon('refresh', 'sm')}Collect general rules</button></span></div>
+      ${g.collected_at ? `<div class="mem-status">Last collected ${ago(g.collected_at)}</div>` : ''}
+      <div class="mem-split"><div class="mem-files"><div class="mem-folder"><div class="mem-fgroup">General rules files</div>${files}</div>${g.home ? memFolderHTML(g.home, '<span class="dim mem-fnote">Notes from sessions started in your home folder: every topic</span>') : ''}</div>${memReaderHTML()}</div>`;
+  }
+  if (sel === '__unfiled') {
+    if (!state.memUnfiled) { api('/api/memory/unfiled').then((r) => { state.memUnfiled = r; repaint(); const n = document.querySelector('[data-memsel="__unfiled"] .ch-n'); if (n) n.textContent = r.length; }).catch((e) => toast(e.message, false)); return '<div class="dim">Loading…</div>'; }
+    const projects = state.memOverview?.projects || [];
+    const folders = state.memUnfiled.map((f) => memFolderHTML(f, f.home ? '<span class="dim mem-fnote">Every topic; the home folder cannot belong to a project</span>' : `<select class="input mem-place" data-memplace="${esc(f.dir)}" aria-label="Add this folder to a project"><option value="">Add to project…</option>${projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>`)).join('');
+    return `<div class="mem-dhead"><div><h2>Not in a project</h2><p class="dim">Folders with notes that no project claims. Add one to a project and its sessions and notes go there.</p></div></div>
+      <div class="mem-split"><div class="mem-files">${folders || '<div class="dim">Every folder with notes belongs to a project.</div>'}</div>${memReaderHTML()}</div>`;
+  }
+  const p = state.memOverview?.projects.find((x) => x.id === sel); if (!p) return '';
+  const m = projMemFor(sel, repaint);
+  const head = `<div class="mem-dhead" style="--pc:${p.color}"><div><h2><span class="pc-dot"></span>${esc(p.name)}</h2>${p.home ? `<p class="mono dim">${esc(home(p.home))}</p>` : ''}</div>
+    <span class="mem-dacts">${p.files ? `<button class="btn sm ask-glow" type="button" data-askmem="${p.id}">${icon('sparkles', 'sm')}Ask</button>` : ''}${p.home ? `<button class="btn sm ${p.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button>` : ''}<a class="btn sm ghost" href="#warroom" data-openproject="${p.id}">${icon('radar', 'sm')}Open in War Room</a></span></div>`;
+  if (!p.home) return `${head}<div class="mem-nohome home-ask">${homeAsk(project(p.id) || p, m?.suggest || (p.suggest ? [p.suggest] : []))}</div>`;
+  if (!m) return `${head}<div class="dim">Loading…</div>`;
+  const missing = m.main_exists === false ? `<div class="mem-due">${icon('folder', 'sm')}<span><code>${esc(home(m.main))}</code> is this project’s folder (Projects folder + name) but it does not exist yet. It is created with the first session there, or now.</span><button class="btn sm" type="button" data-createfolder="${p.id}">Create…</button></div>` : '';
+  const folders = m.folders.filter((f) => f.main || f.claude.length || f.instr.length).map((f) => memFolderHTML(f, f.home ? '<span class="dim mem-fnote">Every topic: Sync takes only what concerns this project</span>' : f.shared ? '<span class="dim mem-fnote">Mostly other work: Sync takes only what concerns this project</span>' : '')).join('');
+  return `${head}${missing}<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>
+    <div class="mem-split"><div class="mem-files">${folders || `<div class="dim">No notes yet. Claude starts keeping them in <code>${esc(home(m.main))}</code> as you work there.</div>`}</div>${memReaderHTML()}</div>`;
+}
+function memFolderHTML(f, extra) {
+  const file = (x, label) => `<button type="button" class="mem-file ${state.memRead?.path === x.path ? 'on' : ''}" data-memfile="${esc(x.path)}" title="${esc(home(x.path))}">${icon('file', 'sm')}<span>${esc(label || x.name)}</span><small>${ago(x.mtime)}</small></button>`;
+  return `<div class="mem-folder"><div class="mem-fhead">${icon('folder', 'sm')}<b title="${esc(f.dir)}">${esc(f.home ? '~ (home folder)' : home(f.dir))}</b>${f.main ? '<span class="mem-main">main</span>' : ''}</div>${extra || ''}
+    ${f.claude.length ? `<div class="mem-fgroup">Claude memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}</div>${f.claude.map((x) => file(x)).join('')}` : ''}${f.instr.map((x) => file(x)).join('')}</div>`;
+}
+/** Seçilen dosya aynı yerde okunur (pencere açılmaz) */
+function memReaderHTML() {
+  const r = state.memRead;
+  if (!r) return `<div class="mem-reader empty dim">${state.memSel === '__general' && !state.memGeneral?.general.some((x) => x.exists) ? 'No general rules yet. Collect general rules gathers the rules scattered in your folders’ notes into these files, in a session you watch.' : 'Pick a file to read it here.'}</div>`;
+  if (state.memEdit) return `<div class="mem-reader editing" id="mem-reader"><div class="mem-rhead"><b>${esc(r.name)}</b><small class="mono">${esc(home(r.path))}</small></div>
+    <textarea class="input mem-editor" id="mem-edit-text" spellcheck="false" aria-label="Edit ${esc(r.name)}">${esc(state.memDraft ?? r.content)}</textarea>
+    <div class="mem-edit-foot"><span class="dim">${r.mtime ? 'Saved only when you press Save. The previous version is kept for Undo.' : 'Creates this file when you press Save.'}</span><button class="btn sm ghost" type="button" data-act="mem-cancel">Cancel</button><button class="btn sm primary" type="button" data-act="mem-save">${icon('check', 'sm')}${r.mtime ? 'Save' : 'Create'}</button></div></div>`;
+  return `<div class="mem-reader" id="mem-reader"><div class="mem-rhead"><b>${esc(r.name)}</b><small class="mono">${esc(home(r.path))}</small><button class="btn sm ghost" type="button" data-act="mem-edit">${icon('pencil', 'sm')}Edit</button><button class="btn sm icon ghost" type="button" data-memclose aria-label="Close">${icon('x', 'sm')}</button></div><div class="md note-md">${md(r.content)}</div></div>`;
+}
+/** Hafıza/not dosyasını kaydet (sadece Save'e basınca; sunucu çakışmayı kontrol eder ve önceki hali yedekler); toast'ta Undo */
+async function saveMemFile(r, content, after) {
+  const w = await api('/api/places/file', { method: 'PUT', body: { path: r.path, content, mtime: r.mtime ?? null } });
+  memFilesChanged();
+  toast(w.created ? `Created ${home(w.path)}` : `Saved ${r.name}`, true, { label: 'Undo', fn: async () => {
+    try { await api('/api/places/file/undo', { method: 'POST', body: { path: w.path, mtime: w.mtime, backup: w.backup } }); memFilesChanged(); toast(`${r.name}: change undone`); after?.(true); }
+    catch (e) { toast(e.message, false); }
+  } });
+  return w;
+}
+/** Dosyalar değişti: önbellekler tazelensin, açık okuyucu yeniden yüklensin */
+function memFilesChanged() {
+  state.projMem = {}; state.memAll = null; state.memFolders = null; state.memGeneral = null; state.memUnfiled = null;
+  if (state.route === 'memory') loadMemoryOverview();
+  if (state.memRead && !state.memEdit) memOpenFile(state.memRead.path, true);
+}
+async function memOpenFile(file, quiet) {
+  try { state.memRead = await api(`/api/places/file?path=${encodeURIComponent(file)}`); } catch (e) { if (!quiet) toast(e.message, false); state.memRead = null; }
+  state.memEdit = false; state.memDraft = null;
+  const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML();
+  if (!quiet && !matchMedia('(min-width: 1181px)').matches) $('#mem-reader')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+/** Arama sonuçları: projeye göre gruplu, eşleşen satır görünür (tıklayınca dosya o satırda açılır) */
+function memSearchHTML() {
+  const data = state.library;
+  if (state.libraryError) return `<div class="panel panel-pad">${esc(state.libraryError)}</div>`;
+  if (!data) return '<div class="dim">Searching…</div>';
+  if (!data.items.length) return `<div class="empty panel">No memory matches “${esc(libraryFilters.q)}”.</div>`;
+  const groups = new Map();
+  for (const r of data.items) { const k = libraryScopeName(r.scope); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  return `<div class="lib-count muted">${data.total} ${data.total === 1 ? 'file' : 'files'}${data.total > data.items.length ? `, first ${data.items.length} shown: add a word to narrow it` : ''} · ${libraryStatusHTML()}</div>${[...groups].map(([name, rows]) => `<section class="panel panel-pad mem-hits"><div class="section-title"><h2>${esc(name)}</h2><span class="meta">${rows.length}</span></div>
+    ${rows.map((r) => `<button class="mem-hit" type="button" data-libfile="${r.id}" data-line="${r.hit?.line || 0}"><span class="mem-hit-name">${icon('file', 'sm')}<b>${esc(r.name)}</b><small>${esc(home(r.path))}</small></span>${r.hit ? `<span class="lib-hit">${esc(r.hit.text)}</span>` : ''}${r.missing ? '<span class="lib-warning">Not in latest scan · cached copy</span>' : ''}</button>`).join('')}</section>`).join('')}`;
+}
+/**
+ * Memory araması = MCP'nin search_memory'siyle aynı arama (sunucuda findMemory): notlar ve geçmiş konuşmalar.
+ * Not tıklanınca sağda okunur, konuşma tıklanınca eşleşen mesajda açılır (AI Office oturumuysa "Open live session").
+ */
+state.memFind = null; let memFindReq = 0;
+async function loadMemFind() {
+  const q = libraryFilters.q.trim(), req = ++memFindReq;
+  if (!q) { state.memFind = null; const m = $('#mem-main'); if (m) m.innerHTML = memMainHTML(); return; }
+  state.memFind = { q, busy: true, notes: state.memFind?.notes || [], convs: state.memFind?.convs || [] };
+  const m = $('#mem-main'); if (m && !$('#mem-find')) m.innerHTML = memMainHTML();
+  try { const r = await api(`/api/memory/find?q=${encodeURIComponent(q)}`); if (req !== memFindReq) return; state.memFind = { q, ...r }; }
+  catch (e) { if (req !== memFindReq) return; state.memFind = { q, notes: [], convs: [], error: e.status === 404 ? 'Restart AI Office to use this search (the running server is older than this page).' : e.message }; }
+  const d = $('#mem-detail'); if (d) d.innerHTML = memFindHTML();
+}
+function memFindHTML() {
+  const f = state.memFind;
+  if (!f || f.q !== libraryFilters.q.trim()) { if (!f?.busy) loadMemFind(); return '<div class="dim" id="mem-find">Searching…</div>'; }
+  if (f.error) return `<div id="mem-find">${esc(f.error)}</div>`;
+  const notes = f.notes.map((n) => `<button type="button" class="mem-file mem-hit2 ${state.memRead?.path === n.path ? 'on' : ''}" data-memfile="${esc(n.path)}" title="${esc(home(n.path))}">${icon('file', 'sm')}<span><b>${esc(base(n.path))}</b>${n.project ? ` <em>${esc(n.project)}</em>` : ''}<small>${esc(n.snip.split('\n').find((l) => l.trim()) || '')}</small></span><small>${ago(n.mtime)}</small></button>`).join('');
+  const convs = f.convs.map((c) => `<button type="button" class="mem-file mem-hit2" data-memconv="${esc(c.id)}" data-msg="${esc(c.msg || '')}" title="${esc(c.cwd ? home(c.cwd) : '')}">${icon('chat', 'sm')}<span><b>${esc(c.title || 'Untitled')}</b> <em>${esc([c.tool, c.project].filter(Boolean).join(' · '))}</em><small>${esc(c.snip)}</small></span><small>${ago(c.updated_at)}</small></button>`).join('');
+  const none = !f.notes.length && !f.convs.length;
+  return `<div id="mem-find" class="mem-split"><div class="mem-files">
+    ${f.busy ? '<div class="dim">Searching…</div>' : ''}
+    ${none && !f.busy ? `<div class="dim">Nothing found for “${esc(f.q)}”. Try other words or the other language.${state.memSearch?.on ? '' : ' Conversations are searched once Session search is connected.'}</div>` : ''}
+    ${f.notes.length ? `<div class="mem-cap">Notes · ${f.notes.length}</div>${notes}` : ''}
+    ${f.convs.length ? `<div class="mem-cap">Conversations · ${f.convs.length}</div>${convs}` : ''}
+  </div>${memReaderHTML()}</div>`;
+}
+async function loadMemoryOverview() {
+  try { state.memOverview = await api('/api/memory/overview'); } catch { return; }
+  state.memAll = null; state.memFolders = null; state.memGeneral = null; state.memUnfiled = null;
+  const el = $('#mem-body'); if (el && state.route === 'memory' && libraryView === 'files') { const y = $('.mem-files')?.scrollTop || 0; el.innerHTML = memBodyHTML(); const f = $('.mem-files'); if (f) f.scrollTop = y; }
+}
+/** Tarama durumu (aramanın yanında; model kullanılmaz) */
+function libraryStatusHTML(){
+ const data=state.library;if(!data)return '';
+ const j=data.job;
+ return j.running?'<span>checking files…</span>':`<span title="AI Office checks memory files every 10 minutes; no model is used">checked ${data.refreshed_at?ago(data.refreshed_at):'never'}</span> <button class="link-btn" type="button" data-act="library-refresh">Rescan</button>${j.errors?.length?` · <span class="lib-warning">${j.errors.length} issues</span>`:''}`;
+}
+/** Dosyanın projesi etiket olarak (bulunduğu klasörden; elle seçilmez) */
+const libraryScopeName = (scope) => (scope === 'general' ? 'General' : scope === 'unassigned' ? 'Not in a project' : state.library?.projects?.find((p) => p.id === scope)?.name || 'Not in a project');
+function paintLibrary(){
+ if(state.route!=='memory'||libraryView!=='files'||!state.memOverview)return;
+ const el=$('#mem-main');if(el&&(libraryFilters.q.trim()||!$('#mem-detail')))el.innerHTML=memMainHTML();
+}
+async function loadLibrary(){const request=++libraryRequest;try{const data=await api(`/api/library?${new URLSearchParams(libraryFilters)}`);if(request!==libraryRequest)return;state.library=data;state.libraryError=null;state.libraryUnavailable=false;paintLibrary();if(data.job.running)watchLibrary();}catch(e){if(request!==libraryRequest)return;state.libraryUnavailable=e.status===404;state.libraryError=e.status===404?'The running server needs a restart: run ai-office restart, then reload this page. Restarting closes running sessions but preserves their records.':e.message;paintLibrary();}}
+async function refreshLibrary(){try{const job=await api('/api/library/refresh',{method:'POST'});if(state.library)state.library.job=job;paintLibrary();watchLibrary();}catch(e){toast(e.message,false);}}
+function watchLibrary(){if(libraryPoll)return;libraryPoll=setInterval(async()=>{try{const job=await api('/api/library/job');if(state.library)state.library.job=job;const el=$('#lib-status');if(el)el.innerHTML=libraryStatusHTML();if(!job.running){clearInterval(libraryPoll);libraryPoll=null;await loadLibrary();if(!job.quiet)toast(job.errors.length?'Finished with issues. See Last scan.':'Files checked',!job.errors.length);}}catch{clearInterval(libraryPoll);libraryPoll=null;}},1500);}
+async function showLibrarySources(){try{const data=await api('/api/library/sources');openSheet(`${sheetHead('Memory sources','Scans known memory files and folders. Session history is read only for working-folder metadata.')}<div class="sheet-body lib-sources"><label class="field">Add a folder or Markdown file<input class="input" id="lib-source-path" placeholder="~/notes or /path/to/memory.md"></label><button class="btn" data-act="library-add-source">Add source</button><p class="muted lib-help">Added folders are scanned for Markdown up to five levels deep. Use Rescan files after changing sources.</p>${data.custom.map(p=>`<div class="lib-source-row"><code>${esc(p)}</code><button class="btn sm ghost" data-libremove="${esc(p)}">Remove source</button></div>`).join('')}<h3>Last scan</h3>${data.roots.length?data.roots.map(r=>`<div class="lib-source-row"><span><b>${esc(r.label)}</b><small>${esc(r.path)}</small></span><span>${esc(r.status)} · ${r.count} new files</span></div>`).join(''):'<p class="muted">Rescan to discover sources.</p>'}</div><div class="sheet-foot"><button class="btn" data-close>Close</button></div>`,{wide:true});}catch(e){toast(e.message,false);}}
+async function addLibrarySourceUI(){try{await api('/api/library/sources',{method:'POST',body:{path:$('#lib-source-path').value}});await showLibrarySources();toast('Source added. Rescan files to read it.');}catch(e){toast(e.message,false);}}
+async function openLibraryFile(id,line=0){try{libraryOpened=await api(`/api/library/${id}`);openSheet(`${sheetHead(esc(libraryOpened.name),esc(libraryOpened.path))}<div class="lib-reader-toolbar"><button class="btn sm" data-act="library-read">Read</button><button class="btn sm" data-act="library-raw">Markdown</button><span class="muted">Full file · last scan${libraryOpened.missing?' · source unavailable':''}</span></div><div class="sheet-body" id="lib-reader-body"></div><div class="sheet-foot"><button class="btn" data-act="library-download">Download Markdown</button><button class="btn" data-close>Close</button></div>`,{wide:true});renderLibraryReader(!!line,line);}catch(e){toast(e.message,false);}}
+function renderLibraryReader(raw,line=0){if(!libraryOpened)return;const body=$('#lib-reader-body');if(!body)return;body.innerHTML=raw?`<pre class="lib-raw">${libraryOpened.content.split('\n').map((text,i)=>`<span id="lib-line-${i+1}" class="${i+1===line?'lib-highlight':''}">${esc(text)||' '}</span>`).join('\n')}</pre>`:`<div class="md note-md">${md(libraryOpened.content)}</div>`;if(line)document.getElementById(`lib-line-${line}`)?.scrollIntoView({block:'center'});}
+function downloadLibraryText(name,content){const url=URL.createObjectURL(new Blob([content],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+
+// ---------- Başlat ----------
+async function start() {
+  $('#login').hidden = true; $('#app').hidden = false;
+  const h = location.hash.slice(1);
+  const em = EMBED && h.match(/^session-([\w-]+)$/);
+  if (em) { state.route = 'session'; state.sessionId = em[1]; } // bölme: önce başka sayfa çizilmesin
+  await refresh();
+  if (EMBED) { if (em) go('session', { session: em[1] }); return; }
+  const m = h.match(/^session-([\w-]+)$/);
+  const pm = h.match(/^project-([\w-]+)$/), cm = h.match(/^compare-([\w-]+)$/);
+  if (m) go('session', { session: m[1], replace: true });
+  else if (cm) go('compare', { compare: cm[1], replace: true });
+  else if (pm) go('project', { project: pm[1], replace: true });
+  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : store.get('aio-route')) || 'office', { replace: true }); // telefonda uygulama War Room ile açılır
+  boardStream();
+  // Model listelerini önceden al: yeni oturum penceresi beklemeden açılsın
+  for (const a of state.data?.accounts || []) if (a.enabled) getModels(a.id);
+}
+setInterval(() => { if (state.token && !document.hidden && state.route !== 'session') refresh().catch(() => {}); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.token) refresh().catch(() => {}); });
+// Sekmeye dönünce açık olan oturum görülmüş olur (arka plandayken gelen cevaplar o ana kadar "New reply" kalır)
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; const id = state.route === 'session' ? state.sessionId : state.wrOpen; if (id) markSeen(id); });
+
+// QR ile bağlanma (Settings → Hosts & Devices): adres #pair=<kod> ile açıldıysa kod bu cihaza ait bir anahtarla değişir.
+// Sekme zaten açıkken link açılırsa sayfa yenilenmez, sadece adresin # kısmı değişir: onu da yakala.
+const pairCode = () => (EMBED ? null : location.hash.match(/^#pair=([\w-]+)$/)?.[1]);
+async function pairDevice(code) {
+  history.replaceState(null, '', location.pathname + location.search); // kod adres çubuğunda ve geçmişte kalmasın
+  const had = !!state.data;
+  try {
+    const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.token) throw new Error(d.error || 'Could not connect this device.');
+    state.token = d.token; store.set('aio-token', d.token);
+    if (backToMockup()) return;
+    if (had) go('home', { replace: true }); else start();
+    toast('This device is connected');
+  } catch (e) {
+    // Zaten giriş yapılmışsa eski anahtarla devam; değilse giriş ekranında nedeni
+    if (state.token) { if (!had) api('/api/ping').then(start).catch(() => logout()); toast(e.message, false); return; }
+    logout();
+    const er = $('#login-error'); er.textContent = e.message; er.hidden = false;
+  }
+}
+window.addEventListener('hashchange', () => { const c = pairCode(); if (c) pairDevice(c); });
+if (pairCode()) pairDevice(pairCode());
+else if (state.token) api('/api/ping').then(start).catch(() => logout());
+else logout();
+
+// ---------- Ana ekran uygulamasında (iOS, tarayıcı çubuğu yok) uygulamanın kendi adresindeki bağlantılar ----------
+// Uygulamanın içinde açılınca geri dönülemiyordu (taslak PNG'ler, oturum dosyaları, önizlemeler): üstünde Kapat olan görüntüleyicide açılır.
+const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+function openViewer(href, title, isImg) {
+  const u = new URL(href, location.href);
+  const img = isImg ?? /\.(png|jpe?g|gif|webp|svg)$/i.test(u.pathname);
+  const root = document.createElement('div');
+  root.className = 'viewer navy';
+  root.innerHTML = `<div class="viewer-bar"><button class="btn sm" type="button" data-viewer-close>${icon('x', 'sm')}Close</button><span class="viewer-t">${esc(title || decodeURIComponent(u.pathname.split('/').pop()))}</span></div>
+    <div class="viewer-body">${img ? `<img src="${esc(u.href)}" alt="">` : `<iframe src="${esc(u.href)}" title="${esc(title || '')}"${u.origin === location.origin && !/\.pdf$/i.test(u.pathname) ? ' sandbox="allow-scripts allow-popups allow-forms allow-modals allow-downloads"' : ''}></iframe>`}</div>`;
+  document.body.append(root);
+  // Resme dokununca gerçek boyut (yana kaydırarak bakılır), tekrar dokununca ekrana sığar
+  root.querySelector('img')?.addEventListener('click', (e) => e.target.classList.toggle('full'));
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-viewer-close]')) { e.target.closest('.viewer')?.remove(); return; }
+  if (!STANDALONE || EMBED) return;
+  const a = e.target.closest('a[target="_blank"][href]');
+  if (!a || a.hidden) return;
+  let u; try { u = new URL(a.href, location.href); } catch { return; }
+  if (u.origin !== location.origin || (u.pathname === '/' && !u.search)) return; // başka site Safari'de açılır (geri dönülebilir)
+  e.preventDefault(); e.stopPropagation();
+  openViewer(u.href, a.textContent.trim());
+}, true);
+
+// ---------- Klasör seçici ("Browse…") ----------
+// Tarayıcının kendi klasör penceresi tam yolu vermiyor: klasörleri sunucu listeler (GET /api/browse), seçilen yol alana yazılır.
+// Pencere açık sayfanın (ve varsa açık pencerenin) üstünde ayrı katman; alan değişmiş gibi 'input' olayı gönderilir.
+// Her cihazda aynı liste (kullanıcı kararı); Mac'in kendisinde altta isteğe bağlı "Choose on Mac…" (macOS'un kendi penceresi).
+const browseBtn = (target) => `<button class="btn ghost path-browse" type="button" data-browse="${target}" title="Pick a folder on this Mac">${icon('folder', 'sm')}Browse…</button>`;
+let picker = null; // { target, data, hidden, creating, mac }
+async function openPicker(target) {
+  const inp = document.getElementById(target);
+  picker = { target, data: null, hidden: false, creating: false, mac: false };
+  const start = inp?.value.trim() || workDir() || '~';
+  // Yazılan klasör henüz yoksa (ör. ilk oturumda açılacak proje klasörü) en yakın var olan üst klasörden başla
+  let found = false;
+  for (let p = start; p && !found; p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') found = await pickerLoad(p, true, false);
+  if (!found && !(await pickerLoad('~', false, false))) { picker = null; return; }
+  paintPicker();
+}
+async function pickerLoad(p, quiet = false, paint = true) {
+  if (!picker) return false;
+  try { picker.data = await api(`/api/browse?path=${encodeURIComponent(p)}${picker.hidden ? '&hidden=1' : ''}`); }
+  catch (e) { if (!quiet) toast(e.message, false); return false; }
+  picker.creating = false;
+  if (paint) paintPicker();
+  return true;
+}
+function pickerQuick() {
+  const d = picker.data, seen = new Set([d.home]), out = [['~', d.home, 'home']];
+  const add = (p, ic) => { if (p && !seen.has(p)) { seen.add(p); out.push([base(p) || p, p, ic]); } };
+  add(workDir(), 'folder');
+  for (const p of state.data?.projects || []) add(p.home?.path || p.folder, 'folder');
+  [...(state.data?.sessions || [])].filter((s) => s.cwd).sort((a, b) => b.updated_at - a.updated_at).forEach((s) => add(s.cwd, 'clock'));
+  return out.slice(0, 9);
+}
+function paintPicker() {
+  let root = $('#picker-root');
+  if (!picker) { root?.remove(); return; }
+  if (!root) { root = document.createElement('div'); root.id = 'picker-root'; document.body.append(root); }
+  const d = picker.data;
+  if (!d) { root.innerHTML = '<div class="picker-scrim"><div class="picker"><div class="loading">Loading…</div></div></div>'; return; }
+  // Yol: ev klasörünün içindeyse ~'dan, değilse /'dan tıklanabilir parçalar
+  const inHome = d.path === d.home || d.path.startsWith(`${d.home}/`);
+  const rootPath = inHome ? d.home : '/';
+  const parts = (inHome ? d.path.slice(d.home.length) : d.path).split('/').filter(Boolean);
+  const crumbs = [`<button type="button" data-picker-go="${esc(rootPath)}">${inHome ? '~' : '/'}</button>`,
+    ...parts.map((x, i) => `<span>/</span><button type="button" data-picker-go="${esc(`${rootPath === '/' ? '' : rootPath}/${parts.slice(0, i + 1).join('/')}`)}">${esc(x)}</button>`)].join('');
+  const quick = pickerQuick().map(([label, p, ic]) => `<button type="button" class="chip ${p === d.path ? 'on' : ''}" data-picker-go="${esc(p)}" title="${esc(home(p))}">${icon(ic, 'sm')}${esc(label)}</button>`).join('');
+  const rows = d.dirs.map((x) => `<button type="button" class="picker-row" data-picker-go="${esc(x.path)}">${icon('folder', 'sm')}<span>${esc(x.name)}</span>${icon('back', 'sm chev')}</button>`).join('')
+    || '<div class="picker-empty dim">No folders inside. Use this folder, or create one.</div>';
+  const inner = `
+    <div class="picker-head"><h2>Choose a folder</h2><button class="btn icon sm ghost" type="button" data-picker-close aria-label="Close">${icon('x', 'sm')}</button></div>
+    <div class="picker-path"><button class="btn icon sm ghost" type="button" data-picker-go="${esc(d.parent || '')}" ${d.parent ? '' : 'disabled'} aria-label="Up one folder" title="Up one folder">${icon('back', 'sm up')}</button><span class="picker-crumbs">${crumbs}</span></div>
+    <div class="picker-quick">${quick}</div>
+    <div class="picker-list" id="picker-list">${rows}${d.more ? `<div class="picker-empty dim">${d.more} more not shown</div>` : ''}</div>
+    ${picker.creating ? `<form class="picker-new" id="picker-new"><input class="input" id="picker-new-name" placeholder="New folder name" autocomplete="off" spellcheck="false" maxlength="120" aria-label="New folder name"><button class="btn sm" type="submit">Create</button><button class="btn sm ghost" type="button" data-picker-newcancel>Cancel</button></form>` : ''}
+    <div class="picker-foot">
+      <label class="picker-hidden"><input type="checkbox" data-picker-hidden ${picker.hidden ? 'checked' : ''}>Show hidden</label>
+      <button class="btn sm ghost" type="button" data-picker-new ${picker.creating ? 'hidden' : ''}>${icon('plus', 'sm')}New folder</button>
+      ${d.local ? `<button class="btn sm ghost" type="button" data-picker-mac ${picker.mac ? 'disabled' : ''}>${icon('laptop', 'sm')}${picker.mac ? 'Waiting for your Mac…' : 'Choose on Mac…'}</button>` : ''}
+      <span class="picker-sp"></span>
+      <button class="btn sm primary" type="button" data-picker-use title="${esc(d.path)}">${icon('check', 'sm')}Use ${esc(base(d.path) || (d.path === d.home ? '~' : '/'))}</button>
+    </div>`;
+  // Pencere açıksa sadece içi değişir: her klasör geçişinde açılış animasyonu yeniden oynayıp telefonda "yanıp sönüyordu"
+  const box = root.querySelector('.picker');
+  if (box) { const qx = box.querySelector('.picker-quick')?.scrollLeft || 0; box.innerHTML = inner; const q = box.querySelector('.picker-quick'); if (q) q.scrollLeft = qx; }
+  else root.innerHTML = `<div class="picker-scrim" data-picker-scrim><div class="picker" role="dialog" aria-modal="true" aria-label="Choose a folder">${inner}</div></div>`;
+  if (picker.creating) $('#picker-new-name')?.focus();
+}
+function pickerUse(p) {
+  const inp = picker && document.getElementById(picker.target);
+  picker = null; paintPicker();
+  if (!inp || !p) return;
+  inp.value = home(p);
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+  inp.focus();
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-browse]');
+  if (b) { e.preventDefault(); if (!b.disabled) openPicker(b.dataset.browse); return; }
+  if (!picker || !e.target.closest('#picker-root')) return;
+  const t = e.target.closest('[data-picker-go], [data-picker-close], [data-picker-use], [data-picker-new], [data-picker-newcancel], [data-picker-mac], [data-picker-scrim]');
+  if (!t) return;
+  e.stopPropagation();
+  const d = t.dataset;
+  if ('pickerScrim' in d) { if (e.target === t) { picker = null; paintPicker(); } return; }
+  if ('pickerClose' in d) { picker = null; paintPicker(); return; }
+  if ('pickerGo' in d) { if (d.pickerGo) { await pickerLoad(d.pickerGo); $('#picker-list')?.scrollTo(0, 0); } return; }
+  if ('pickerUse' in d) { pickerUse(picker.data.path); return; }
+  if ('pickerNew' in d) { picker.creating = true; paintPicker(); return; }
+  if ('pickerNewcancel' in d) { picker.creating = false; paintPicker(); return; }
+  if ('pickerMac' in d) {
+    picker.mac = true; paintPicker();
+    try { const r = await api('/api/browse/choose', { method: 'POST', body: { path: picker.data.path } }); if (r.path) { pickerUse(r.path); return; } }
+    catch (er) { toast(er.message, false); }
+    if (picker) { picker.mac = false; paintPicker(); }
+  }
+}, true);
+document.addEventListener('change', (e) => { if (picker && e.target.matches('[data-picker-hidden]')) { picker.hidden = e.target.checked; pickerLoad(picker.data.path); } });
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'picker-new' || !picker) return;
+  e.preventDefault(); e.stopPropagation();
+  const name = $('#picker-new-name')?.value.trim(); if (!name) return;
+  try { const r = await api('/api/browse/folder', { method: 'POST', body: { parent: picker.data.path, name } }); await pickerLoad(r.path); toast(`Created ${home(r.path)}`); }
+  catch (er) { toast(er.message, false); }
+}, true);
+// Esc önce seçiciyi kapatır (altındaki pencere açık kalır)
+document.addEventListener('keydown', (e) => { if (picker && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker = null; paintPicker(); } }, true);
+
+// Geri/ileri (telefonda kenardan kaydırma dahil): adresteki sayfaya geçilir, geçmişe yeni kayıt yazılmaz
+window.addEventListener('popstate', () => {
+  if (EMBED || !state.token || !state.data || pairCode()) return; // #pair= kodunu hashchange işler
+  if (document.querySelector('.viewer')) { document.querySelector('.viewer').remove(); }
+  if (picker) { picker = null; paintPicker(); }
+  if ($('#sheet-root').innerHTML) closeSheet();
+  if (state.wrOpen) wrClose();
+  const h = location.hash.slice(1);
+  const m = h.match(/^session-([\w-]+)$/), pm = h.match(/^project-([\w-]+)$/), cm = h.match(/^compare-([\w-]+)$/);
+  if (m) go('session', { session: m[1], pop: true });
+  else if (cm) go('compare', { compare: cm[1], pop: true });
+  else if (pm) go('project', { project: pm[1], pop: true });
+  else go(h || 'office', { pop: true });
+});
+
+// War Room → All sessions: satıra tıklayınca masaüstünde War Room penceresi (telefonda tam sayfa); satırdaki düğmeler kendi işini yapar
+document.addEventListener('click', (e) => {
+  if (state.route !== 'warroom' || state.wrProj !== 'list' || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const row = e.target.closest('.wr-list .srow[data-session]');
+  if (!row || e.target.closest('button, select, input, label, a:not(.row-link)')) return;
+  e.preventDefault(); e.stopPropagation();
+  if (matchMedia('(max-width: 860px)').matches) go('session', { session: row.dataset.session }); else wrOpenSession(row.dataset.session);
+}, true);
+
+// ---------- Önizleme paneli ----------
+// Oturum bir HTML sayfası yazınca (Write / Edit / Codex "Edit files") başlıkta "Preview" hapı çıkar; panel sohbetin sağında sayfayı gösterir,
+// sayfa yeniden yazıldıkça yenilenir. Geniş ekranda ilk yazılışta kendiliğinden açılır (kapatılırsa o oturumda bir daha açılmaz).
+// Desktop: 1280px genişlikte çizilip panele sığacak kadar küçültülür; Phone: 375px. Sürümler: sunucu her yazılışta kopya saklar
+// (server/page-versions.js); eski sürüm yalıtılmış çerçevede (srcdoc + sandbox) açılır. Oturuma talimat eklenmez.
+const PV_PAGE = /\.html?$/i;
+const PV_W = { desktop: 1280, phone: 375 };
+const pv = { sid: null, open: false, files: [], file: null, ver: null, data: null, tools: new Map(), cache: new Map(), dismissed: false, mode: store.get('aio-pv-mode') === 'phone' ? 'phone' : 'desktop', ro: null };
+
+/** Olayın yazdığı sayfalar: araç çağrısında not edilir, sonuç başarılıysa döner */
+function pvSeen(ev) {
+  if (ev.kind === 'tool') {
+    const f = toolFiles(ev).filter((x) => PV_PAGE.test(x));
+    if (f.length && ev.id) pv.tools.set(ev.id, f);
+  } else if (ev.kind === 'tool_result' && pv.tools.has(ev.toolUseId)) {
+    const f = pv.tools.get(ev.toolUseId);
+    pv.tools.delete(ev.toolUseId);
+    if (!ev.isError) return f;
+  }
+  return [];
+}
+const pvTouch = (f) => { pv.files = [f, ...pv.files.filter((x) => x !== f)]; }; // en son yazılan önde
+
+function pvOpened(d) {
+  const id = d.session.id;
+  if (pv.sid !== id) Object.assign(pv, { sid: id, open: false, file: null, ver: null, data: null, cache: new Map(), dismissed: false });
+  pv.files = []; pv.tools = new Map();
+  for (const ev of d.events || []) for (const f of pvSeen(ev)) pvTouch(f);
+  pvPaintPill();
+  if (pv.open) pvShow();
+}
+let pvTimer = null;
+function pvOnEvent(ev) {
+  if (!state.current || state.current.id !== pv.sid) return;
+  const fs = pvSeen(ev);
+  if (!fs.length) return;
+  fs.forEach(pvTouch);
+  pvPaintPill();
+  clearTimeout(pvTimer);
+  pvTimer = setTimeout(() => {
+    if (pv.open) { pv.file = fs.at(-1); pv.ver = null; pvPaintPill(); pvLoad(); }
+    else if (!pv.dismissed && !EMBED && !chg.open && matchMedia('(min-width: 1181px)').matches) pvShow({ file: fs.at(-1), ver: null });
+  }, 300);
+}
+function pvPaintPill() {
+  const b = $('#s-preview'); if (!b || state.current?.id !== pv.sid) return;
+  b.hidden = !pv.files.length;
+  b.classList.toggle('on', pv.open);
+  const f = (pv.open && pv.file) || pv.files[0];
+  if (f) b.innerHTML = `${icon('globe', 'sm')}Preview<span class="pg-pill-n">· ${esc(base(f))}</span>`;
+}
+function pvShow(opts = {}) {
+  const se = $('#session'); if (!se || !state.current) return;
+  Object.assign(pv, opts);
+  if (!pv.files.includes(pv.file)) pv.file = pv.files[0] || null;
+  if (!pv.file) return;
+  pv.open = true; pv.dismissed = false;
+  if (chg.open) chgClose(); // ikisi aynı sütunu kullanır
+  se.classList.remove('show-ctx');
+  if (!$('#pg')) se.append(html('<aside class="pg" id="pg" aria-label="Preview"></aside>'));
+  se.classList.add('show-pg');
+  pvPaintPill();
+  pvLoad();
+}
+function pvClose(byUser) {
+  pv.open = false; pv.data = null;
+  if (byUser) pv.dismissed = true;
+  pv.ro?.disconnect(); pv.ro = null;
+  $('#session')?.classList.remove('show-pg'); $('#pg')?.remove();
+  pvPaintPill();
+}
+async function pvLoad() {
+  const { sid, file } = pv;
+  let d;
+  try { d = await api(`/api/sessions/${sid}/page-versions?${new URLSearchParams({ path: file })}`); } catch (e) { d = { error: e.message }; }
+  if (pv.sid !== sid || pv.file !== file || !pv.open) return;
+  pv.data = d;
+  pvPaint();
+}
+/** Sürüm düğmeleri: saklanan kopyalar; diskteki hal hiçbirine eşit değilse (dışarıda değişti ya da bu özellikten önce yazıldı) sonda "Now" */
+function pvChips() {
+  const vers = pv.data?.versions || [];
+  const chips = vers.map((v, i) => ({ key: v.id, label: `v${i + 1}`, at: v.at, live: v.current }));
+  if (!vers.some((v) => v.current)) chips.push({ key: 'now', label: vers.length ? 'Now' : 'v1', at: null, live: true });
+  const sel = chips.find((c) => c.key === pv.ver) || chips.findLast((c) => c.live) || chips.at(-1);
+  return { chips, sel };
+}
+function pvPaint() {
+  const el = $('#pg'); if (!el) return;
+  const d = pv.data || {};
+  const fileSel = pv.files.length > 1
+    ? `<label class="tool-pill pg-file" title="${esc(pv.file)}">${icon('file', 'sm')}<span class="pill-text">${esc(base(pv.file))}</span><select data-pgfile aria-label="Page">${pv.files.map((f) => `<option value="${esc(f)}" ${f === pv.file ? 'selected' : ''}>${esc(base(f))}</option>`).join('')}</select></label>`
+    : `<span class="pg-name" title="${esc(pv.file)}">${esc(base(pv.file))}</span>`;
+  const head = `<div class="pg-head"><b>Preview</b>${fileSel}
+    <span class="seg pg-seg">${['desktop', 'phone'].map((m) => `<button type="button" class="${pv.mode === m ? 'on' : ''}" data-pg="mode" data-mode="${m}" title="${m === 'phone' ? 'Phone width (375px)' : 'Desktop width (1280px), scaled to fit'}">${icon(m === 'phone' ? 'phone' : 'laptop', 'sm')}<span>${m === 'phone' ? 'Phone' : 'Desktop'}</span></button>`).join('')}</span>
+    <span class="spacer"></span>
+    <button class="btn sm icon ghost" type="button" data-pg="reload" aria-label="Reload" title="Reload">${icon('refresh', 'sm')}</button>
+    ${d.url ? `<a class="btn sm icon ghost" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">${icon('ext', 'sm')}</a>` : ''}
+    <button class="btn sm icon ghost" type="button" data-pg="close" aria-label="Close">${icon('x', 'sm')}</button></div>`;
+  if (d.error) { el.innerHTML = `${head}<div class="chg-empty">${esc(d.error)}</div>`; return; }
+  if (!d.url) { el.innerHTML = `${head}<div class="chg-empty">Loading…</div>`; return; }
+  const { chips, sel } = pvChips();
+  const vers = chips.length > 1 ? `<div class="pg-vers">${chips.map((c) => `<button type="button" class="${c === sel ? 'on' : ''}" data-pg="ver" data-ver="${esc(c.key)}" title="${c.at ? `Written ${esc(ago(c.at))}` : 'As it is on disk now'}">${c.label}</button>`).join('')}
+    ${sel.live ? '' : '<span class="pg-old">Older version · images and styles come from the folder as it is now</span>'}</div>` : '';
+  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe></div></div>`;
+  const fr = el.querySelector('.pg-frame');
+  if (sel.live) fr.src = d.url;
+  else pvOldVersion(sel.key).then((h) => { if (fr.isConnected && h != null) fr.srcdoc = h; });
+  pv.ro?.disconnect();
+  pv.ro = new ResizeObserver(pvFit);
+  pv.ro.observe(el.querySelector('.pg-stage'));
+  pvFit();
+}
+/** Eski sürümün içeriği; göreli css/js/resimler şimdiki klasörden (imzalı link) gelsin diye <base> eklenir */
+async function pvOldVersion(vid) {
+  if (!pv.cache.has(vid)) {
+    try {
+      const v = await api(`/api/sessions/${pv.sid}/page-versions/${vid}`);
+      const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
+      pv.cache.set(vid, /<head[^>]*>/i.test(v.html) ? v.html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + v.html);
+    } catch (e) { toast(e.message, false); return null; }
+  }
+  return pv.cache.get(vid);
+}
+/** Çerçeve seçilen genişlikte çizilir, panele sığacak kadar küçültülür; yükseklik panelin boyu */
+function pvFit() {
+  const st = $('#pg .pg-stage'); const box = $('#pg .pg-box'); const fr = $('#pg .pg-frame');
+  if (!st || !box || !fr) return;
+  const w = PV_W[pv.mode];
+  const bw = box.offsetWidth - box.clientWidth; // çerçeve kenarlığı (telefonda kalın)
+  const k = Math.min(1, (st.clientWidth - 24 - bw) / w);
+  const h = Math.max(200, (st.clientHeight - 24 - bw) / k);
+  const fh = pv.mode === 'phone' ? Math.min(h, 812) : h;
+  Object.assign(fr.style, { width: `${w}px`, height: `${fh}px`, transform: `scale(${k})` });
+  Object.assign(box.style, { width: `${w * k + bw}px`, height: `${fh * k + bw}px` });
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-pg]'); if (!t) return;
+  switch (t.dataset.pg) {
+    case 'open': if (pv.open) pvClose(true); else pvShow(); break;
+    case 'close': pvClose(true); break;
+    case 'reload': pvLoad(); break;
+    case 'ver': pv.ver = t.dataset.ver; pvPaint(); break;
+    case 'mode':
+      pv.mode = t.dataset.mode; store.set('aio-pv-mode', pv.mode);
+      document.querySelectorAll('#pg [data-pg="mode"]').forEach((b) => b.classList.toggle('on', b.dataset.mode === pv.mode));
+      $('#pg .pg-box')?.classList.remove('desktop', 'phone'); $('#pg .pg-box')?.classList.add(pv.mode);
+      pvFit();
+      break;
+    default: break;
+  }
+});
+document.addEventListener('change', (e) => {
+  if (!e.target.matches('[data-pgfile]')) return;
+  pv.file = e.target.value; pv.ver = null;
+  pvPaintPill(); pvLoad();
+});
+
+// ---------- Diff & review, tur geri alma (Rewind) ----------
+// Sunucu her kullanıcı mesajında oturum klasörünün git anlık görüntüsünü alır (server/changes.js). Başlıkta "Changes" hapı (oturumun başından),
+// her turdan sonra sohbette "Changed N files" kartı, sağda panel (telefonda tam ekran): This turn | Whole session, satıra yorum,
+// "Send N comments to agent". Rewind: kendi mesajının üstüne gelince (telefonda uzun bas) "Rewind to here" / "Edit & resend".
+const chg = { sid: null, open: false, scope: 'turn', turn: null, data: null, turns: [], whole: null, reason: null, comments: new Map(), editing: null, loading: false, confirm: null };
+const rw = { events: [] }; // görülen rewind / rewind_undo olayları (soluklaştırma aralıkları)
+const CHG_LINES = 1500; // dosya başına en çok bu kadar diff satırı çizilir
+
+/** Oturum açıldı: durum sıfırlanır (başka oturumsa), hap ve kartlar yüklenir, geri alınmış turlar soluklaşır */
+function chgOpened(d) {
+  const id = d.session.id;
+  if (chg.sid !== id) Object.assign(chg, { sid: id, open: false, scope: 'turn', turn: null, data: null, turns: [], whole: null, reason: null, editing: null, confirm: null });
+  rw.events = (d.events || []).filter((e) => e.kind === 'rewind' || e.kind === 'rewind_undo');
+  rwApply();
+  chgLoadTurns();
+  if (chg.open) chgShow();
+}
+let chgTimer = null, chgPanelTimer = null;
+function chgOnEvent(ev) {
+  if (!state.current || state.current.id !== chg.sid) return;
+  if (['user', 'result', 'rewind', 'rewind_undo', 'status'].includes(ev.kind)) { clearTimeout(chgTimer); chgTimer = setTimeout(chgLoadTurns, ev.kind === 'status' ? 1500 : 700); }
+  // Panel açıkken ajan dosya yazdıkça panel tazelenir (seyrek)
+  if (chg.open && ['tool_result', 'result'].includes(ev.kind)) { clearTimeout(chgPanelTimer); chgPanelTimer = setTimeout(() => chgLoad(), 1500); }
+}
+async function chgLoadTurns() {
+  const sid = chg.sid; if (!sid || state.current?.id !== sid) return;
+  let r; try { r = await api(`/api/sessions/${sid}/changes/turns`); } catch { return; }
+  if (chg.sid !== sid) return;
+  chg.turns = r.turns || []; chg.whole = r.session; chg.reason = r.reason;
+  chgPaintPill(); chgPaintCards();
+}
+function chgPaintPill() {
+  const b = $('#s-changes'); if (!b || state.current?.id !== chg.sid) return;
+  const w = chg.whole;
+  if (state.current.mode !== 'agent' || (!w && chg.reason !== 'not-repo')) { b.hidden = true; return; }
+  b.hidden = false;
+  b.classList.toggle('on', chg.open);
+  b.innerHTML = w ? `${icon('file', 'sm')}Changes${w.files ? ` · ${w.files} ${w.files === 1 ? 'file' : 'files'} <span class="chg-a">+${w.add}</span> <span class="chg-d">−${w.del}</span>` : ''}` : `${icon('file', 'sm')}Changes`;
+}
+/** Her turun sonunda (sonraki kullanıcı mesajından önce) "Changed N files" kartı; süren turda kart yok (hap ve panel gösterir) */
+function chgPaintCards() {
+  const th = $('#thread'); if (!th || state.current?.id !== chg.sid) return;
+  th.querySelectorAll('.chg-card').forEach((c) => c.remove());
+  const users = [...th.querySelectorAll(':scope > .msg-user[data-seq]')];
+  const busy = ['running', 'waiting'].includes(state.current.live);
+  for (const t of chg.turns) {
+    if (t.last && busy) continue;
+    const u = users.find((x) => Number(x.dataset.seq) === t.seq); if (!u) continue;
+    const next = users.find((x) => Number(x.dataset.seq) > t.seq);
+    const end = next ? Number(next.dataset.seq) : Infinity;
+    // Kart turun son satırının hemen arkasına (rewind çizgisi gibi sonradan gelen notların önüne)
+    const own = [...th.querySelectorAll(':scope > [data-seq]:not(.rw-line):not(.chg-card)')].filter((x) => Number(x.dataset.seq) >= t.seq && Number(x.dataset.seq) < end);
+    const card = html(`<div class="chg-card" data-seq="${t.seq}"><span class="chg-ic">±</span><div class="chg-ct"><b>Changed ${t.files} ${t.files === 1 ? 'file' : 'files'}</b><small>${t.last ? 'this turn' : 'in this turn'} · <span class="chg-a">+${t.add}</span> <span class="chg-d">−${t.del}</span></small></div><button class="btn sm" type="button" data-chg="turn" data-turn="${t.seq}">View changes</button></div>`);
+    (own.at(-1) || u).after(card);
+  }
+  rwApply();
+}
+
+// Panel
+async function chgLoad() {
+  const sid = chg.sid; if (!sid) return;
+  chg.loading = true; chgPaint();
+  const q = new URLSearchParams({ scope: chg.scope, ...(chg.scope === 'turn' && chg.turn ? { turn: chg.turn } : {}) });
+  try { const d = await api(`/api/sessions/${sid}/changes?${q}`); if (chg.sid === sid) { chg.data = { ...d, files: d.patch ? chgParse(d.patch) : [] }; } }
+  catch (e) { if (chg.sid === sid) chg.data = { available: false, error: e.message }; }
+  chg.loading = false; chgPaint();
+}
+function chgShow(opts = {}) {
+  const se = $('#session'); if (!se || !state.current) return;
+  Object.assign(chg, opts, { open: true });
+  se.classList.remove('show-ctx');
+  if (pv.open) pvClose(); // ikisi aynı sütunu kullanır
+  if (!$('#chg')) se.append(html('<aside class="chg" id="chg" aria-label="Changes"></aside>'));
+  se.classList.add('show-chg');
+  chgPaintPill();
+  chgLoad();
+}
+function chgClose() { chg.open = false; chg.editing = null; $('#session')?.classList.remove('show-chg'); $('#chg')?.remove(); chgPaintPill(); }
+
+/** git diff metni → dosyalar ve satırlar (eski/yeni satır numarasıyla) */
+function chgParse(patch) {
+  const files = []; let f = null, h = null, o = 0, n = 0;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --git ')) { f = { path: line.match(/ b\/(.*)$/)?.[1] || '', hunks: [], binary: false, isNew: false, gone: false }; files.push(f); h = null; continue; }
+    if (!f) continue;
+    if (!h) {
+      if (line.startsWith('new file')) f.isNew = true;
+      else if (line.startsWith('deleted file')) f.gone = true;
+      else if (line.startsWith('+++ ')) { if (line.slice(4) !== '/dev/null') f.path = line.slice(4).replace(/^b\//, ''); }
+      else if (line.startsWith('--- ')) { if (line.slice(4) !== '/dev/null' && !f.path) f.path = line.slice(4).replace(/^a\//, ''); }
+      else if (line.startsWith('Binary files')) f.binary = true;
+    }
+    const m = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+    if (m) { h = { ctx: m[3].trim(), o: +m[1], n: +m[2], lines: [] }; f.hunks.push(h); o = +m[1]; n = +m[2]; continue; }
+    if (!h) continue;
+    const c = line[0];
+    if (c === '+') h.lines.push({ t: 'add', n: n++, s: line.slice(1) });
+    else if (c === '-') h.lines.push({ t: 'del', o: o++, s: line.slice(1) });
+    else if (c === ' ') h.lines.push({ t: 'ctx', o: o++, n: n++, s: line.slice(1) });
+  }
+  return files;
+}
+const chgComments = () => chg.comments.get(chg.sid) || [];
+const chgKey = (path, side, line) => `${path}\n${side}\n${line}`;
+function chgPaint() {
+  const el = $('#chg'); if (!el) return;
+  const d = chg.data; const s = state.current;
+  const lastTurn = chg.turns.at(-1)?.seq;
+  const turnLabel = chg.scope === 'turn' && chg.turn && chg.turn !== lastTurn ? 'That turn' : 'This turn';
+  const comments = chgComments();
+  const body = el.querySelector('.chg-diff'); const y = body ? body.scrollTop : 0;
+  const head = `<div class="chg-head"><b>Changes</b>
+    <span class="seg chg-seg" role="tablist"><button type="button" class="${chg.scope === 'turn' ? 'on' : ''}" data-chg="scope" data-scope="turn">${turnLabel}</button><button type="button" class="${chg.scope === 'session' ? 'on' : ''}" data-chg="scope" data-scope="session">Whole session</button></span>
+    <span class="spacer"></span>
+    ${d?.available && d.files?.length ? `<button class="btn sm" type="button" data-chg="review" title="Open a new session where another model reviews these changes">${icon('sparkles', 'sm')}<span class="chg-long">Ask another model to review</span><span class="chg-short">Review</span></button>` : ''}
+    ${d?.root ? `<button class="btn sm ghost hide-mobile" type="button" data-openin="vscode" data-path="${esc(d.root)}" title="Open ${esc(home(d.root))} in VS Code">${icon('code', 'sm')}VS Code</button>` : ''}
+    <button class="btn sm icon ghost" type="button" data-chg="close" aria-label="Close">${icon('x', 'sm')}</button></div>`;
+  let main;
+  if (!d || (chg.loading && !d)) main = '<div class="chg-empty">Loading…</div>';
+  else if (d.error) main = `<div class="chg-empty">${esc(d.error)}</div>`;
+  else if (!d.available) main = `<div class="chg-empty">${d.reason === 'not-repo' ? `${esc(home(s.cwd))} is not in a git repository, so AI Office cannot show what changed here.` : d.reason === 'timeout' ? 'This repository is too large to snapshot quickly, so changes are not shown.' : 'No snapshot yet. Changes show up after the next message.'}</div>`;
+  else if (!d.files.length) main = `<div class="chg-empty">${chg.scope === 'turn' ? 'No files changed in this turn.' : 'No files changed in this session.'}</div>`;
+  else {
+    const warn = d.others?.length ? `<div class="chg-warn">${icon('alert', 'sm')}<span>${d.others.length === 1 ? `Another session works in this repository (${esc(d.others[0].title)})` : `${d.others.length} other sessions work in this repository`}. Its changes may show up here too.</span></div>` : '';
+    const list = `<div class="chg-files">${d.files.map((f, i) => {
+      const st = d.list.find((x) => x.path === f.path) || { add: 0, del: 0 };
+      const nc = comments.filter((c) => c.path === f.path).length;
+      return `<button type="button" class="chg-file" data-chg="file" data-i="${i}"><span class="chg-nm" title="${esc(f.path)}">${esc(f.path)}</span>${f.isNew ? '<span class="chg-tag">new</span>' : f.gone ? '<span class="chg-tag del">deleted</span>' : ''}${nc ? `<span class="chg-tag cm">${nc} ${nc === 1 ? 'comment' : 'comments'}</span>` : ''}${f.binary ? '<span class="chg-tag">binary</span>' : `<span class="chg-a">+${st.add}</span><span class="chg-d">−${st.del}</span>`}</button>`;
+    }).join('')}</div>`;
+    const diff = d.files.map((f, i) => chgFileHtml(f, i, comments)).join('') + (d.truncated ? '<div class="chg-empty">The diff is too long; the rest is not shown. Open the folder in VS Code to see everything.</div>' : '');
+    main = `${warn}${list}<div class="chg-diff">${diff}</div>`;
+  }
+  const foot = d?.available && d.files?.length ? `<div class="chg-foot">${comments.length ? `<span class="chg-tag cm">${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}</span>` : ''}<span class="chg-hint">Click a line to comment</span><span class="spacer"></span>${comments.length ? `<button class="btn sm ghost" type="button" data-chg="clear">Clear</button><button class="btn sm primary" type="button" data-chg="send">${icon('send', 'sm')}Send ${comments.length} ${comments.length === 1 ? 'comment' : 'comments'} to agent</button>` : ''}</div>` : '';
+  el.innerHTML = `${head}<div class="chg-main">${main}</div>${foot}`;
+  const nb = el.querySelector('.chg-diff'); if (nb) nb.scrollTop = y;
+  const ta = el.querySelector('.chg-cedit textarea'); if (ta) ta.focus();
+}
+function chgFileHtml(f, i, comments) {
+  const confirm = chg.confirm === f.path;
+  const headRow = `<div class="chg-fh" id="chg-f${i}"><span class="chg-nm" title="${esc(f.path)}">${esc(f.path)}</span><span class="spacer"></span><button class="btn xs ${confirm ? 'danger' : 'ghost'}" type="button" data-chg="discard" data-path="${esc(f.path)}" title="Put this file back the way it was at the start of ${chg.scope === 'turn' ? 'the turn' : 'the session'}">${confirm ? 'Discard?' : 'Discard this file…'}</button></div>`;
+  if (f.binary) return `${headRow}<div class="chg-empty sm">Binary file</div>`;
+  let shown = 0;
+  const byKey = new Map(comments.filter((c) => c.path === f.path).map((c) => [chgKey(c.path, c.side, c.line), c]));
+  const rows = f.hunks.map((h, hi) => {
+    if (shown >= CHG_LINES) return '';
+    const lines = h.lines.slice(0, Math.max(0, CHG_LINES - shown));
+    shown += lines.length;
+    return `<div class="chg-hunk">@@ ${esc(h.ctx || `line ${h.n}`)} @@</div>${lines.map((l, li) => {
+      const side = l.t === 'del' ? 'old' : 'new'; const num = l.t === 'del' ? l.o : l.n;
+      const k = chgKey(f.path, side, num);
+      const c = byKey.get(k); const editing = chg.editing === k;
+      const row = `<div class="chg-ln ${l.t === 'ctx' ? 'cx' : l.t}${c || editing ? ' sel' : ''}" data-chg="line" data-i="${i}" data-h="${hi}" data-l="${li}"><span>${l.o ?? ''}</span><span>${l.n ?? ''}</span><span>${l.t === 'add' ? '+' : l.t === 'del' ? '−' : ''}</span><code>${esc(l.s) || ' '}</code></div>`;
+      const box = editing ? `<form class="chg-cedit" data-chg-form="${esc(k)}"><textarea rows="2" placeholder="Comment for the agent…">${esc(c?.text || '')}</textarea><div><button class="btn xs ghost" type="button" data-chg="cancel">Cancel</button><button class="btn xs primary" type="submit">Save</button></div></form>`
+        : c ? `<div class="chg-cbox"><div class="chg-who">Your comment · line ${num}<span class="spacer"></span><button class="link-btn" type="button" data-chg="cedit" data-key="${esc(k)}">Edit</button><button class="link-btn" type="button" data-chg="cdel" data-key="${esc(k)}">Delete</button></div>${esc(c.text)}</div>` : '';
+      return row + box;
+    }).join('')}`;
+  }).join('');
+  const more = f.hunks.reduce((n, h) => n + h.lines.length, 0) - shown;
+  return `${headRow}${rows}${more > 0 ? `<div class="chg-empty sm">${more} more lines not shown</div>` : ''}`;
+}
+function chgLineOf(el) {
+  const f = chg.data?.files?.[+el.dataset.i]; const l = f?.hunks[+el.dataset.h]?.lines[+el.dataset.l];
+  return f && l ? { path: f.path, side: l.t === 'del' ? 'old' : 'new', line: l.t === 'del' ? l.o : l.n, quote: l.s } : null;
+}
+function chgReviewText() {
+  const list = chgComments();
+  return ['Review comments on your changes:', '', ...list.map((c, i) => `${i + 1}. \`${c.path}:${c.line}\`${c.side === 'old' ? ' (removed line)' : ''}\n   > ${c.quote.trim().slice(0, 200)}\n   ${c.text.replace(/\n/g, '\n   ')}`)].join('\n');
+}
+/** Başka bir model incelesin: New session penceresi diff'le dolu açılır (başka sağlayıcının hesabı önde); Start'a basılmadan bir şey çalışmaz */
+function chgReview() {
+  const s = state.current; const d = chg.data; if (!s || !d?.patch) return;
+  const accts = (state.data?.accounts || []).filter((a) => a.enabled);
+  // Önce başka sağlayıcının abonelik hesabı (ek ücret yok), sonra API hesabı, yoksa aynı sağlayıcının başka hesabı
+  const pick = accts.find((a) => a.provider !== s.provider && a.auth === 'subscription') || accts.find((a) => a.provider !== s.provider) || accts.find((a) => a.id !== s.account_id) || accts[0];
+  const MAX = 40000;
+  const patch = d.patch.length > MAX ? `${d.patch.slice(0, MAX)}\n… (diff cut here; ${d.files.length} files changed in total)` : d.patch;
+  saveDraft();
+  Object.assign(draft, { accts: pick ? [pick.id] : draft.accts, mode: 'agent', cwd: home(s.cwd), cwdTouched: true, project: s.project_id || '', title: `Review: ${s.title}`.slice(0, 120),
+    text: `Review these changes made in ${home(d.root)} (${chg.scope === 'turn' ? 'the last turn' : 'the whole session'} of another assistant's work, git diff below). Point out bugs, risky parts and anything missing. Do not change any files.\n\n\`\`\`diff\n${patch}\n\`\`\`` });
+  closeSheet(); sheetNew();
+}
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-chg]'); if (!t || !state.current) return;
+  const k = t.dataset.chg;
+  if (k === 'line' && e.target.closest('.chg-cedit')) return;
+  e.preventDefault();
+  switch (k) {
+    case 'open': if (chg.open) chgClose(); else chgShow({ scope: chg.turns.at(-1)?.last && chg.turns.at(-1)?.files ? 'turn' : 'session', turn: null }); break;
+    case 'turn': chgShow({ scope: 'turn', turn: Number(t.dataset.turn) }); break;
+    case 'close': chgClose(); break;
+    case 'scope': chg.scope = t.dataset.scope; chg.turn = chg.scope === 'turn' ? chg.turn : null; chg.confirm = null; chgLoad(); break;
+    case 'file': $(`#chg-f${t.dataset.i}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
+    case 'line': { const L = chgLineOf(t); if (!L) return; chg.editing = chgKey(L.path, L.side, L.line); chgPaint(); break; }
+    case 'cancel': chg.editing = null; chgPaint(); break;
+    case 'cedit': chg.editing = t.dataset.key; chgPaint(); break;
+    case 'cdel': chg.comments.set(chg.sid, chgComments().filter((c) => chgKey(c.path, c.side, c.line) !== t.dataset.key)); chgPaint(); break;
+    case 'clear': chg.comments.set(chg.sid, []); chg.editing = null; chgPaint(); break;
+    case 'send': {
+      const text = chgReviewText(); const sid = chg.sid;
+      t.disabled = true;
+      try {
+        const how = await sendOrQueue(sid, text); // mesaj kuyruğu bölümünde: boştaysa gönderir, çalışıyorsa sıraya koyar
+        chg.comments.set(sid, []); chg.editing = null; chgPaint();
+        toast(how.queued ? 'The agent is busy: comments are queued and go when it finishes' : 'Comments sent to the agent');
+      } catch (er) { t.disabled = false; toast(er.message, false); }
+      break;
+    }
+    case 'review': chgReview(); break;
+    case 'discard': {
+      const p = t.dataset.path;
+      if (chg.confirm !== p) { chg.confirm = p; chgPaint(); return; }
+      chg.confirm = null;
+      try {
+        const r = await api(`/api/sessions/${chg.sid}/changes/discard`, { method: 'POST', body: { path: p, scope: chg.scope, turn: chg.scope === 'turn' ? chg.turn : null } });
+        toast(`${base(p)} restored`, true, r.undo ? { label: 'Undo', fn: async () => { try { await api('/api/changes/undo', { method: 'POST', body: { id: r.undo } }); toast('Undone'); } catch (er) { toast(er.message, false); } chgLoad(); chgLoadTurns(); } } : null);
+      } catch (er) { toast(er.message, false); }
+      chgLoad(); chgLoadTurns();
+      break;
+    }
+    default: break;
+  }
+});
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('[data-chg-form]'); if (!f) return;
+  e.preventDefault();
+  const key = f.dataset.chgForm; const text = f.querySelector('textarea').value.trim();
+  const [path, side, line] = key.split('\n');
+  const list = chgComments().filter((c) => chgKey(c.path, c.side, c.line) !== key);
+  if (text) {
+    // Satırın metni diff'ten (yorumla birlikte ajana gider)
+    let quote = '';
+    for (const fl of chg.data?.files || []) if (fl.path === path) for (const h of fl.hunks) for (const l of h.lines) if ((side === 'old' ? l.t === 'del' && l.o : l.t !== 'del' && l.n) === Number(line)) quote = l.s;
+    list.push({ path, side, line: Number(line), quote, text });
+  }
+  chg.comments.set(chg.sid, list); chg.editing = null; chgPaint();
+});
+document.addEventListener('keydown', (e) => {
+  if (!e.target.closest?.('.chg-cedit')) return;
+  if (e.key === 'Escape') { chg.editing = null; chgPaint(); }
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.target.closest('form').requestSubmit(); }
+});
+
+// Rewind
+function rwDecorate(n, ev) {
+  if (!ev.seq) return;
+  n.dataset.seq = ev.seq;
+  n.append(html(`<span class="rw-hov"><button class="btn xs" type="button" data-rw="rewind" data-seq="${ev.seq}" title="Go back to just before this message">${icon('back', 'sm')}Rewind to here</button><button class="btn xs" type="button" data-rw="edit" data-seq="${ev.seq}" title="Go back and put this message in the box to change it">${icon('pencil', 'sm')}Edit &amp; resend</button></span>`));
+}
+/** Geri alınmış turlar: Undo edilmemiş her rewind olayı [fromSeq, rewindSeq) aralığını gizler; "Show" soluk gösterir */
+function rwRanges() {
+  const undone = new Set(rw.events.filter((e) => e.kind === 'rewind_undo').map((e) => e.of));
+  return rw.events.filter((e) => e.kind === 'rewind' && e.fade && !undone.has(e.seq)).map((e) => ({ from: e.fromSeq, to: e.seq }));
+}
+function rwApply() {
+  const th = $('#thread'); if (!th) return;
+  const ranges = rwRanges();
+  for (const el of th.querySelectorAll(':scope > [data-seq]')) {
+    const seq = Number(el.dataset.seq);
+    const r = ranges.find((x) => seq >= x.from && seq < x.to);
+    el.classList.toggle('rw-old', !!r);
+    if (r) el.dataset.rwof = r.to; else { delete el.dataset.rwof; el.classList.remove('rw-open'); }
+  }
+  const undone = new Set(rw.events.filter((e) => e.kind === 'rewind_undo').map((e) => e.of));
+  const lastUser = Math.max(0, ...[...th.querySelectorAll(':scope > .msg-user[data-seq]')].map((u) => Number(u.dataset.seq)));
+  for (const line of th.querySelectorAll('.rw-line')) {
+    const seq = Number(line.dataset.rwseq);
+    line.classList.toggle('undone', undone.has(seq));
+    // Sohbet geri alındıktan sonra yeni mesaj yazıldıysa Undo yok (sunucu da reddeder)
+    line.classList.toggle('noundo', !!line.dataset.fade && lastUser > seq);
+  }
+}
+function rwEvent(ev) {
+  if (!rw.events.some((x) => x.seq === ev.seq && x.kind === ev.kind)) rw.events.push(ev);
+  if (ev.kind === 'rewind') {
+    const n = html(`<div class="rw-line" data-rwseq="${ev.seq}" ${ev.fade ? 'data-fade="1"' : ''}><span>${icon('back', 'sm')}${esc(ev.text || 'Rewound')}</span>${ev.fade && ev.count ? `<button class="link-btn" type="button" data-rw="show" data-seq="${ev.seq}">Show</button>` : ''}<button class="link-btn rw-undo" type="button" data-rw="undo" data-seq="${ev.seq}">Undo</button><em class="rw-undone">· undone</em></div>`);
+    add(n);
+  }
+  rwApply();
+}
+/** Rewind olayı akıştan gelmediyse (oturum kapalıyken yazıldı) burada çizilir */
+function rwLocal(ev) {
+  if (!ev?.seq || ev.seq <= state.lastSeq) return;
+  state.lastSeq = ev.seq;
+  renderEvent(ev); scrollThread(true);
+}
+async function rwSheet(seq, edit = false) {
+  const s = state.current; if (!s) return;
+  openSheet(`${sheetHead(edit ? 'Edit &amp; resend' : 'Rewind to this message?')}<div class="sheet-body"><div class="dim">Loading…</div></div>`);
+  let p; try { p = await api(`/api/sessions/${s.id}/rewind?seq=${seq}`); } catch (e) { openSheet(`${sheetHead('Rewind')}<div class="sheet-body"><p>${esc(e.message)}</p></div>`); return; }
+  const canCode = p.code; const canConv = p.conv !== 'none';
+  const def = canCode && canConv ? 'both' : canCode ? 'code' : 'conv';
+  const opt = (v, title, sub, ok) => `<label class="rw-opt ${ok ? '' : 'off'}"><input type="radio" name="rw-what" value="${v}" ${v === def ? 'checked' : ''} ${ok ? '' : 'disabled'}><span><b>${title}</b><small>${sub}</small></span></label>`;
+  const nFiles = p.files.length;
+  const turns = p.turnsAfter;
+  const convSub = p.conv === 'handoff' ? `${PROVIDERS[s.provider].name} cannot cut its history: the conversation goes on in a new version that starts with a handover note up to this message.`
+    : `${turns ? `The ${turns === 1 ? 'turn' : `${turns} turns`} after it leave the conversation; the model forgets them.` : 'The model forgets this message and its answer.'}`;
+  const codeWhy = !canCode ? (p.reason === 'not-repo' ? ' (not a git repository)' : p.reason === 'chat' ? ' (chat has no files)' : ' (no snapshot for this message)') : '';
+  const files = nFiles ? `<div class="rw-files"><b>Files that change (${nFiles})</b>${p.files.slice(0, 12).map((f) => `<div><code>${esc(f.path)}</code><small>${f.status === 'A' ? 'deleted, it was new' : f.status === 'D' ? 'comes back' : 'goes back'}</small></div>`).join('')}${nFiles > 12 ? `<div class="dim">and ${nFiles - 12} more</div>` : ''}</div>` : canCode ? '<p class="dim rw-files">No files changed since this message.</p>' : '';
+  openSheet(`${sheetHead(edit ? 'Edit &amp; resend' : 'Rewind to this message?', `Goes back to just before: <b>“${esc(p.text.slice(0, 140))}${p.text.length > 140 ? '…' : ''}”</b>${turns ? ` · ${turns} ${turns === 1 ? 'turn' : 'turns'} after it` : ''}`)}
+    <form class="sheet-body rw-body" id="rw-form" data-seq="${seq}">
+      ${opt('both', 'Code and conversation', `Files go back to how they were. ${convSub}`, canCode && canConv)}
+      ${opt('conv', `Conversation only${canConv ? '' : ' (nothing saved by the model yet)'}`, 'Files stay as they are now.', canConv)}
+      ${opt('code', `Code only${codeWhy}`, 'The conversation stays; files go back.', canCode)}
+      ${files}
+      ${p.headMoved ? `<div class="chg-warn">${icon('alert', 'sm')}<span>Commits were made after this message. Files go back; commits are not undone.</span></div>` : ''}
+      ${p.running ? `<div class="chg-warn">${icon('alert', 'sm')}<span>The agent is working. Stop it first, then rewind.</span></div>` : ''}
+      <label class="rw-cb"><input type="checkbox" id="rw-put" checked> Put my message back in the box to edit it</label>
+    </form>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="rw-form" ${p.running || (!canCode && !canConv) ? 'disabled' : ''}>${icon('back', 'sm')}Rewind</button></div>`);
+}
+async function rwDo(form) {
+  const s = state.current; if (!s) return;
+  const seq = Number(form.dataset.seq);
+  const what = form.querySelector('input[name="rw-what"]:checked')?.value || 'both';
+  const put = form.querySelector('#rw-put')?.checked;
+  const text = (state.threadEvents || []).find((e) => e.seq === seq)?.text ?? '';
+  const btn = $('[form="rw-form"][type=submit]'); if (btn) btn.disabled = true;
+  try {
+    const r = await api(`/api/sessions/${s.id}/rewind`, { method: 'POST', body: { seq, code: what !== 'conv', conv: what !== 'code' } });
+    if (r.handoff) {
+      // Gemini/Kimi: o mesaja kadarki konuşmayla yeni sürüm (devir notu); yazılı mesaj yeni oturumun kutusuna
+      const h = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: s.account_id, mode: s.mode, history: true, before: seq } });
+      if (put && text) setDraft(h.id, text);
+      closeSheet();
+      if (EMBED) parent.postMessage({ type: 'pane-moved', id: h.id }, location.origin);
+      await refresh(); go('session', { session: h.id }); toast('Continuing in a new version from that message');
+      return;
+    }
+    closeSheet();
+    rwLocal(r.event);
+    if (put && text) { setDraft(s.id, text); const ta = $('#composer-text'); if (ta) { ta.value = text; fitComposer(ta); ta.focus(); } }
+    chgLoadTurns(); if (chg.open) chgLoad();
+    toast(r.event.text || 'Rewound', true, { label: 'Undo', fn: () => rwUndo(r.event.seq) });
+  } catch (e) { if (btn) btn.disabled = false; toast(e.message, false); }
+}
+async function rwUndo(seq) {
+  const s = state.current; if (!s) return;
+  try { const r = await api(`/api/sessions/${s.id}/rewind/undo`, { method: 'POST', body: { seq } }); rwLocal(r.event); toast('Rewind undone'); chgLoadTurns(); if (chg.open) chgLoad(); }
+  catch (e) { toast(e.message, false); }
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-rw]');
+  if (!t) { if (!e.target.closest('.msg-user')) document.querySelectorAll('.msg-user.rw-show').forEach((x) => x.classList.remove('rw-show')); return; }
+  if (!state.current) return;
+  e.preventDefault(); e.stopPropagation();
+  const seq = Number(t.dataset.seq);
+  switch (t.dataset.rw) {
+    case 'rewind': rwSheet(seq); break;
+    case 'edit': rwSheet(seq, true); break;
+    case 'undo': rwUndo(seq); break;
+    case 'show': {
+      const els = document.querySelectorAll(`#thread [data-rwof="${seq}"]`);
+      const open = ![...els].some((x) => x.classList.contains('rw-open'));
+      els.forEach((x) => x.classList.toggle('rw-open', open));
+      t.textContent = open ? 'Hide' : 'Show';
+      break;
+    }
+    default: break;
+  }
+});
+document.addEventListener('submit', (e) => { if (e.target.id === 'rw-form') { e.preventDefault(); rwDo(e.target); } });
+// Telefonda uzun basınca mesajın Rewind düğmeleri çıkar
+let rwPress = null;
+document.addEventListener('touchstart', (e) => {
+  const m = e.target.closest?.('#thread .msg-user[data-seq]'); if (!m || e.target.closest('[data-rw]')) return;
+  clearTimeout(rwPress);
+  rwPress = setTimeout(() => { document.querySelectorAll('.msg-user.rw-show').forEach((x) => x !== m && x.classList.remove('rw-show')); m.classList.add('rw-show'); navigator.vibrate?.(10); }, 500);
+}, { passive: true });
+for (const ev of ['touchend', 'touchmove', 'touchcancel']) document.addEventListener(ev, () => clearTimeout(rwPress), { passive: true });
+// ---------- Mesaj kuyruğu ----------
+// Ajan çalışırken Send → Queue: mesaj sunucudaki kuyruğa girer, tur bitince sırayla gider (server/queue.js).
+// ⌘Enter turu durdurup hemen gönderir. Onay beklerken gönderilmez; hata, limit, Stop ya da yeniden başlatma kuyruğu durdurur.
+const Q_REASON = { restart: 'AI Office restarted', stopped: 'you stopped the agent', error: 'the last turn ended with an error', limited: 'usage limit reached', closed: 'the session closed', moved: 'this session moved to a new version', failed: 'the next message could not be sent' };
+const qState = { sid: null, items: [], paused: null, editing: null, drag: null };
+const qBusy = () => ['running', 'waiting'].includes(state.current?.live);
+
+/** Diğer özellikler için (ör. diff incelemesinin yorumları): oturum boştaysa gönder, çalışıyorsa kuyruğa koy */
+async function sendOrQueue(sessionId, text) {
+  const s = state.current?.id === sessionId ? state.current : gridSession(sessionId);
+  if (['running', 'waiting'].includes(s?.live)) {
+    const r = await api(`/api/sessions/${sessionId}/queue`, { method: 'POST', body: { text } });
+    if (qState.sid === sessionId) qPaint(r);
+    return { queued: true };
+  }
+  const r = await api(`/api/sessions/${sessionId}/messages`, { method: 'POST', body: { text } });
+  if (state.current?.id === sessionId && !state.stream) startStream(sessionId, r.seq - 1);
+  return { queued: false, seq: r.seq };
+}
+
+/** Mesaj kutusundan: Enter kuyruğa, ⌘Enter (now) çalışan turu durdurup hemen gönderir */
+async function qSubmit(now) {
+  const ta = $('#composer-text'), id = state.current?.id;
+  const text = ta?.value.trim();
+  if (!id || (!text && !uploads.get(id)?.length)) return;
+  const btn = $('#send-btn'); btn.disabled = true;
+  try {
+    const attachments = await readyUploads(id);
+    const r = await api(`/api/sessions/${id}/queue${now ? '/now' : ''}`, { method: 'POST', body: { text, attachments } });
+    ta.value = ''; ta.style.height = '';
+    clearUploads(id);
+    setDraft(id, '');
+    qPaint(r);
+    if (now && !state.stream) startStream(id, r.seq - 1);
+    if (EMBED) parent.postMessage({ type: 'pane-sent' }, location.origin);
+  } catch (e) { toast(`Could not ${now ? 'send' : 'queue'}: ${e.message}`, false); }
+  finally { btn.disabled = false; }
+}
+
+/** Oturum açılınca: kuyrukta mesaj varsa listeyi getir */
+function qOpen(s) {
+  Object.assign(qState, { sid: s.id, items: [], paused: s.queue_paused || null, editing: null });
+  qRender();
+  if (s.queued) qLoad();
+}
+async function qLoad() {
+  const id = qState.sid;
+  if (!id) return;
+  try { const r = await api(`/api/sessions/${id}/queue`); if (qState.sid === id) qPaint(r); } catch { /* sonra yine denenir */ }
+}
+let qLoadTimer;
+const qLoadSoon = () => { clearTimeout(qLoadTimer); qLoadTimer = setTimeout(qLoad, 120); };
+function qPaint(r) { qState.items = r.items || []; qState.paused = r.paused || null; qRender(); }
+/** Oturum akışındaki kuyruk olayı ya da pano olayı: açık oturumun listesi tazelenir */
+function qApply(ev) {
+  if (!qState.sid || ev.id && ev.id !== qState.sid) return;
+  if (ev.queued !== qState.items.length || (ev.queue_paused || null) !== qState.paused) qLoadSoon();
+}
+
+/** Send düğmesi çalışırken Queue olur (setStatus çağırır) */
+function qSyncBusy(busy) {
+  const b = $('#send-btn'); if (!b) return;
+  const want = busy ? 'queue' : 'send';
+  if (b.dataset.q !== want) {
+    b.dataset.q = want;
+    b.innerHTML = busy ? `${icon('layers', 'sm')}Queue` : `${icon('send', 'sm')}Send`;
+    b.title = busy ? 'Add to the queue: it is sent when the agent finishes. ⌘↵ stops the agent and sends now.' : '';
+  }
+  const h = $('#q-hint'); if (h) h.hidden = !busy;
+  qRender();
+}
+
+function qRender() {
+  const box = $('#q-box');
+  if (!box || qState.sid !== state.current?.id) return;
+  const items = qState.items;
+  if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
+  // Yerinde düzenleme sürerken kutuyu yeniden çizme (yazı kaybolmasın)
+  if (qState.editing && box.querySelector(`[data-qid="${qState.editing}"] .q-edit`)) return;
+  const waiting = state.current?.live === 'waiting';
+  const sub = qState.paused ? '' : waiting ? 'waits while the agent needs your approval' : qBusy() ? 'sent one by one when the agent finishes' : 'sending…';
+  box.hidden = false;
+  box.innerHTML = `<div class="q-head"><b>Queued · ${items.length}</b>${sub ? `<span>${sub}</span>` : ''}</div>
+    ${qState.paused ? `<div class="q-paused">${icon('alert', 'sm')}<span>Queue paused: ${esc(Q_REASON[qState.paused] || qState.paused)}.</span><button class="btn sm" type="button" data-q="resume">${icon('play', 'sm')}Send next</button></div>` : ''}
+    ${items.map((it, i) => `<div class="q-item" data-qid="${esc(it.id)}" draggable="true">
+      <span class="q-grip" aria-hidden="true">⋮⋮</span><span class="q-n">${i + 1}</span>
+      ${qState.editing === it.id ? `<input class="q-edit input" value="${esc(it.text)}" aria-label="Edit queued message">` : `<span class="q-tx" title="${esc(it.text)}">${esc(it.text.replace(/\s+/g, ' ')) || '<i>attachments only</i>'}</span>`}
+      ${it.attachments?.length ? `<span class="q-att" title="${esc(it.attachments.map((a) => a.name).join(', '))}">${icon('clip', 'sm')}${it.attachments.length}</span>` : ''}
+      <span class="q-acts">
+        <button class="btn xs ghost q-mv" type="button" data-q="up" ${i ? '' : 'disabled'} aria-label="Move up">↑</button><button class="btn xs ghost q-mv" type="button" data-q="down" ${i < items.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button>
+        <button class="btn xs" type="button" data-q="edit">Edit</button><button class="btn xs" type="button" data-q="now" title="${qBusy() ? 'Stop the agent and send this now' : 'Send this now'}">Send now</button><button class="btn xs ghost" type="button" data-q="del" aria-label="Remove from the queue">${icon('x', 'sm')}</button>
+      </span>
+    </div>`).join('')}`;
+  const ed = box.querySelector('.q-edit');
+  if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+}
+
+async function qOrder(ids) {
+  const id = qState.sid;
+  qState.items = ids.map((x) => qState.items.find((it) => it.id === x)).filter(Boolean); qRender(); // hemen yerine otursun
+  try { qPaint(await api(`/api/sessions/${id}/queue/order`, { method: 'POST', body: { ids } })); } catch (e) { toast(e.message, false); qLoad(); }
+}
+async function qSaveEdit(qid, text, cancel) {
+  if (qState.editing !== qid) return;
+  qState.editing = null;
+  const it = qState.items.find((x) => x.id === qid);
+  if (cancel || !it || text.trim() === it.text) { qRender(); return; }
+  try { qPaint(await api(`/api/queue/${qid}`, { method: 'PATCH', body: { text } })); } catch (e) { toast(e.message, false); qRender(); }
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-q]');
+  if (!b || !b.closest('#q-box')) return;
+  e.preventDefault();
+  const id = qState.sid, k = b.dataset.q;
+  const qid = b.closest('[data-qid]')?.dataset.qid;
+  const ids = qState.items.map((x) => x.id);
+  try {
+    if (k === 'resume') {
+      b.disabled = true;
+      qPaint(await api(`/api/sessions/${id}/queue/resume`, { method: 'POST' }));
+      if (!state.stream) startStream(id, state.lastSeq);
+    } else if (k === 'up' || k === 'down') {
+      const i = ids.indexOf(qid), j = k === 'up' ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      await qOrder(ids);
+    } else if (k === 'edit') { qState.editing = qid; qRender(); }
+    else if (k === 'now') {
+      b.disabled = true;
+      const r = await api(`/api/sessions/${id}/queue/now`, { method: 'POST', body: { id: qid } });
+      qPaint(r);
+      if (!state.stream) startStream(id, r.seq - 1);
+    } else if (k === 'del') {
+      const r = await api(`/api/queue/${qid}`, { method: 'DELETE' });
+      qPaint(r);
+      toast('Removed from the queue', true, { label: 'Undo', fn: async () => {
+        try { const u = await api(`/api/sessions/${id}/queue/restore`, { method: 'POST', body: { item: r.removed } }); if (qState.sid === id) qPaint(u); } catch (er) { toast(er.message, false); }
+      } });
+    }
+  } catch (er) { toast(er.message, false); b.disabled = false; }
+});
+document.addEventListener('keydown', (e) => {
+  if (!e.target.matches?.('#q-box .q-edit')) return;
+  const qid = e.target.closest('[data-qid]').dataset.qid;
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); qSaveEdit(qid, e.target.value); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); qSaveEdit(qid, '', true); }
+}, true);
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('#q-box .q-edit')) qSaveEdit(e.target.closest('[data-qid]').dataset.qid, e.target.value); });
+// Sürükleyerek sırala (dokunmatikte ↑↓)
+document.addEventListener('dragstart', (e) => {
+  const it = e.target.closest?.('#q-box .q-item');
+  if (!it || qState.editing) return;
+  qState.drag = it.dataset.qid; it.classList.add('q-dragging');
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '');
+});
+document.addEventListener('dragover', (e) => {
+  const it = qState.drag && e.target.closest?.('#q-box .q-item');
+  if (!it) return;
+  e.preventDefault();
+  document.querySelectorAll('#q-box .q-over').forEach((x) => x.classList.remove('q-over'));
+  if (it.dataset.qid !== qState.drag) it.classList.add('q-over');
+});
+document.addEventListener('drop', (e) => {
+  const it = qState.drag && e.target.closest?.('#q-box .q-item');
+  if (!it) return;
+  e.preventDefault();
+  const ids = qState.items.map((x) => x.id).filter((x) => x !== qState.drag);
+  const at = ids.indexOf(it.dataset.qid);
+  const from = qState.items.findIndex((x) => x.id === qState.drag), to = qState.items.findIndex((x) => x.id === it.dataset.qid);
+  ids.splice(from < to ? at + 1 : at, 0, qState.drag); // aşağı sürüklenince hedefin altına, yukarı sürüklenince üstüne
+  qState.drag = null;
+  qOrder(ids);
+});
+document.addEventListener('dragend', () => { qState.drag = null; document.querySelectorAll('#q-box .q-dragging, #q-box .q-over').forEach((x) => x.classList.remove('q-dragging', 'q-over')); });
+
+/** War Room kartı: "2 queued" ya da "queue paused" (telefonda kısa) */
+function qTag(s) {
+  if (!s.queued) return '';
+  const tip = `${s.queued} queued${s.queue_paused ? ` · paused: ${Q_REASON[s.queue_paused] || s.queue_paused}` : ''}`;
+  return s.queue_paused
+    ? `<span class="r-ver wr-q paused" title="${esc(tip)}"><span class="wr-q-l">queue </span>paused</span>`
+    : `<span class="r-ver wr-q" title="${esc(tip)}">${s.queued}<span class="wr-q-l"> queued</span><span class="wr-q-s">q</span></span>`;
+}
+/** Pano olayı: karttaki etiket yerinde değişir, açık oturumun listesi tazelenir */
+function qBoardEvent(ev) {
+  const s = state.data?.sessions.find((x) => x.id === ev.id);
+  if (s) {
+    s.queued = ev.queued; s.queue_paused = ev.queue_paused || null;
+    document.querySelectorAll(`.wr-tile[data-wr="${ev.id}"]`).forEach((tile) => {
+      tile.querySelector('.wr-q')?.remove();
+      tile.querySelector('.wr-mv')?.insertAdjacentHTML('beforebegin', qTag(s));
+    });
+  }
+  if (state.current?.id === ev.id) qApply(ev);
+}
+// ---------- Skills: Claude Code ve Codex'in kendi skill klasörleri (sunucu: server/skills.js) ----------
+// AI Office skill tutmaz, oturumlara bir şey eklemez: araçların klasörlerini okur, gösterir. Düzenleme yedekli (Undo), kopyalama ve
+// "Create with Claude" sadece basınca. Mesaj kutusunda "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri çıkar.
+state.skills = null; state.skillUsage = null; state.skillQ = ''; state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; state.skillDraft = null;
+state.skillSel = store.get('aio-skill-sel') || '__all';
+let skillsLoading = null, skillsAt = 0, skillQTimer = null;
+function loadSkills(force = false) {
+  if (skillsLoading) return skillsLoading;
+  if (!force && state.skills && Date.now() - skillsAt < 20_000) return Promise.resolve(state.skills);
+  skillsLoading = api(`/api/skills${force ? '?fresh=1' : ''}`).then((r) => { state.skills = r.items; skillsAt = Date.now(); state.skillsOld = false; return r.items; })
+    .catch((e) => { if (e.status === 404) state.skillsOld = true; return state.skills || []; })
+    .finally(() => { skillsLoading = null; });
+  return skillsLoading;
+}
+function loadSkillUsage() {
+  if (state.skillUsage || state.skillUsageBusy) return;
+  state.skillUsageBusy = true;
+  api('/api/skills/usage').then((u) => { state.skillUsage = u; paintSkills(); }).catch(() => {}).finally(() => { state.skillUsageBusy = false; });
+}
+/** Son 30 günde kaç kez kullanıldı (Claude: Skill aracı ve /komut; Codex: SKILL.md okuması). Kullanım henüz gelmediyse null. */
+function skillUses(it) {
+  const u = state.skillUsage; if (!u) return null;
+  let n = 0;
+  if (it.tools.includes('claude')) n += (u.claude[it.qname]?.n || 0) + (it.qname !== it.name ? u.claude[it.name]?.n || 0 : 0);
+  if (it.tools.includes('openai')) n += u.openai[it.name]?.n || 0;
+  return n;
+}
+const skillBadges = (it) => it.tools.map((t) => `<span class="sk-badge ${t === 'claude' ? 'cl' : 'gp'}">${t === 'claude' ? 'Claude' : 'ChatGPT'}</span>`).join('');
+const skillUseChip = (it) => { const n = skillUses(it); return n === null ? '' : `<span class="sk-uses" title="Times used in the last 30 days">${n ? `${n}×` : 'not used'}</span>`; };
+/** Liste sırası: Claude'un kendi klasörü, projeler, claude.ai, eklentiler, Codex */
+function skillRank(it) {
+  const c = it.copies[0];
+  return c.kind === 'project' ? 1 : c.tool === 'claude' ? { user: 0, synced: 2, plugin: 3 }[c.kind] ?? 3 : c.kind === 'system' ? 5 : 4;
+}
+const skillGroup = (it) => (it.scope === 'general' ? it.group : `${project(it.scope)?.name || 'Project'} · ${it.copies[0].label}`);
+function skillsFiltered() {
+  const q = state.skillQ.trim().toLocaleLowerCase('tr');
+  const sel = state.skillSel;
+  return (state.skills || []).filter((it) => (sel === '__all' || (sel === '__general' ? it.scope === 'general' : it.scope === sel))
+    && (!q || `${it.qname} ${it.description}`.toLocaleLowerCase('tr').includes(q)));
+}
+function viewSkills() {
+  if (!state.skills) loadSkills().then(paintSkills);
+  loadSkillUsage();
+  return `<div class="wr navy wr-mempage wr-skillspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('bolt')}</span><div><h1>Skills</h1><small class="hide-mobile">Read from Claude’s and Codex’s own skill folders. AI Office keeps none of its own.</small></div></div>
+    <label class="mem-search">${icon('search', 'sm')}<input id="skills-q" type="search" placeholder="Search skills…" value="${esc(state.skillQ)}" aria-label="Search skills"></label>
+    <span class="wr-acts"><button class="btn sm" type="button" data-skact="create" title="Open a session that writes a new skill with you; nothing runs before Start">${icon('plus', 'sm')}Create with Claude</button></span></header>
+    <div class="page lib-page mem2" id="skills-body">${skillsBodyHTML()}</div></div>`;
+}
+function afterSkills() { loadSkills().then(() => { if (Date.now() - skillsAt < 1000) paintSkills(); }); }
+function paintSkills() {
+  const el = $('#skills-body');
+  if (!el || state.route !== 'skills') return;
+  const list = el.querySelector('.sk-list'), y = list?.scrollTop || 0;
+  el.innerHTML = skillsBodyHTML();
+  const l2 = el.querySelector('.sk-list'); if (l2) l2.scrollTop = y;
+}
+function skillsBodyHTML() {
+  if (state.skillsOld) return '<div class="panel panel-pad">Restart AI Office to see skills (the running server is older than this page).</div>';
+  const all = state.skills;
+  if (!all) return '<div class="dim">Loading…</div>';
+  const projIds = [...new Set(all.filter((it) => it.scope !== 'general').map((it) => it.scope))].filter((id) => project(id));
+  if (!['__all', '__general', ...projIds].includes(state.skillSel)) state.skillSel = '__all';
+  const sel = state.skillSel;
+  const item = (key, label, color, n) => `<button type="button" class="mem-nav-item ${sel === key ? 'on' : ''}" data-skillsel="${esc(key)}" aria-pressed="${sel === key}"><span class="pc-dot" style="background:${color}"></span><span class="ch-name">${esc(label)}</span><span class="ch-n">${n || ''}</span></button>`;
+  const nav = item('__all', 'All', 'var(--ok)', all.length) + item('__general', 'General', 'var(--text)', all.filter((it) => it.scope === 'general').length)
+    + (projIds.length ? '<div class="mem-nav-sep" role="separator"></div>' : '')
+    + projIds.map((id) => item(id, project(id).name, project(id).color, all.filter((it) => it.scope === id).length)).join('');
+  const items = skillsFiltered().sort((a, b) => skillRank(a) - skillRank(b) || skillGroup(a).localeCompare(skillGroup(b)) || a.name.localeCompare(b.name));
+  const groups = new Map();
+  for (const it of items) { const g = skillGroup(it); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
+  const row = (it) => `<button type="button" class="sk-row ${state.skillOpen === it.id ? 'on' : ''}" data-skill="${it.id}" title="${esc(it.qname)}"><span class="sk-main"><b>${esc(it.name)}</b><small>${esc(it.description || 'No description')}</small></span><span class="sk-tags">${skillBadges(it)}${skillUseChip(it)}</span></button>`;
+  const list = [...groups].map(([g, rows]) => `<div class="mem-folder sk-group"><div class="mem-fgroup">${esc(g)}</div>${rows.map(row).join('')}</div>`).join('');
+  const title = sel === '__all' ? 'All skills' : sel === '__general' ? 'General' : project(sel)?.name || '';
+  const sub = sel === '__all' ? 'Every skill your assistants can use: your own, from claude.ai, from plugins, and the ones in your projects.'
+    : sel === '__general' ? 'Skills every session can use, whatever the folder.' : 'Skills that live in this project’s folders. Sessions opened there can use them.';
+  const empty = state.skillQ.trim() ? `<div class="dim">No skill matches “${esc(state.skillQ)}”.</div>`
+    : `<div class="dim">No skills here yet. A skill is a folder with a <code>SKILL.md</code> in <code>~/.claude/skills</code>, <code>~/.codex/skills</code> or a project’s <code>.claude/skills</code>.</div>`;
+  return `<div class="mem-cols"><nav class="mem-nav" aria-label="Filter">${nav}</nav><section class="panel panel-pad mem-detail" id="skills-detail">
+    <div class="mem-dhead"><div><h2>${esc(title)} <span class="sk-count">${items.length}</span></h2><p class="dim">${sub}</p></div></div>
+    <div class="mem-split"><div class="mem-files sk-list">${list || empty}</div>${skillReaderHTML()}</div></section></div>`;
+}
+const SKILL_RO = { synced: 'Kept up to date by claude.ai', plugin: 'Comes with a plugin', system: 'Built into Codex' };
+function skillReaderHTML() {
+  if (!state.skillOpen) return '<div class="mem-reader empty dim">Pick a skill to read it here.</div>';
+  const d = state.skillDetail;
+  if (!d || d.item.id !== state.skillOpen) return '<div class="mem-reader dim" id="sk-reader">Loading…</div>';
+  const it = d.item;
+  if (state.skillEdit) return `<div class="mem-reader editing" id="sk-reader"><div class="mem-rhead"><b>${esc(it.name)}</b><small class="mono">${esc(home(d.file))}</small></div>
+    <textarea class="input mem-editor" id="skill-edit-text" spellcheck="false" aria-label="Edit ${esc(it.name)}">${esc(state.skillDraft ?? d.content)}</textarea>
+    <div class="mem-edit-foot"><span class="dim">Saved only when you press Save. The previous version is kept for Undo.</span><button class="btn sm ghost" type="button" data-skact="cancel">Cancel</button><button class="btn sm primary" type="button" data-skact="save">${icon('check', 'sm')}Save</button></div></div>`;
+  const first = it.tools.includes('claude') ? 'claude' : 'openai', other = first === 'claude' ? 'openai' : 'claude';
+  const ro = it.readonly ? SKILL_RO[it.copies[0].kind] : '';
+  const copyTo = ['openai', 'claude'].find((t) => d.targets[t]);
+  const sf = state.skillFile;
+  const files = d.files.length > 1 ? `<details class="sk-files" ${sf ? 'open' : ''}><summary>Files · ${d.files.length}</summary>${d.files.map((f) => `<button type="button" class="mem-file ${sf?.path === f.path ? 'on' : ''}" data-skfile="${esc(f.path)}" title="${esc(home(f.path))}">${icon('file', 'sm')}<span>${esc(f.rel)}</span><small>${f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</small></button>`).join('')}</details>` : '';
+  const content = sf ? `<div class="sk-fhead"><code>${esc(base(sf.path))}</code><button class="link-btn" type="button" data-skact="back">Back to SKILL.md</button></div>${/\.md$/i.test(sf.path) ? `<div class="md note-md">${md(sf.content)}</div>` : `<pre class="sk-pre">${esc(sf.content)}</pre>`}`
+    : `<div class="md note-md">${md(d.body)}</div>`;
+  return `<div class="mem-reader" id="sk-reader"><div class="mem-rhead"><b>${esc(it.qname)}</b><button class="btn sm icon ghost" type="button" data-skact="close" aria-label="Close">${icon('x', 'sm')}</button></div>
+    <div class="sk-paths">${it.copies.map((c) => `<div><span class="sk-badge ${c.tool === 'claude' ? 'cl' : 'gp'}">${c.tool === 'claude' ? 'Claude' : 'ChatGPT'}</span><code title="${esc(c.file)}">${esc(home(c.file))}</code></div>`).join('')}</div>
+    ${ro ? `<div class="sk-ro dim">${icon('lock', 'sm')}${esc(ro)}: read only here. Copy it to change your own version.</div>` : ''}
+    <div class="sk-acts"><button class="btn sm primary" type="button" data-skact="use" data-tool="${first}" title="New session with ${esc(it.copies.find((c) => c.tool === first).invoke)} in the message box">${icon('play', 'sm')}Use in new session</button>
+      ${it.tools.includes(other) ? `<button class="btn sm" type="button" data-skact="use" data-tool="${other}">Use with ${other === 'claude' ? 'Claude' : 'ChatGPT'}</button>` : ''}
+      ${it.readonly ? '' : `<button class="btn sm" type="button" data-skact="edit">${icon('pencil', 'sm')}Edit</button>`}
+      ${copyTo ? `<button class="btn sm" type="button" data-skact="copy" data-to="${copyTo}" title="Copies the folder to ${esc(home(d.targets[copyTo]))}">${icon('copy', 'sm')}Copy to ${copyTo === 'claude' ? 'Claude' : 'ChatGPT'}</button>` : ''}
+      <button class="btn sm ghost" type="button" data-openin="finder" data-path="${esc(d.dir)}" title="Show in Finder">${icon('folder', 'sm')}Finder</button></div>
+    ${files}${content}</div>`;
+}
+async function openSkill(id, quiet) {
+  state.skillOpen = id; state.skillEdit = false; state.skillDraft = null; state.skillFile = null;
+  if (state.skillDetail?.item.id !== id) state.skillDetail = null;
+  paintSkills();
+  try { state.skillDetail = await api(`/api/skills/${id}`); } catch (e) { if (!quiet) toast(e.message, false); state.skillOpen = null; }
+  paintSkills();
+  if (!quiet && !matchMedia('(min-width: 1181px)').matches) $('#sk-reader')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+async function skillsChanged() { await loadSkills(true); if (state.skillOpen && state.skills.some((x) => x.id === state.skillOpen)) await openSkill(state.skillOpen, true); else { state.skillOpen = null; paintSkills(); } }
+/** New session: o aracın hesabı, mesaj kutusunda skill'in çağrısı (Claude "/ad", Codex "$ad"); proje skill'inde proje seçili. Start'a basılmadan bir şey çalışmaz. */
+function skillUse(it, tool) {
+  const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool);
+  if (!accs.length) { toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Model accounts)`, false); return; }
+  const c = it.copies.find((x) => x.tool === tool) || it.copies[0];
+  if (acct(draft.accts[0])?.provider !== tool) draft.accts = [accs[0].id];
+  draft.mode = 'agent'; draft.title = ''; draft.text = `${c.invoke} `;
+  // Proje skill'i: oturum skill'in bulunduğu klasörde açılır (araç skill'i oradan görür)
+  if (it.scope !== 'general' && project(it.scope)) { draft.project = it.scope; if (c.root) { draft.cwd = home(c.root); draft.cwdTouched = true; } else draft.cwdTouched = false; }
+  closeSheet(); sheetNew();
+}
+/** "Create with Claude": Claude Code oturumu skill'in klasöründe (genel: ~/.claude/skills, proje: projenin klasörü), ilk mesaj hazır; Start'a basınca başlar */
+async function skillCreate() {
+  const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === 'claude');
+  if (!accs.length) { toast('Add a Claude account first (Settings → Model accounts)', false); return; }
+  const p = !['__all', '__general'].includes(state.skillSel) ? project(state.skillSel) : null;
+  let cwd, where;
+  if (p) {
+    if (!p.home?.path) { toast(`Give ${p.name} a folder first`, false); return; }
+    cwd = p.home.path; where = '.claude/skills/<skill-name>/SKILL.md in this project';
+  } else {
+    try { cwd = (await api('/api/skills/folder', { method: 'POST', body: {} })).path; } catch (e) { toast(e.message, false); return; }
+    where = '<skill-name>/SKILL.md in this folder (~/.claude/skills), so every session can use it';
+  }
+  if (acct(draft.accts[0])?.provider !== 'claude') draft.accts = [accs[0].id];
+  draft.mode = 'agent'; draft.cwd = home(cwd); draft.cwdTouched = true; draft.project = p?.id || ''; draft.title = 'New skill';
+  draft.text = `Help me write a new Claude Code skill. First ask me what it should do and when it should be used. Then create ${where}: frontmatter with name and a description that says when to use it, then short instructions, plus any helper files it needs. Use the skill-creator skill if you have it.`;
+  closeSheet(); sheetNew();
+}
+async function skillCopy(it, to) {
+  try {
+    const r = await api(`/api/skills/${it.id}/copy`, { method: 'POST', body: { to } });
+    toast(`Copied to ${home(r.to)}`, true, { label: 'Undo', fn: async () => {
+      try { await api('/api/skills/uncopy', { method: 'POST', body: { path: r.to } }); toast('Copy removed'); await skillsChanged(); } catch (e) { toast(e.message, false); }
+    } });
+    await skillsChanged();
+  } catch (e) { toast(e.message, false); }
+}
+async function skillSave() {
+  const d = state.skillDetail; if (!d) return;
+  const content = $('#skill-edit-text')?.value ?? state.skillDraft ?? d.content;
+  try {
+    const w = await api('/api/places/file', { method: 'PUT', body: { path: d.file, content, mtime: d.mtime } });
+    state.skillEdit = false; state.skillDraft = null;
+    toast(`Saved ${d.item.name}`, true, { label: 'Undo', fn: async () => {
+      try { await api('/api/places/file/undo', { method: 'POST', body: { path: w.path, mtime: w.mtime, backup: w.backup } }); toast(`${d.item.name}: change undone`); await skillsChanged(); } catch (e) { toast(e.message, false); }
+    } });
+    await skillsChanged();
+  } catch (e) { toast(e.message, false); }
+}
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-skill], [data-skillsel], [data-skact], [data-skfile], [data-skillsproj], .sk-pick [data-skpick]');
+  if (!t) return;
+  const d = t.dataset;
+  if (d.skpick !== undefined) return; // mesaj kutusundaki seçici kendi mousedown'unda
+  if (d.skillsproj) { state.skillSel = d.skillsproj; store.set('aio-skill-sel', d.skillsproj); state.skillQ = ''; go('skills'); return; }
+  if (d.skillsel) { state.skillSel = d.skillsel; store.set('aio-skill-sel', d.skillsel); paintSkills(); return; }
+  if (d.skill) { openSkill(d.skill); return; }
+  if (d.skfile) { try { const r = await api(`/api/places/file?path=${encodeURIComponent(d.skfile)}`); state.skillFile = { path: r.path, content: r.content }; paintSkills(); } catch (er) { toast(er.message, false); } return; }
+  const it = state.skillDetail?.item;
+  switch (d.skact) {
+    case 'create': skillCreate(); break;
+    case 'close': state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; paintSkills(); break;
+    case 'back': state.skillFile = null; paintSkills(); break;
+    case 'use': if (it) skillUse(it, d.tool); break;
+    case 'copy': if (it) { t.disabled = true; await skillCopy(it, d.to); } break;
+    case 'edit': state.skillEdit = true; state.skillDraft = state.skillDetail?.content ?? ''; paintSkills(); $('#skill-edit-text')?.focus(); break;
+    case 'cancel': state.skillEdit = false; state.skillDraft = null; paintSkills(); break;
+    case 'save': t.disabled = true; await skillSave(); break;
+    default: break;
+  }
+});
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'skills-q') { state.skillQ = t.value; clearTimeout(skillQTimer); skillQTimer = setTimeout(paintSkills, 150); }
+  if (t.id === 'skill-edit-text') state.skillDraft = t.value;
+  if (t.id === 'composer-text') skillPick(t);
+});
+
+/** War Room proje paneli: projenin kendi skill'leri tek satır (Skills sayfasına o projeyle gider) */
+function skillsLine(pid) {
+  if (!state.skills || Date.now() - skillsAt > 60_000) loadSkills().then(() => { const el = $('#wr-sk-line'); if (el && el.dataset.pid === pid) el.innerHTML = skillsLine(pid); });
+  const mine = (state.skills || []).filter((it) => it.scope === pid);
+  if (!mine.length) return '';
+  const names = mine.slice(0, 4).map((it) => `<b>${esc(it.name)}</b>`).join(', ') + (mine.length > 4 ? ` +${mine.length - 4}` : '');
+  return `<button class="sk-line" type="button" data-skillsproj="${esc(pid)}" title="Open in Skills">${icon('bolt', 'sm')}<span>Skills: ${names}</span><span class="sk-line-go">›</span></button>`;
+}
+
+// Mesaj kutusunda skill seçici: satır başında "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri (genel + oturumun klasöründeki proje skill'leri)
+const skp = { list: [], i: 0, ta: null };
+function skillChoices(s, q) {
+  const tool = s?.provider === 'openai' ? 'openai' : s?.provider === 'claude' ? 'claude' : null;
+  if (!tool) return [];
+  const cwd = s.cwd || '';
+  q = q.toLocaleLowerCase('tr');
+  return (state.skills || []).map((it) => ({ it, c: it.copies.find((c) => c.tool === tool && (!c.root || cwd === c.root || cwd.startsWith(`${c.root}/`))) }))
+    .filter((x) => x.c && (!q || x.it.qname.toLocaleLowerCase('tr').includes(q)))
+    .sort((a, b) => (skillUses(b.it) || 0) - (skillUses(a.it) || 0) || (a.it.qname.startsWith(q) ? 0 : 1) - (b.it.qname.startsWith(q) ? 0 : 1) || a.it.qname.localeCompare(b.it.qname))
+    .slice(0, 6);
+}
+function skillPickClose() { skp.list = []; document.querySelectorAll('.sk-pick').forEach((x) => x.remove()); }
+function skillPick(ta) {
+  const s = state.current;
+  const m = /^([/$])([\w:.-]*)$/.exec(ta.value);
+  if (!m || !s || (m[1] === '$' && s.provider !== 'openai')) { skillPickClose(); return; }
+  if (!state.skills) { loadSkills().then(() => { if (document.activeElement === ta) skillPick(ta); }); return; }
+  if (!state.skillUsage) loadSkillUsage();
+  skp.list = skillChoices(s, m[2]); skp.ta = ta;
+  if (skp.i >= skp.list.length) skp.i = 0;
+  const box = ta.closest('.composer-box'); if (!box) return;
+  let el = box.querySelector('.sk-pick');
+  if (!skp.list.length) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.className = 'sk-pick'; el.setAttribute('role', 'listbox'); el.setAttribute('aria-label', 'Skills'); box.prepend(el); }
+  el.innerHTML = skp.list.map((x, i) => `<button type="button" role="option" class="${i === skp.i ? 'on' : ''}" aria-selected="${i === skp.i}" data-skpick="${i}"><code>${esc(x.c.invoke)}</code><small>${esc(x.it.description)}</small></button>`).join('');
+}
+function skillPickUse(i) {
+  const x = skp.list[i], ta = skp.ta; if (!x || !ta) return;
+  ta.value = `${x.c.invoke} `;
+  skillPickClose();
+  ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  fitComposer(ta); if (state.current) setDraft(state.current.id, ta.value);
+}
+document.addEventListener('mousedown', (e) => { const b = e.target.closest('.sk-pick [data-skpick]'); if (b) { e.preventDefault(); skillPickUse(Number(b.dataset.skpick)); } });
+document.addEventListener('focusout', (e) => { if (e.target.id === 'composer-text') setTimeout(() => { if (document.activeElement?.id !== 'composer-text') skillPickClose(); }, 150); });
+// Seçici açıkken oklar / Enter / Tab / Esc seçiciye gider (gönderme ve pencere kapatma çalışmaz)
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'composer-text' || !skp.list.length || !document.querySelector('.sk-pick')) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { skp.i = (skp.i + (e.key === 'ArrowDown' ? 1 : -1) + skp.list.length) % skp.list.length; skillPick(e.target); }
+  else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') skillPickUse(skp.i);
+  else if (e.key === 'Escape') skillPickClose();
+  else return;
+  e.preventDefault(); e.stopPropagation();
+}, true);
+// ---------- Proje Run: projenin komutları (dev server, testler…) ----------
+// Komutlar sadece AI Office'in veritabanında (repoya dosya yazılmaz). Run'a basılmadan bir şey çalışmaz; AI Office kapanınca durur.
+// War Room proje başlığında ▶ Run menüsü, yan panelde Running kutusu, oturum başlığında (klasör projeye aitse) aynı menü.
+state.run = {}; // proje id -> { commands, suggestions, folder, at }
+const runOf = (pid) => state.run[pid] || null;
+const runRunning = (pid) => (runOf(pid)?.commands || []).filter((c) => c.status === 'running');
+function runAge(r) {
+  const s = Math.max(0, Math.round(((r.ended_at || Date.now()) - r.started_at) / 1000));
+  return s < 60 ? `${s} s` : dur(s);
+}
+function loadRun(pid, force = false) {
+  const cur = runOf(pid);
+  if (!pid || (!force && cur && (cur.loading || Date.now() - cur.at < 2500))) return Promise.resolve(cur);
+  state.run[pid] = { ...(cur || { commands: [], suggestions: [], folder: null }), at: Date.now(), loading: true };
+  return api(`/api/run?project=${encodeURIComponent(pid)}`).then((r) => {
+    state.run[pid] = { ...r, at: Date.now() };
+    if (r.commands.some((c) => c.port)) loadPreviews();
+    runPaint(pid);
+    return state.run[pid];
+  }).catch(() => { if (state.run[pid]) state.run[pid].loading = false; return null; });
+}
+/** Oturumun klasörü projenin ana klasörünün ya da yerlerinden birinin içindeyse o proje */
+function sessionRunProject(s) {
+  if (!s?.cwd || s.mode !== 'agent') return null;
+  const p = project(s.project_id);
+  if (!p) return null;
+  const dirs = [p.home?.path, ...(p.places || []).map((x) => x.path)].filter(Boolean);
+  return dirs.some((d) => s.cwd === d || s.cwd.startsWith(`${d}/`)) ? p : null;
+}
+const runBtnInner = (pid) => { const n = runRunning(pid).length; return `${icon('play', 'sm')}Run${n ? ` · ${n}` : ''}<span class="run-caret" aria-hidden="true"></span>`; };
+function runMenuBtn(pid) {
+  if (!runOf(pid)) loadRun(pid);
+  return `<button class="wr-sec-add wr-sec-run" type="button" data-runmenu="${pid}" aria-haspopup="menu" title="Run a command of this project">${runBtnInner(pid)}</button>`;
+}
+function renderSessionRun() {
+  const el = $('#s-run'); if (!el) return;
+  const p = sessionRunProject(state.current);
+  if (!p) { el.innerHTML = ''; return; }
+  if (!runOf(p.id)) loadRun(p.id);
+  el.innerHTML = `<button class="tool-pill" type="button" data-runmenu="${p.id}" aria-haspopup="menu" title="Run a command of ${esc(p.name)}">${runBtnInner(p.id)}</button>`;
+}
+/** Yan paneldeki Running kutusu: çalışanlar, hata verenler ve son 10 dakikada bitenler */
+function runBox(pid) {
+  const r = runOf(pid);
+  if (!r) { loadRun(pid); return ''; }
+  const shown = r.commands.filter((c) => c.status === 'running' || c.status === 'failed' || ((c.status === 'ok' || c.status === 'stopped') && Date.now() - c.ended_at < 600_000));
+  if (!shown.length) return '';
+  return `<section class="panel panel-pad proj-box wr-ps run-box">
+    <div class="section-title"><h2>Running</h2><span class="spacer"></span><button class="btn sm ghost" type="button" data-runmenu="${pid}" aria-haspopup="menu">${icon('play', 'sm')}Run</button></div>
+    <div class="run-rows">${shown.map((c) => runRow(c, pid)).join('')}</div>
+    <p class="run-note">Commands started here stop when AI Office stops.</p>
+  </section>`;
+}
+function runPreviewBtn(c) {
+  if (!c.port) return '';
+  const p = (state.previews?.items || []).find((x) => x.port === c.port);
+  if (!p || !state.previews?.tailscale) return '';
+  return p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('globe', 'sm')}Open preview</a>`
+    : `<button class="btn sm" type="button" data-pv-open="${c.port}" title="Share :${c.port} with your devices for 4 hours">${icon('globe', 'sm')}Share preview</button>`;
+}
+/** Durum: "running · 12 min · :5173 · 180 MB" ya da "failed (exit 1) 2 m ago" */
+function runState(c) {
+  if (c.status === 'running') return ['running', runAge(c), c.port ? `:${c.port}` : '', c.mem ? `${c.mem} MB` : ''].filter(Boolean).join(' · ');
+  const st = { ok: 'finished', failed: `failed${c.code != null ? ` (exit ${c.code})` : ''}`, stopped: 'stopped' }[c.status];
+  return st ? `${st} ${ago(c.ended_at)}` : 'not running';
+}
+const runMeta = (c) => `${c.command} · ${runState(c).replace(/^running · /, '')}`;
+function runRow(c, pid) {
+  const acts = c.status === 'running'
+    ? `${runPreviewBtn(c)}<button class="btn sm" type="button" data-runlogs="${c.id}" data-pid="${pid}">Logs</button><button class="btn sm ghost" type="button" data-runstop="${c.id}" data-pid="${pid}">Stop</button>`
+    : `${c.status === 'failed' ? `<button class="btn sm primary" type="button" data-runfix="${c.id}" data-pid="${pid}">${icon('sparkles', 'sm')}Fix with agent</button>` : ''}<button class="btn sm" type="button" data-runlogs="${c.id}" data-pid="${pid}">Logs</button><button class="btn sm ghost" type="button" data-runstart="${c.id}" data-pid="${pid}">Rerun</button>`;
+  return `<div class="run-row"><span class="run-dot st-${c.status}" aria-hidden="true"></span><div class="run-main"><b>${esc(c.name)}</b><small title="${esc(c.command)}">${esc(runMeta(c))}</small></div><div class="run-acts">${acts}</div></div>`;
+}
+function runPaint(pid) {
+  if (state.route === 'warroom' && state.wrProj === pid) { const box = $('#wr-runbox'); if (box) box.innerHTML = runBox(pid); }
+  document.querySelectorAll(`[data-runmenu="${pid}"]`).forEach((b) => { if (!b.closest('.run-box')) b.innerHTML = runBtnInner(pid); });
+  const pop = $('#run-pop'); if (pop && pop.dataset.pid === pid) pop.innerHTML = runMenuHtml(pid);
+  const sm = $('#run-sheet-menu'); if (sm && sm.dataset.pid === pid) sm.innerHTML = runMenuHtml(pid);
+  const ed = $('#run-edit'); if (ed && ed.dataset.pid === pid && !ed.contains(document.activeElement)) ed.innerHTML = runEditBody(pid);
+}
+// Menü: komutlar, package.json / Makefile önerileri (+ ile listeye eklenir), Edit run commands…
+function runMenuHtml(pid) {
+  const r = runOf(pid);
+  if (!r) return '<div class="run-mh">Loading…</div>';
+  const cmds = r.commands, sugs = r.suggestions || [];
+  const srcs = [...new Set(sugs.map((s) => s.source))].join(' and ');
+  return `${cmds.map((c) => `<button class="run-mi" type="button" role="menuitem" data-runstart="${c.id}" data-pid="${pid}"><span class="run-dot st-${c.status}" aria-hidden="true"></span><span class="run-mi-n">${esc(c.name)}${c.status === 'running' ? ' <em>running</em>' : ''}</span><small>${esc(c.command)}</small></button>`).join('')}
+    ${cmds.length ? '' : `<div class="run-mh">${r.folder ? 'No run commands yet' : 'Set the project folder first'}</div>`}
+    ${sugs.length ? `<div class="run-sep"></div><div class="run-mh">Found in ${esc(srcs)}</div>${sugs.map((s, i) => `<button class="run-mi" type="button" role="menuitem" data-runsug="${i}" data-pid="${pid}" title="Add to this project's run commands"><span class="run-plus" aria-hidden="true">+</span><span class="run-mi-n">${esc(s.name)}</span><small>${esc(s.command)}</small></button>`).join('')}` : ''}
+    <div class="run-sep"></div><button class="run-mi" type="button" role="menuitem" data-runedit="${pid}"><span class="run-plus" aria-hidden="true">${icon('pencil', 'sm')}</span><span class="run-mi-n">Edit run commands…</span></button>
+    <div class="run-foot">Runs in ${esc(home(r.folder) || 'the project folder')} · stops when AI Office stops</div>`;
+}
+const closeRunMenu = () => $('#run-pop')?.remove();
+function openRunMenu(btn, pid) {
+  const open = $('#run-pop');
+  closeRunMenu();
+  if (open && open.dataset.pid === pid && open.dataset.anchor === btn.dataset.anchorId) return; // aynı düğme: kapat
+  loadRun(pid, true);
+  if (matchMedia('(max-width: 860px)').matches) { // telefonda pencere
+    openSheet(`${sheetHead(`Run · ${esc(project(pid)?.name || '')}`)}<div class="sheet-body run-menu" id="run-sheet-menu" data-pid="${pid}">${runMenuHtml(pid)}</div>`);
+    return;
+  }
+  btn.dataset.anchorId ||= Math.random().toString(36).slice(2);
+  const el = document.createElement('div');
+  el.className = 'run-pop run-menu'; el.id = 'run-pop'; el.dataset.pid = pid; el.dataset.anchor = btn.dataset.anchorId; el.setAttribute('role', 'menu');
+  el.innerHTML = runMenuHtml(pid);
+  document.body.append(el);
+  const b = btn.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  const left = b.right - w >= 8 ? b.right - w : b.left; // sağa hizalı; sığmazsa düğmenin solundan
+  el.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
+  el.style.top = `${b.bottom + 6 + h > innerHeight - 8 && b.top - h - 6 > 8 ? b.top - h - 6 : b.bottom + 6}px`;
+}
+async function runStart(id, pid, restart = false) {
+  const c = runOf(pid)?.commands.find((x) => x.id === id);
+  if (c?.status === 'running' && !restart) { sheetRunRestart(c, pid); return; }
+  try {
+    await api(`/api/run/${id}/start`, { method: 'POST', body: { restart } });
+    toast(`${restart ? 'Restarted' : 'Started'} ${c?.name || 'command'}`);
+  } catch (e) {
+    if (e.status === 409 && c) { await loadRun(pid, true); sheetRunRestart(c, pid); return; }
+    toast(e.message, false);
+  }
+  loadRun(pid, true);
+}
+function sheetRunRestart(c, pid) {
+  openSheet(`${sheetHead(`Restart ${esc(c.name)}?`, 'It is running now. Restarting stops it and starts it again.')}
+    <div class="sheet-body"><code class="run-cmd">${esc(c.command)}</code></div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-runlogs="${c.id}" data-pid="${pid}">Logs</button><button class="btn ghost" type="button" data-runstop="${c.id}" data-pid="${pid}" data-close-after>Stop</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-runrestart="${c.id}" data-pid="${pid}">${icon('refresh', 'sm')}Restart</button></div>`);
+}
+async function runStop(id, pid) {
+  try { await api(`/api/run/${id}/stop`, { method: 'POST' }); toast('Stopped'); } catch (e) { toast(e.message, false); }
+  if (pid) loadRun(pid, true);
+  setTimeout(() => loadBackground(true), 300);
+}
+/** Hata verdi: New session o projede/klasörde, mesajda komut, çıkış kodu ve günlüğün sonu. Start'a basılmadan hiçbir şey çalışmaz. */
+async function runFix(id, pid) {
+  let r;
+  try { r = await api(`/api/run/${id}/logs`); } catch (e) { toast(e.message, false); return; }
+  const tail = (r.lines || []).slice(-60).join('\n');
+  saveDraft();
+  Object.assign(draft, { project: project(pid) ? pid : '', mode: 'agent', cwd: home(r.cwd || runOf(pid)?.folder || ''), cwdTouched: true, title: '',
+    text: `The run command "${r.name}" failed in ${home(r.cwd)}${r.code != null ? ` with exit code ${r.code}` : ''}.\n\nCommand: ${r.command}\n\nLast lines of its output:\n\`\`\`\n${tail || '(no output)'}\n\`\`\`\n\nFind the cause and fix it, then tell me what you changed.` });
+  closeSheet(); sheetNew();
+}
+// Günlük penceresi: açıkken 1,5 sn'de bir tazelenir; en alttaysa en altta kalır
+let runLogTimer = null;
+function sheetRunLogs(id, pid) {
+  const c = runOf(pid)?.commands.find((x) => x.id === id);
+  openSheet(`${sheetHead(`Logs · ${esc(c?.name || '')}`, esc(c?.command || ''))}
+    <div class="sheet-body run-log-body"><div class="run-log-status" id="run-log-st"></div><pre class="run-log" id="run-log" data-id="${id}" data-pid="${pid}">Loading…</pre></div>
+    <div class="sheet-foot" id="run-log-acts"><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
+  clearInterval(runLogTimer);
+  const tick = async () => {
+    const pre = $('#run-log');
+    if (!pre || pre.dataset.id !== id) { clearInterval(runLogTimer); return; }
+    let r;
+    try { r = await api(`/api/run/${id}/logs`); } catch { return; }
+    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    pre.textContent = r.lines.length ? r.lines.join('\n') : r.status === 'idle' ? 'Not run since AI Office started.' : 'No output yet.';
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+    const st = $('#run-log-st');
+    if (st) st.innerHTML = `<span class="run-dot st-${r.status}" aria-hidden="true"></span>${esc(runState(r))}${r.seq > r.lines.length ? ` · last ${r.lines.length} lines` : ''}`;
+    const acts = $('#run-log-acts');
+    if (acts) acts.innerHTML = `${r.status === 'failed' ? `<button class="btn primary" type="button" data-runfix="${id}" data-pid="${pid}">${icon('sparkles', 'sm')}Fix with agent</button>` : ''}${r.status === 'running' ? `${runPreviewBtn(r)}<button class="btn ghost" type="button" data-runstop="${id}" data-pid="${pid}">Stop</button>` : `<button class="btn ghost" type="button" data-runstart="${id}" data-pid="${pid}">${r.status === 'idle' ? 'Run' : 'Rerun'}</button>`}<span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button>`;
+  };
+  tick(); runLogTimer = setInterval(tick, 1500);
+}
+// Komutları düzenle: ad, komut, klasör (boş = ana klasör), sıra, sil (Undo), öneriler
+function runEditBody(pid) {
+  const r = runOf(pid);
+  if (!r) return '<div class="dim">Loading…</div>';
+  const rows = r.commands.map((c, i) => `<div class="run-ed-row" data-runrow="${c.id}">
+      <div class="run-ed-fields">
+        <input class="input" data-runf="name" value="${esc(c.name)}" maxlength="60" placeholder="Name" aria-label="Name">
+        <input class="input mono" data-runf="command" value="${esc(c.command)}" maxlength="2000" placeholder="Command" aria-label="Command">
+        <input class="input mono" data-runf="folder" value="${esc(home(c.folder || ''))}" placeholder="${esc(home(r.folder) || 'Project folder')}" aria-label="Folder (empty = project folder)">
+      </div>
+      <div class="run-ed-acts">
+        <button class="btn sm icon ghost" type="button" data-runmove="${c.id}" data-dir="-1" ${i ? '' : 'disabled'} aria-label="Move up" title="Move up">↑</button>
+        <button class="btn sm icon ghost" type="button" data-runmove="${c.id}" data-dir="1" ${i < r.commands.length - 1 ? '' : 'disabled'} aria-label="Move down" title="Move down">↓</button>
+        <button class="btn sm icon ghost" type="button" data-rundel="${c.id}" data-pid="${pid}" aria-label="Delete" title="Delete">${icon('trash', 'sm')}</button>
+      </div></div>`).join('');
+  const sugs = r.suggestions || [];
+  return `${rows || '<p class="dim run-ed-empty">No run commands yet. Add one below, or pick from what was found in the folder.</p>'}
+    <form class="run-ed-add" data-runadd="${pid}">
+      <input class="input" name="name" maxlength="60" placeholder="Name (Dev server)" aria-label="Name">
+      <input class="input mono" name="command" maxlength="2000" placeholder="Command (npm run dev)" aria-label="Command" required>
+      <button class="btn sm" type="submit">${icon('plus', 'sm')}Add</button>
+    </form>
+    ${sugs.length ? `<div class="run-mh">Found in ${esc(home(r.folder))}</div><div class="run-sugs">${sugs.map((s, i) => `<button class="run-sug" type="button" data-runsug="${i}" data-pid="${pid}"><span class="run-plus" aria-hidden="true">+</span><b>${esc(s.name)}</b><code>${esc(s.command)}</code><small>${esc(s.source)}</small></button>`).join('')}</div>` : ''}
+    <p class="run-note">Saved in AI Office only; nothing is written to the repository. Commands run in your login shell, like in Terminal, and stop when AI Office stops.</p>`;
+}
+function sheetRunEdit(pid) {
+  closeRunMenu();
+  loadRun(pid, true);
+  openSheet(`${sheetHead(`Run commands · ${esc(project(pid)?.name || '')}`, 'What ▶ Run offers for this project')}
+    <div class="sheet-body run-edit" id="run-edit" data-pid="${pid}">${runEditBody(pid)}</div>
+    <div class="sheet-foot"><span class="spacer"></span><button class="btn primary" type="button" data-close>Done</button></div>`, { wide: true });
+}
+async function runAddSuggestion(pid, i) {
+  const s = runOf(pid)?.suggestions?.[Number(i)];
+  if (!s) return;
+  try { await api('/api/run/commands', { method: 'POST', body: { project_id: pid, name: s.name, command: s.command } }); toast(`Added ${s.name}`); } catch (e) { toast(e.message, false); }
+  await loadRun(pid, true);
+}
+async function runDelete(id, pid) {
+  try {
+    const { removed } = await api(`/api/run/commands/${id}`, { method: 'DELETE' });
+    await loadRun(pid, true);
+    if (removed) toast(`Deleted ${removed.name}`, true, { label: 'Undo', fn: async () => { try { await api('/api/run/commands', { method: 'POST', body: { restore: removed } }); } catch (e) { toast(e.message, false); } loadRun(pid, true); } });
+  } catch (e) { toast(e.message, false); }
+}
+async function runMove(id, dir) {
+  const ed = $('#run-edit'); const pid = ed?.dataset.pid; const r = runOf(pid);
+  if (!r) return;
+  const ids = r.commands.map((c) => c.id), i = ids.indexOf(id), j = i + Number(dir);
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try { await api('/api/run/order', { method: 'POST', body: { project_id: pid, ids } }); } catch (e) { toast(e.message, false); }
+  await loadRun(pid, true);
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-runmenu], [data-runstart], [data-runrestart], [data-runstop], [data-runlogs], [data-runfix], [data-runedit], [data-runsug], [data-rundel], [data-runmove]');
+  if (!t) { if (!e.target.closest('#run-pop')) closeRunMenu(); return; }
+  e.preventDefault(); e.stopPropagation();
+  const d = t.dataset, pid = d.pid || d.runmenu || d.runedit;
+  if (d.runmenu) { openRunMenu(t, d.runmenu); return; }
+  closeRunMenu();
+  if (d.runstart) { if (t.closest('#run-sheet-menu') && !runOf(pid)?.commands.find((c) => c.id === d.runstart && c.status === 'running')) closeSheet(); runStart(d.runstart, pid); return; }
+  if (d.runrestart) { closeSheet(); runStart(d.runrestart, pid, true); return; }
+  if (d.runstop) { if (d.closeAfter !== undefined) closeSheet(); runStop(d.runstop, pid || [...Object.keys(state.run)].find((k) => runOf(k)?.commands.some((c) => c.id === d.runstop))); return; }
+  if (d.runlogs) { sheetRunLogs(d.runlogs, pid); return; }
+  if (d.runfix) { runFix(d.runfix, pid); return; }
+  if (d.runedit) { sheetRunEdit(d.runedit); return; }
+  if (d.runsug) { runAddSuggestion(pid, d.runsug); return; }
+  if (d.rundel) { runDelete(d.rundel, pid); return; }
+  if (d.runmove) { runMove(d.runmove, d.dir); }
+}, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRunMenu(); });
+addEventListener('resize', closeRunMenu);
+document.addEventListener('scroll', (e) => { if (!e.target.closest?.('#run-pop')) closeRunMenu(); }, true);
+// Düzenleme: alan değişince kaydedilir
+document.addEventListener('change', async (e) => {
+  const f = e.target.closest?.('[data-runf]');
+  if (!f) return;
+  const row = f.closest('[data-runrow]'), pid = $('#run-edit')?.dataset.pid;
+  try { await api(`/api/run/commands/${row.dataset.runrow}`, { method: 'PATCH', body: { [f.dataset.runf]: f.value } }); toast('Saved'); }
+  catch (er) { toast(er.message, false); }
+  if (pid) { await loadRun(pid, true); const ed = $('#run-edit'); if (ed) ed.innerHTML = runEditBody(pid); }
+});
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest?.('[data-runadd]');
+  if (!form) return;
+  e.preventDefault();
+  const pid = form.dataset.runadd, fd = new FormData(form);
+  try { await api('/api/run/commands', { method: 'POST', body: { project_id: pid, name: fd.get('name'), command: fd.get('command') } }); toast('Added'); }
+  catch (er) { toast(er.message, false); return; }
+  await loadRun(pid, true);
+  const ed = $('#run-edit'); if (ed) { ed.innerHTML = runEditBody(pid); ed.querySelector('[data-runadd] input[name=name]')?.focus(); }
+}, true);
+// Çalışan komut varken durum ve süre tazelenir (War Room'da seçili proje, açık oturumun projesi)
+setInterval(() => {
+  if (document.hidden) return;
+  const pids = new Set();
+  if (state.route === 'warroom' && project(state.wrProj)) pids.add(state.wrProj);
+  if (state.route === 'session') { const p = sessionRunProject(state.current); if (p) pids.add(p.id); }
+  for (const pid of pids) { const r = runOf(pid); if (!r || runRunning(pid).length || Date.now() - r.at > 30_000) loadRun(pid); }
+}, 3000);
+// ---------- Zamanlanmış görevler (War Room → Scheduled; sunucu: schedules.js) ----------
+// Kullanıcının kurduğu görev, zamanı gelince normal bir oturum açar (War Room'da ⏱). AI Office başka hiçbir şeyi kendiliğinden çalıştırmaz.
+state.schedules = null; state.schedulesAt = 0; state.schErr = null;
+const SCH_KINDS = { daily: 'Every day', weekdays: 'Weekdays', weekly: 'Weekly', hours: 'Every N hours', cron: 'Custom' };
+const SCH_PERMS = { readonly: 'Read-only', ask: 'Ask me', edit: 'Auto-edit' };
+// Sunucudaki permissionFor ile aynı eşleme: pencerede seçilen hesabın kendi seçeneğinin adı görünür
+const SCH_PERM_MAP = {
+  readonly: { claude: 'plan', openai: 'read-only', gemini: 'plan', kimi: 'plan' },
+  ask: { claude: 'default', openai: 'read-only', gemini: 'default', kimi: 'default' },
+  edit: { claude: 'acceptEdits', openai: 'workspace-write', gemini: 'autoEdit', kimi: 'auto' },
+};
+const SCH_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function schPermLabel(provider, perm) {
+  const v = SCH_PERM_MAP[perm]?.[provider];
+  const list = provider === 'openai' ? CODEX_SANDBOX : PERM_MODES[provider];
+  return v && list ? list[v] : '';
+}
+/** "Today 08:30", "Tomorrow 08:30", "Mon 24 Nov 08:30" */
+function schWhen(t) {
+  if (!t) return '';
+  const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - today.getTime()) / 864e5);
+  const hhmm = d.toTimeString().slice(0, 5);
+  if (days === 0) return `Today ${hhmm}`;
+  if (days === 1) return `Tomorrow ${hhmm}`;
+  if (days === -1) return `Yesterday ${hhmm}`;
+  return `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm}`;
+}
+function loadSchedules(force = false) {
+  if (!force && Date.now() - state.schedulesAt < 20_000) return;
+  state.schedulesAt = Date.now();
+  api('/api/schedules').then((r) => { state.schedules = r.items; state.schErr = null; paintSchedules(); })
+    .catch((e) => { state.schErr = e.status === 404 ? 'Restart AI Office to use scheduled tasks (the running server is older than this page).' : e.message; paintSchedules(); });
+}
+/** Menüdeki sayı ve liste yerinde güncellenir */
+function paintSchedules() {
+  if (state.route !== 'warroom') return;
+  const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
+  const l = $('#sch-list'); if (l) l.innerHTML = schList();
+  const h = $('#sch-sub'); if (h) h.textContent = schSub();
+}
+const schOn = () => (state.schedules || []).filter((x) => x.enabled);
+function schSub() {
+  if (!state.schedules) return 'Runs on this Mac while AI Office is running';
+  const on = schOn().length, off = state.schedules.length - on;
+  return ['Runs on this Mac while AI Office is running', state.schedules.length ? `${on} on${off ? `, ${off} paused` : ''}` : ''].filter(Boolean).join(' · ');
+}
+function schView() {
+  loadSchedules();
+  return `<div class="later-page sch-page">
+    <div class="sch-head"><div><b>Scheduled</b><small id="sch-sub">${esc(schSub())}</small></div><span class="spacer"></span><button class="btn sm primary" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>
+    <div id="sch-list">${schList()}</div>
+  </div>`;
+}
+function schList() {
+  if (!state.schedules) return state.schErr ? `<p class="wr-empty">${esc(state.schErr)}</p>` : '<div class="dim">Loading…</div>';
+  if (!state.schedules.length) return `<div class="sch-empty"><p>Nothing scheduled yet.</p><p class="dim">A scheduled task opens a normal session at the time you pick, with the account, model and permissions you choose: a morning summary of failed pipelines, a weekly cost check. Each run shows up in War Room marked ${icon('timer', 'sm')}.</p><button class="btn sm" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
+  // Model adları hesabın model listesinden; yüklenmemişse bir kez yüklenip liste yeniden çizilir
+  for (const id of new Set(state.schedules.map((x) => x.account_id))) if (acct(id) && !state.models?.[id]) getModels(id).then(() => paintSchedules());
+  return `<div class="sch-rows">${state.schedules.map(schRow).join('')}</div><p class="sch-foot dim">Each run is a normal session in War Room, marked ${icon('timer', 'sm')}. If the Mac is asleep or AI Office is off at that time, the task follows its own rule when it comes back.</p>`;
+}
+function schLast(x) {
+  const s = x.last_session_id ? gridSession(x.last_session_id) : null;
+  const open = s ? ` · <button class="linkish" type="button" data-wr="${s.id}">Open</button>` : '';
+  if (x.hold_reason) return `<span class="sch-st warn">${icon('clock', 'sm')}${esc(x.hold_reason)} · retries ${esc(schWhen(x.hold_until))}</span>`;
+  switch (x.last_status) {
+    case 'running': return `<span class="sch-st ok"><i class="sch-dot"></i>Running now${open}</span>`;
+    case 'waiting': return `<span class="sch-st warn"><i class="sch-dot"></i>Waiting for you · ${esc(schWhen(x.last_run_at))}${open}</span>`;
+    case 'done': return `<span class="sch-st ok">${icon('check', 'sm')}${esc(schWhen(x.last_run_at))}${s?.last ? ` · “${esc(s.last.slice(0, 90))}”` : ''}${x.last_note ? ` · ${esc(x.last_note)}` : ''}${open}</span>`;
+    case 'error': return `<span class="sch-st bad">${icon('alert', 'sm')}${esc(schWhen(x.last_run_at))} · ${esc(x.last_note || 'Stopped with an error')}${open}</span>`;
+    case 'skipped': return `<span class="sch-st">${esc(x.last_note || 'Skipped')}</span>`;
+    default: return '<span class="sch-st">Not run yet</span>';
+  }
+}
+function schRow(x) {
+  const a = acct(x.account_id), p = project(x.project_id);
+  const model = x.model ? modelName(x.account_id, x.model) : 'Default model';
+  const where = x.mode === 'chat' ? 'Chat' : p ? p.name : ['~', ''].includes(home(x.cwd || '')) ? 'Home (~)' : base(x.cwd);
+  const perm = x.mode === 'chat' ? '' : SCH_PERMS[x.perm];
+  const next = !x.enabled ? 'Paused' : x.hold_reason || !x.next_run_at ? '' : `Next: ${schWhen(x.next_run_at)}`; // ertelenmişse satırda yeniden deneme zamanı var
+  return `<div class="sch-row${x.enabled ? '' : ' off'}" style="--pc:${p ? p.color : 'var(--line)'}">
+    <button class="sch-toggle${x.enabled ? ' on' : ''}" type="button" role="switch" aria-checked="${x.enabled}" data-schtoggle="${x.id}" title="${x.enabled ? 'On · click to pause' : 'Paused · click to turn on'}" aria-label="${x.enabled ? 'Pause' : 'Turn on'} ${esc(x.name)}"></button>
+    <div class="sch-main">
+      <button class="sch-t" type="button" data-schedit="${x.id}" title="Edit">${esc(x.name)}</button>
+      <small class="sch-s">${[esc(x.when_text), p || x.mode === 'chat' ? esc(where) : `<span title="${esc(x.cwd || '')}">${esc(where)}</span>`, `${a ? provMark(a.provider) : ''}${esc(a ? `${PROVIDERS[a.provider].name}${a.auth === 'api' ? ' API' : ''}` : 'Account removed')} · ${esc(model)}`, esc(perm)].filter(Boolean).join(' · ')}</small>
+      <small class="sch-last">${schLast(x)}${next ? `<span class="sch-next">${esc(next)}</span>` : ''}</small>
+    </div>
+    <span class="later-acts sch-acts"><button class="btn sm" type="button" data-schrun="${x.id}" title="Start it now; the next scheduled time stays the same">${icon('play', 'sm')}<span>Run now</span></button><button class="btn sm icon ghost" type="button" data-schedit="${x.id}" title="Edit" aria-label="Edit">${icon('pencil', 'sm')}</button><button class="btn sm icon ghost" type="button" data-schdel="${x.id}" title="Delete" aria-label="Delete">${icon('trash', 'sm')}</button></span>
+  </div>`;
+}
+
+// Pencere: yeni görev ve düzenleme aynı
+let schFlow = null;
+async function sheetSchedule(id = null) {
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (!accounts.length) { toast('Add an account first (Settings → Model Accounts)', false); return; }
+  const x = id ? state.schedules?.find((s) => s.id === id) : null;
+  if (id && !x) return;
+  if (!schFlow || schFlow.id !== id) {
+    const first = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0]).id;
+    schFlow = x ? { id, name: x.name, prompt: x.prompt, project: x.project_id || '', cwd: home(x.cwd || ''), cwdTouched: true, account: x.account_id, model: x.model || '', mode: x.mode, perm: x.perm,
+      kind: x.spec.kind, time: x.spec.time || '08:30', days: x.spec.days || [1], every: x.spec.every || 6, cron: x.spec.cron || '0 9 * * 1-5', missed: x.missed, notify: x.notify, enabled: x.enabled, prev: null }
+      : { id: null, name: '', prompt: '', project: '', cwd: '', cwdTouched: false, account: first, model: null, mode: 'agent', perm: 'readonly',
+        kind: 'weekdays', time: '08:30', days: [1], every: 6, cron: '0 9 * * 1-5', missed: 'run', notify: 'needs', enabled: true, prev: null };
+  }
+  const f = schFlow;
+  if (!accounts.some((a) => a.id === f.account)) { f.account = accounts[0].id; f.model = null; }
+  const m = await getModels(f.account);
+  if (f.model === null) f.model = lightModel(f.account); // tekrar eden işler için varsayılan hafif model (seçilebilir)
+  if (!f.cwdTouched) f.cwd = home(suggestedFolder(f.project).path || '');
+  const a = acct(f.account), agent = f.mode === 'agent';
+  const seg = (attr, opts, cur) => `<div class="seg" role="group">${Object.entries(opts).map(([k, l]) => `<button type="button" class="${String(cur) === k ? 'on' : ''}" ${attr}="${k}" aria-pressed="${String(cur) === k}">${l}</button>`).join('')}</div>`;
+  const permHint = agent ? `${esc(PROVIDERS[a.provider].agent)}: ${esc(schPermLabel(a.provider, f.perm))}${f.perm === 'readonly' ? ' · reads, changes nothing' : f.perm === 'ask' ? ' · the run waits for your approval' : ' · edits files without asking'}` : 'Chat has no tools';
+  openSheet(`${sheetHead(f.id ? 'Edit scheduled task' : 'New scheduled task', 'Opens a normal session at the time you pick')}
+    <form class="sheet-body sch-form" id="sch-form">
+      <label class="field">Name<input class="input" id="sch-name" maxlength="120" value="${esc(f.name)}" placeholder="Morning summary" autocomplete="off"></label>
+      <label class="field">What to do<textarea class="input" id="sch-prompt" placeholder="List the Step Functions runs that failed since yesterday and the likely cause of each. Do not fix anything.">${esc(f.prompt)}</textarea></label>
+      <div class="sch-two">
+        <label class="field">Project<select class="input" id="sch-project"><option value="">No project</option>${(state.data?.projects || []).map((p) => `<option value="${p.id}" ${f.project === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="field">Account<select class="input" id="sch-acct">${accounts.map((x) => `<option value="${x.id}" ${f.account === x.id ? 'selected' : ''}>${esc(PROVIDERS[x.provider].name)}${x.auth === 'api' ? ' API' : ''}${nsAcctSub(x) ? ` · ${esc(nsAcctSub(x))}` : ''}</option>`).join('')}</select></label>
+        <label class="field">Model<select class="input" id="sch-model">${modelOptions(m, f.model)}</select></label>
+        <div class="field">Mode${seg('data-schmode', { agent: 'Code', chat: 'Chat' }, f.mode)}</div>
+      </div>
+      ${agent ? `<label class="field">Folder<span class="path-row"><input class="input ns-path" id="sch-cwd" value="${esc(f.cwd)}" placeholder="~/code/…" autocomplete="off" spellcheck="false">${browseBtn('sch-cwd')}</span></label>` : ''}
+      <div class="field">When${seg('data-schkind', SCH_KINDS, f.kind)}
+        <div class="sch-when">
+          ${f.kind === 'cron' ? `<input class="input mono" id="sch-cron" value="${esc(f.cron)}" placeholder="0 9 * * 1-5" autocomplete="off" spellcheck="false" aria-label="Cron: minute hour day month weekday">`
+            : `${f.kind === 'hours' ? `<label class="sch-inl">Every<input class="input" id="sch-every" type="number" min="1" max="23" value="${esc(f.every)}" aria-label="Every N hours">hours from</label>` : ''}<input class="input sch-time" id="sch-time" type="time" value="${esc(f.time)}" aria-label="Time">`}
+          ${f.kind === 'weekly' ? `<span class="sch-days">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" class="chip ${f.days.includes(d) ? 'on' : ''}" data-schday="${d}" aria-pressed="${f.days.includes(d)}">${SCH_DAYS[d]}</button>`).join('')}</span>` : ''}
+        </div>
+        <span class="hint" id="sch-prev">${schPrevText()}</span>
+      </div>
+      ${agent ? `<div class="field">Permissions${seg('data-schperm', { readonly: 'Read-only (recommended)', ask: 'Ask me', edit: 'Auto-edit' }, f.perm)}<span class="hint">${permHint}</span></div>` : ''}
+      <div class="sch-two">
+        <div class="field">If the Mac was asleep${seg('data-schmissed', { run: 'Run when it wakes', skip: 'Skip' }, f.missed)}</div>
+        <div class="field">Tell me${seg('data-schnotify', { always: 'Always', needs: 'Only if it needs me' }, f.notify)}<span class="hint">${f.notify === 'needs' ? 'A run that ends fine is not marked as a new reply; approvals and errors still show in Needs you.' : 'Every finished run shows as a new reply.'}</span></div>
+      </div>
+      <p class="error" id="sch-error" hidden style="color:var(--bad);margin:0"></p>
+    </form>
+    <div class="sheet-foot">${f.id ? `<button class="btn ghost" type="button" data-schdel="${f.id}">${icon('trash', 'sm')}Delete</button>` : ''}<span class="spacer"></span><button class="btn ghost" type="button" data-schsave="run" title="${f.id ? 'Save and start it now' : 'Save it and start the first run now'}">${icon('play', 'sm')}Run once now</button><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-schsave="save">Save</button></div>`, { wide: true });
+  syncPills($('#sheet-root'));
+  schPreview();
+}
+function schPrevText() {
+  const p = schFlow?.prev;
+  if (!p) return '';
+  if (p.error) return `<span style="color:var(--bad)">${esc(p.error)}</span>`;
+  return p.upcoming.length ? `Next: ${p.upcoming.map(schWhen).map(esc).join(' · ')}` : '';
+}
+/** Pencereden alanları oku (yeniden çizimde kaybolmasın) */
+function schRead() {
+  const f = schFlow; if (!f) return;
+  const v = (id) => document.getElementById(id);
+  if (v('sch-name')) f.name = v('sch-name').value;
+  if (v('sch-prompt')) f.prompt = v('sch-prompt').value;
+  if (v('sch-project')) f.project = v('sch-project').value;
+  if (v('sch-model')) f.model = v('sch-model').value;
+  if (v('sch-cwd')) f.cwd = v('sch-cwd').value;
+  if (v('sch-time')) f.time = v('sch-time').value;
+  if (v('sch-every')) f.every = Number(v('sch-every').value) || f.every;
+  if (v('sch-cron')) f.cron = v('sch-cron').value;
+}
+const schSpec = (f) => ({ kind: f.kind, time: f.time, days: f.days, every: f.every, cron: f.cron });
+let schPrevTimer = null;
+function schPreview() {
+  clearTimeout(schPrevTimer);
+  schPrevTimer = setTimeout(async () => {
+    const f = schFlow; if (!f) return;
+    const spec = schSpec(f), key = JSON.stringify(spec);
+    try { const r = await api('/api/schedules/preview', { method: 'POST', body: { spec } }); if (schFlow === f) f.prev = { key, upcoming: r.upcoming }; }
+    catch (e) { if (schFlow === f) f.prev = { key, error: e.message, upcoming: [] }; }
+    const el = $('#sch-prev'); if (el && schFlow === f && JSON.stringify(schSpec(f)) === key) el.innerHTML = schPrevText();
+  }, 200);
+}
+async function schSave(andRun) {
+  schRead();
+  const f = schFlow; if (!f) return;
+  const err = $('#sch-error'); err.hidden = true;
+  const body = { name: f.name, prompt: f.prompt, project_id: f.project || null, cwd: f.cwd, account_id: f.account, model: f.model || null, mode: f.mode, perm: f.perm, spec: schSpec(f), missed: f.missed, notify: f.notify, enabled: f.enabled };
+  const btns = [...document.querySelectorAll('#sheet-root [data-schsave]')]; btns.forEach((b) => { b.disabled = true; });
+  try {
+    const s = await api(f.id ? `/api/schedules/${f.id}` : '/api/schedules', { method: f.id ? 'PATCH' : 'POST', body });
+    schFlow = null; closeSheet();
+    state.schedules = [s, ...(state.schedules || []).filter((x) => x.id !== s.id)];
+    loadSchedules(true);
+    if (andRun) await schRun(s.id);
+    else toast(`${f.id ? 'Saved' : 'Scheduled'} · ${s.enabled && s.next_run_at ? `next run ${schWhen(s.next_run_at)}` : 'paused'}`);
+  } catch (e) { err.textContent = e.message; err.hidden = false; btns.forEach((b) => { b.disabled = false; }); }
+}
+async function schRun(id) {
+  const x = state.schedules?.find((s) => s.id === id);
+  try {
+    const r = await api(`/api/schedules/${id}/run`, { method: 'POST' });
+    await refresh();
+    loadSchedules(true);
+    toast(`Started · ${x?.name || 'scheduled task'}`, true, { label: 'Open', fn: () => (state.route === 'warroom' && !matchMedia('(max-width: 860px)').matches ? wrOpenSession(r.id) : go('session', { session: r.id })) });
+  } catch (e) { toast(e.message, false); loadSchedules(true); }
+}
+async function schDelete(id) {
+  const x = state.schedules?.find((s) => s.id === id); if (!x) return;
+  try {
+    const row = await api(`/api/schedules/${id}`, { method: 'DELETE' });
+    if (schFlow?.id === id) { schFlow = null; closeSheet(); }
+    state.schedules = state.schedules.filter((s) => s.id !== id); paintSchedules();
+    toast(`Deleted · ${x.name}`, true, { label: 'Undo', fn: async () => { try { await api('/api/schedules', { method: 'POST', body: { restore: row } }); loadSchedules(true); } catch (e) { toast(e.message, false); } } });
+  } catch (e) { toast(e.message, false); }
+}
+async function schToggle(id) {
+  const x = state.schedules?.find((s) => s.id === id); if (!x) return;
+  try {
+    const s = await api(`/api/schedules/${id}`, { method: 'PATCH', body: { enabled: !x.enabled } });
+    state.schedules = state.schedules.map((y) => (y.id === id ? s : y)); paintSchedules();
+    toast(s.enabled ? `On · next run ${schWhen(s.next_run_at)}` : `Paused · ${s.name}`);
+  } catch (e) { toast(e.message, false); }
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-schnew], [data-schedit], [data-schrun], [data-schdel], [data-schtoggle], [data-schsave], [data-schmode], [data-schkind], [data-schday], [data-schperm], [data-schmissed], [data-schnotify]');
+  if (!t) return;
+  e.preventDefault();
+  const d = t.dataset;
+  if ('schnew' in d) { schFlow = null; sheetSchedule(); return; }
+  if (d.schedit) { sheetSchedule(d.schedit); return; }
+  if (d.schrun) { t.disabled = true; schRun(d.schrun).finally(() => { t.disabled = false; }); return; }
+  if (d.schdel) { schDelete(d.schdel); return; }
+  if (d.schtoggle) { schToggle(d.schtoggle); return; }
+  if (d.schsave) { schSave(d.schsave === 'run'); return; }
+  if (!schFlow) return;
+  schRead();
+  if (d.schmode) schFlow.mode = d.schmode;
+  if (d.schkind) schFlow.kind = d.schkind;
+  if (d.schday) { const n = Number(d.schday); schFlow.days = schFlow.days.includes(n) ? schFlow.days.filter((x) => x !== n) : [...schFlow.days, n]; }
+  if (d.schperm) schFlow.perm = d.schperm;
+  if (d.schmissed) schFlow.missed = d.schmissed;
+  if (d.schnotify) schFlow.notify = d.schnotify;
+  sheetSchedule(schFlow.id);
+});
+document.addEventListener('change', (e) => {
+  if (!schFlow) return;
+  if (e.target.id === 'sch-acct') { schRead(); schFlow.account = e.target.value; schFlow.model = null; sheetSchedule(schFlow.id); }
+  if (e.target.id === 'sch-project') { schRead(); sheetSchedule(schFlow.id); }
+});
+document.addEventListener('input', (e) => {
+  if (!schFlow) return;
+  if (e.target.id === 'sch-cwd') schFlow.cwdTouched = true;
+  if (['sch-time', 'sch-every', 'sch-cron'].includes(e.target.id)) { schRead(); schPreview(); }
+});
+
+// ---------- Compare: aynı soru birden çok modele (2–4 hesap/model) ----------
+// Her model normal bir oturum, bir gruba bağlı (compare_id). Listelerde grup tek kart (en acil üye temsil eder; onay bekleyen öne çıkar),
+// kart karşılaştırma ekranını açar: sütunlar Grid bölmesiyle aynı çerçeve (mesaj kutusu gizli), altta ortak mesaj kutusu.
+// Code modunda sadece okuma (plan / read-only): aynı klasörde yazan modeller birbirini ezer. "Continue with this" diğerlerini arşivler (Undo'lu).
+state.compareId = null; state.cmp = null; state.cmpTab = 0; state.cmpBack = null;
+const CMP_MAX = 4;
+if (EMBED && new URLSearchParams(location.search).has('cmp')) document.documentElement.classList.add('cmp-pane'); // bölmenin kendi kutusu yok
+
+let cmpCache = { src: null, groups: new Map(), rep: new Map() };
+/** Açık gruplar (arşivlenmemiş en az 2 üye) ve her grubun kartında görünecek üye */
+function cmpMaps() {
+  const ss = state.data?.sessions || [];
+  if (cmpCache.src !== ss) {
+    const groups = new Map(), rep = new Map();
+    for (const x of ss) if (x.compare_id && !x.archived) { if (!groups.has(x.compare_id)) groups.set(x.compare_id, []); groups.get(x.compare_id).push(x); }
+    for (const [k, l] of groups) {
+      if (l.length < 2) { groups.delete(k); continue; }
+      l.sort((a, b) => a.created_at - b.created_at);
+      rep.set(k, [...l].sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at)[0].id);
+    }
+    cmpCache = { src: ss, groups, rep };
+  }
+  return cmpCache;
+}
+/** Grubun diğer üyeleri listelerde görünmez (isCurrent) */
+function cmpHidden(s) {
+  if (!s?.compare_id || s.archived) return false;
+  const { rep } = cmpMaps();
+  return rep.has(s.compare_id) && rep.get(s.compare_id) !== s.id;
+}
+const cmpOpen = (s) => !!s?.compare_id && !s.archived && cmpMaps().groups.has(s.compare_id);
+const cmpAttr = (s) => (cmpOpen(s) ? ` data-compare="${esc(s.compare_id)}"` : '');
+function cmpTag(s) {
+  if (!cmpOpen(s)) return '';
+  const n = cmpMaps().groups.get(s.compare_id).length;
+  return `<span class="r-ver r-cmp" title="The same question asked to ${n} models. Open to compare the answers.">${icon('panes', 'sm')}Compare · ${n}</span>`;
+}
+/** War Room kartının alt satırı: grubun modelleri */
+function cmpMeta(s) {
+  if (!cmpOpen(s)) return '';
+  return cmpMaps().groups.get(s.compare_id).map((x) => `<span class="cmp-mm">${provMark(x.provider)}<span>${esc(x.model ? modelName(x.account_id, x.model) : PROVIDERS[x.provider]?.name || '')}</span></span>`).join('');
+}
+function openCompare(gid) {
+  if (state.route !== 'compare') state.cmpBack = state.route;
+  if (state.cmp?.id !== gid) { state.cmp = null; state.cmpTab = 0; }
+  go('compare', { compare: gid });
+}
+// Grup kartı/satırı karşılaştırmayı açar (kartın kendi tıklamasından önce: window, yakalama aşaması). Karttaki onay ve düzenleme düğmeleri kendi işini yapar.
+window.addEventListener('click', (e) => {
+  const el = e.target.closest?.('[data-compare]');
+  if (!el || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+  if (e.target.closest('[data-wrask], [data-wrbig], [data-wrmove], .card-acts, select, input, label')) return;
+  e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation();
+  openCompare(el.dataset.compare);
+}, true);
+
+// --- New session penceresi: Compare anahtarı ve model seçimleri (draft.cmp = [{ account, model }]) ---
+function cmpSwitch(accounts) {
+  if (!accounts.length) return '';
+  return `<button type="button" class="cmp-switch ${draft.compare ? 'on' : ''}" data-cmpswitch aria-pressed="${!!draft.compare}" title="Ask 2–4 models the same thing and compare the answers side by side"><span class="cmp-sw" aria-hidden="true"></span>Compare</button>`;
+}
+/** Açılınca: seçili hesap + başka sağlayıcıdan bir hesap (yoksa aynı hesabın başka modeli) */
+function cmpDefaults(accounts) {
+  const first = acct(draft.accts[0]) || accounts[0];
+  if (!first) return [];
+  const picks = [{ account: first.id, model: draft.models[first.provider] || '' }];
+  const other = accounts.find((a) => a.provider !== first.provider) || accounts.find((a) => a.id !== first.id);
+  if (other) picks.push({ account: other.id, model: '' });
+  else {
+    const alt = (state.models?.[first.id]?.list || []).find((x) => x.value !== 'default' && x.value !== picks[0].model);
+    if (alt) picks.push({ account: first.id, model: alt.value });
+  }
+  return picks;
+}
+function cmpWho(accounts) {
+  draft.cmp = (draft.cmp || []).filter((p) => accounts.some((a) => a.id === p.account));
+  const chips = draft.cmp.map((p, i) => {
+    const a = acct(p.account), name = `${PROVIDERS[a.provider].name}${a.auth === 'api' ? ' API' : ''}`;
+    return `<span class="cmp-chip" title="${esc(a.label)}">${provMark(a.provider)}<b>${esc(name)}</b><label class="tool-pill cmp-model" title="Model"><span class="pill-text"></span><select data-cmpmodel="${i}" aria-label="Model for ${esc(name)}">${modelOptions(state.models?.[a.id], p.model)}</select></label><button type="button" class="cmp-x" data-cmpdel="${i}" aria-label="Remove ${esc(name)}" title="Remove">${icon('x', 'sm')}</button></span>`;
+  }).join('');
+  const add = draft.cmp.length < CMP_MAX ? `<div class="ns-acct cmp-add"><button type="button" class="btn sm ghost" data-cmpaddbtn aria-haspopup="listbox" aria-expanded="false">${icon('plus', 'sm')}Add model</button>
+    <div class="ns-menu" role="listbox" aria-label="Add a model" hidden>${accounts.map((a) => `<button type="button" class="ns-mi" role="option" data-cmpadd="${a.id}">${provMark(a.provider)}<span class="ns-mn"><b>${esc(PROVIDERS[a.provider].name)}${a.auth === 'api' ? ' API' : ''}</b><small>${esc(nsAcctSub(a) || PROVIDERS[a.provider].agent)}</small></span></button>`).join('')}</div></div>` : '';
+  return `<div class="cmp-chips">${chips}${add}</div>`;
+}
+const cmpPermNote = () => (draft.compare && draft.mode === 'agent' ? `<p class="cmp-note">${icon('shield', 'sm')}<span>Code compare runs <b>read-only</b> (plan mode): models writing in one folder would overwrite each other’s changes.</span></p>` : '');
+function cmpSummary() {
+  const n = (draft.cmp || []).length;
+  if (draft.mode !== 'agent') return `${n} models · Chat`;
+  const c = (draft.cwd || '').trim().replace(/\/+$/, '');
+  return `${n} models · read-only${c ? ` in <b>${esc(c === '~' ? 'Home (~)' : base(c))}</b>` : ''}`;
+}
+async function cmpStartNew() {
+  const err = $('#new-error'); err.hidden = true;
+  const fail = (m) => { err.textContent = m; err.hidden = false; };
+  const picks = (draft.cmp || []).map((p) => ({ account_id: p.account, model: p.model || null }));
+  if (picks.length < 2) return fail('Pick at least 2 models to compare.');
+  if (new Set(picks.map((p) => `${p.account_id}|${p.model || ''}`)).size !== picks.length) return fail('The same model is picked twice.');
+  if (!draft.text.trim() && !uploads.get('new')?.length) return fail('Write what should be done.');
+  $('#new-go').disabled = true;
+  try {
+    const attachments = await readyUploads('new');
+    const r = await api('/api/compare', { method: 'POST', body: { picks, mode: draft.mode, cwd: draft.cwd, text: draft.text, title: draft.title.trim() || null, attachments, project_id: draft.project || null } });
+    closeSheet();
+    draft.text = ''; draft.title = ''; store.del('aio-new-text'); clearUploads('new');
+    await refresh();
+    askNotify();
+    if (r.failed) toast(`${r.failed} of the models could not start`, false);
+    openCompare(r.id);
+  } catch (e) { fail(e.message); $('#new-go').disabled = false; }
+}
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-cmpswitch], [data-cmpdel], [data-cmpadd], [data-cmpaddbtn]');
+  if (!t || !t.closest('#sheet-root')) return;
+  e.preventDefault();
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (t.hasAttribute('data-cmpaddbtn')) { const m = t.parentElement.querySelector('.ns-menu'); m.hidden = !m.hidden; t.setAttribute('aria-expanded', !m.hidden); return; }
+  saveDraft();
+  if (t.hasAttribute('data-cmpswitch')) {
+    draft.compare = !draft.compare;
+    if (draft.compare && !(draft.cmp || []).length) { await Promise.all(accounts.map((a) => getModels(a.id))); draft.cmp = cmpDefaults(accounts); }
+  } else if (t.dataset.cmpdel != null) draft.cmp.splice(Number(t.dataset.cmpdel), 1);
+  else if (t.dataset.cmpadd && draft.cmp.length < CMP_MAX) {
+    await getModels(t.dataset.cmpadd);
+    // Aynı hesap ikinci kez: henüz seçilmemiş ilk modeliyle
+    const used = new Set(draft.cmp.filter((p) => p.account === t.dataset.cmpadd).map((p) => p.model || ''));
+    const free = used.has('') ? (state.models?.[t.dataset.cmpadd]?.list || []).find((x) => x.value !== 'default' && !used.has(x.value))?.value || '' : '';
+    draft.cmp.push({ account: t.dataset.cmpadd, model: free });
+  }
+  sheetNew();
+});
+document.addEventListener('change', (e) => {
+  const i = e.target.dataset?.cmpmodel;
+  if (i == null || !draft.cmp?.[i]) return;
+  draft.cmp[i].model = e.target.value;
+  syncPills(e.target.closest('.cmp-chip'));
+});
+
+// --- Karşılaştırma ekranı (#compare-<id>) ---
+function cmpMembers() {
+  if (state.cmp?.id === state.compareId && state.cmp.sessions) return state.cmp.sessions.filter((s) => !s.archived);
+  return (state.data?.sessions || []).filter((s) => s.compare_id === state.compareId && !s.archived).sort((a, b) => a.created_at - b.created_at);
+}
+const cmpFrameIds = () => cmpMembers().map((s) => s.id);
+/** Üyenin güncel hali: canlı durum panodan (30 sn'lik ve olaylı yenileme), süre karşılaştırma ucundan */
+function cmpSess(id) {
+  const m = state.cmp?.sessions?.find((x) => x.id === id);
+  const d = (state.data?.sessions || []).find((x) => x.id === id);
+  return d ? { ...m, ...d, turn_ms: m?.turn_ms } : m;
+}
+function loadCompare() {
+  const gid = state.compareId; if (!gid) return;
+  api(`/api/compare/${gid}`).then((r) => {
+    if (state.compareId !== gid || state.route !== 'compare') return;
+    const before = state.cmp?.id === gid ? cmpFrameIds().join() : null;
+    state.cmp = { id: gid, ...r };
+    if (before !== cmpFrameIds().join() || !$('#cmp-cols')) render(); else paintCompare();
+  }).catch((e) => { if (e.status === 404 && state.compareId === gid) { state.cmp = { id: gid, missing: true, sessions: [] }; render(); } });
+}
+const afterCompare = () => { if (state.cmp?.id !== state.compareId) loadCompare(); else { paintCompare(); loadCompare(); } };
+const cmpDur = (ms) => (ms == null ? '' : ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.floor(ms / 60000)} m ${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')} s`);
+function cmpColHead(s) {
+  const a = acct(s.account_id), st = wrState(s);
+  const model = s.model ? modelName(s.account_id, s.model) : defaultModelLabel(state.models?.[s.account_id]);
+  return `${provMark(s.provider)}<span class="cmp-who"><b>${esc(PROVIDERS[s.provider]?.name || '')}${a?.auth === 'api' ? ' API' : ''}</b><small>${esc(model)}</small></span>
+    <span class="wr-st pane-st pane-${st}"><i></i>${WR[st]}</span>${st === 'working' ? '<span class="pane-scan"></span>' : ''}
+    <span class="spacer"></span>
+    ${st === 'working' || st === 'need' ? `<button class="btn sm stop-btn" type="button" data-cmpstop="${s.id}" title="Stop this model">${icon('stop', 'sm')}Stop</button>` : ''}
+    <button class="btn sm icon ghost" type="button" data-cmpfull="${s.id}" aria-label="Open full size" title="Open this answer full size">${icon('maximize', 'sm')}</button>`;
+}
+function cmpColFoot(s) {
+  const a = acct(s.account_id), st = wrState(s);
+  const bits = [st === 'working' ? 'writing…' : cmpDur(s.turn_ms), s.tokens ? `${fmtTok(s.tokens)} tokens` : '', a?.auth === 'api' && s.cost_usd ? `$${s.cost_usd.toFixed(s.cost_usd < 0.1 ? 3 : 2)}` : ''].filter(Boolean);
+  return `<span class="cmp-stats">${esc(bits.join(' · ') || '—')}</span><span class="spacer"></span><button class="btn sm" type="button" data-cmpchoose="${s.id}" title="Keep this answer and continue with it; the others are archived">${icon('check', 'sm')}Continue with this</button>`;
+}
+function cmpToOptions(ms, sel) {
+  return `<option value="all">All ${ms.length}</option>${ms.map((s) => `<option value="${s.id}" ${sel === s.id ? 'selected' : ''}>${esc(PROVIDERS[s.provider]?.name || '')} · ${esc(s.model ? modelName(s.account_id, s.model) : 'Default')}</option>`).join('')}`;
+}
+function viewCompare() {
+  const back = `<button class="btn sm icon ghost" type="button" data-cmpback aria-label="Back" title="Back">${icon('back', 'sm')}</button>`;
+  const shell = (title, body) => `<div class="grid-page wr navy wr-gridpage cmp-page"><div class="grid-head wr-head">${back}<div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1>${title}</h1></div></div></div>${body}</div>`;
+  if (state.cmp?.missing) return shell('Compare', '<div class="cmp-empty">This comparison no longer exists.</div>');
+  const ms = cmpMembers().map((s) => cmpSess(s.id) || s);
+  const g = state.cmp?.id === state.compareId ? state.cmp.group : null;
+  if (!ms.length) {
+    if (g?.chosen) return shell('Compare', `<div class="cmp-empty">You continued with one of the answers.<button class="btn sm" type="button" data-cmpfull="${g.chosen}">Open it</button></div>`);
+    return shell('Compare', `<div class="cmp-empty">${state.cmp ? 'All answers are archived. Find them in War Room → Archived.' : 'Loading…'}</div>`);
+  }
+  state.cmpTab = Math.min(state.cmpTab, ms.length - 1);
+  return `<div class="grid-page wr navy wr-gridpage cmp-page">
+    <div class="grid-head wr-head">${back}
+      <div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1 id="cmp-title" title="${esc(g?.title || ms[0].title)}">Compare · ${esc(g?.title || ms[0].title)}</h1><small id="cmp-sub">${cmpSub(ms)}</small></div></div>
+      <span class="spacer"></span>
+      <button class="btn sm ghost" type="button" data-cmparchive title="Archive all answers" aria-label="Archive all">${icon('archive', 'sm')}<span class="hide-mobile">Archive all</span></button>
+    </div>
+    <div class="seg cmp-tabs" id="cmp-tabs" role="tablist">${ms.map((s, i) => `<button type="button" role="tab" class="${i === state.cmpTab ? 'on' : ''}" data-cmptab="${i}" aria-selected="${i === state.cmpTab}">${provMark(s.provider)}<span>${esc(s.model ? modelName(s.account_id, s.model) : PROVIDERS[s.provider]?.name || '')}</span></button>`).join('')}</div>
+    <div class="cmp-cols" id="cmp-cols" style="--n:${ms.length}">${ms.map((s, i) => `<section class="pane cmp-col ${i === state.cmpTab ? 'on' : ''}" data-cmpcol="${s.id}">
+      <div class="pane-bar cmp-colh" id="cmp-h-${s.id}">${cmpColHead(s)}</div>
+      <iframe class="pane-frame cmp-frame" data-sid="${s.id}" src="/?pane=1&cmp=1#session-${s.id}" title="${esc(PROVIDERS[s.provider]?.name || '')} answer"></iframe>
+      <div class="cmp-colf" id="cmp-f-${s.id}">${cmpColFoot(s)}</div>
+    </section>`).join('')}</div>
+    <form class="cmp-comp" id="cmp-form">
+      <textarea id="cmp-text" rows="1" placeholder="Follow-up…" aria-label="Follow-up message"></textarea>
+      <div class="cmp-row">
+        <label class="tool-pill" title="Who gets the message">${icon('send', 'sm')}<span class="pill-text"></span><select id="cmp-to" aria-label="Send to">${cmpToOptions(ms, state.cmpTo)}</select></label>
+        <span class="spacer"></span><span class="ns-kb hide-mobile"><kbd>⌘</kbd><kbd>↵</kbd></span>
+        <button class="btn primary sm" type="submit" id="cmp-send">${icon('send', 'sm')}${!state.cmpTo || state.cmpTo === 'all' ? 'Send to all' : 'Send'}</button>
+      </div>
+    </form>
+  </div>`;
+}
+function cmpSub(ms) {
+  const first = Math.min(...ms.map((s) => s.created_at));
+  return `${ms.length} models · ${ms[0].mode === 'agent' ? 'Read-only code' : 'Chat'} · started ${ago(first)}`;
+}
+/** Sadece başlıklar ve alt satırlar (çerçeveler yeniden yüklenmez) */
+function paintCompare() {
+  if (state.route !== 'compare' || !$('#cmp-cols')) return;
+  const ms = cmpMembers().map((s) => cmpSess(s.id) || s);
+  for (const s of ms) {
+    const h = $(`#cmp-h-${s.id}`); if (h) h.innerHTML = cmpColHead(s);
+    const f = $(`#cmp-f-${s.id}`); if (f) f.innerHTML = cmpColFoot(s);
+    const col = h?.closest('.cmp-col'); if (col) col.classList.toggle('is-need', wrState(s) === 'need');
+  }
+  const sub = $('#cmp-sub'); if (sub && ms.length) sub.textContent = cmpSub(ms);
+  syncPills($('.cmp-page'));
+}
+async function cmpSend() {
+  const t = $('#cmp-text'), b = $('#cmp-send');
+  const text = t.value.trim(); if (!text || b.disabled) return;
+  const to = $('#cmp-to').value, ms = cmpMembers();
+  b.disabled = true;
+  try {
+    await api(`/api/compare/${state.compareId}/messages`, { method: 'POST', body: { text, to } });
+    t.value = ''; fitCmpText();
+    const one = ms.find((s) => s.id === to);
+    toast(one ? `Sent to ${PROVIDERS[one.provider]?.name}` : `Sent to ${ms.length} models`);
+    refreshSoon();
+  } catch (e) { toast(e.message, false); }
+  b.disabled = false;
+}
+function fitCmpText() { const t = $('#cmp-text'); if (!t) return; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.3)}px`; }
+async function cmpChoose(id) {
+  const gid = state.compareId, s = cmpSess(id);
+  try {
+    const r = await api(`/api/compare/${gid}/choose`, { method: 'POST', body: { id } });
+    await refresh();
+    go('session', { session: id });
+    toast(`Continuing with ${PROVIDERS[s?.provider]?.name || 'this answer'}. The other answers are archived.`, true, { label: 'Undo', fn: async () => {
+      try { await api(`/api/compare/${gid}/unchoose`, { method: 'POST', body: { archived: r.archived } }); await refresh(); openCompare(gid); } catch (er) { toast(er.message, false); }
+    } });
+  } catch (e) { toast(e.message, false); }
+}
+async function cmpArchiveAll() {
+  const gid = state.compareId;
+  try {
+    const r = await api(`/api/compare/${gid}/archive`, { method: 'POST', body: { on: true } });
+    await refresh();
+    go(state.cmpBack && state.cmpBack !== 'compare' && state.cmpBack !== 'session' ? state.cmpBack : 'warroom');
+    toast(ARCHIVED_MSG, true, { label: 'Undo', fn: async () => {
+      try { await api(`/api/compare/${gid}/archive`, { method: 'POST', body: { on: false, ids: r.ids } }); await refresh(); openCompare(gid); } catch (er) { toast(er.message, false); }
+    } });
+  } catch (e) { toast(e.message, false); }
+}
+document.addEventListener('click', async (e) => {
+  if (state.route !== 'compare') return;
+  const t = e.target.closest('[data-cmpback], [data-cmparchive], [data-cmptab], [data-cmpstop], [data-cmpfull], [data-cmpchoose]');
+  if (!t) return;
+  e.preventDefault();
+  const d = t.dataset;
+  if ('cmpback' in d) { go(state.cmpBack && !['compare', 'session'].includes(state.cmpBack) ? state.cmpBack : 'warroom'); return; }
+  if ('cmparchive' in d) { cmpArchiveAll(); return; }
+  if (d.cmptab != null) {
+    state.cmpTab = Number(d.cmptab);
+    document.querySelectorAll('.cmp-col').forEach((c, i) => c.classList.toggle('on', i === state.cmpTab));
+    document.querySelectorAll('#cmp-tabs [data-cmptab]').forEach((b, i) => { b.classList.toggle('on', i === state.cmpTab); b.setAttribute('aria-selected', i === state.cmpTab); });
+    return;
+  }
+  if (d.cmpstop) { t.disabled = true; try { await api(`/api/sessions/${d.cmpstop}/interrupt`, { method: 'POST' }); toast('Stopping…'); } catch (er) { toast(er.message, false); } return; }
+  if (d.cmpfull) { go('session', { session: d.cmpfull }); return; }
+  if (d.cmpchoose) { t.disabled = true; await cmpChoose(d.cmpchoose); }
+});
+document.addEventListener('submit', (e) => { if (e.target.id === 'cmp-form') { e.preventDefault(); cmpSend(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'cmp-text' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  // ⌘↵ her yerde; düz Enter fareli cihazda gönderir (telefonda yeni satır)
+  if (e.metaKey || e.ctrlKey || matchMedia('(pointer: fine)').matches) { e.preventDefault(); cmpSend(); }
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'cmp-text') fitCmpText(); });
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'cmp-to') return;
+  state.cmpTo = e.target.value;
+  syncPills(e.target.closest('.cmp-row'));
+  const b = $('#cmp-send'); if (b) b.innerHTML = `${icon('send', 'sm')}${state.cmpTo === 'all' ? 'Send to all' : 'Send'}`;
+});

@@ -1,0 +1,236 @@
+#!/bin/bash
+# ai-office: start, stop and update AI Office on this Mac (a launchd login service).
+# Runs from the git checkout it lives in; `ai-office link` puts it on your PATH.
+set -euo pipefail
+
+LABEL="${AI_OFFICE_LABEL:-com.ocsbase.ai-office}"
+DATA_DIR="${AI_OFFICE_HOME:-$HOME/.ai-office}"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UID_="$(id -u)"
+
+# Uygulamanın klasörü: kısayol (~/.local/bin/ai-office) üzerinden çağrılsa da gerçek git kopyası
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do d="$(cd "$(dirname "$SRC")" && pwd)"; SRC="$(readlink "$SRC")"; [[ "$SRC" != /* ]] && SRC="$d/$SRC"; done
+APP_DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
+
+die() { echo "$*" >&2; exit 1; }
+loaded() { launchctl print "gui/$UID_/$LABEL" >/dev/null 2>&1; }
+# Kurulu servisin portu (yoksa PORT ya da 4320)
+port() {
+  local p=""
+  [ -f "$PLIST" ] && p="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PORT' "$PLIST" 2>/dev/null || true)"
+  echo "${PORT:-${p:-4320}}"
+}
+answering() { curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1/"; }
+node_ok() { [ -x "$1" ] && "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' 2>/dev/null; }
+# Kurulu servisin kullandığı node (plist'teki ilk program)
+plist_node() { [ -f "$PLIST" ] && /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$PLIST" 2>/dev/null || true; }
+# Uygun node: AI_OFFICE_NODE, servisin kullandığı, PATH'teki, nvm'deki en yeni, Homebrew'un node@22'si.
+# Terminal'in varsayılan node'u eski olabilir (nvm'de 20 gibi); servis yine de çalışan bir node bulur.
+node_bin() {
+  local c
+  for c in "${AI_OFFICE_NODE:-}" "$(plist_node)" "$(command -v node || true)" \
+    $(ls -d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -rV) \
+    /opt/homebrew/opt/node@22/bin/node /usr/local/opt/node@22/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
+    [ -n "$c" ] && node_ok "$c" && { echo "$c"; return; }
+  done
+  die "No Node.js 22.13 or newer found. Install one: brew install node@22 (or nvm install 22)."
+}
+# Servis cevap vermiyorsa nedenini gösterir: günlüğün son satırları
+why_down() {
+  [ -f "$DATA_DIR/server.log" ] || return 0
+  echo "Last lines of the log ($DATA_DIR/server.log):"
+  tail -n 12 "$DATA_DIR/server.log" | sed 's/^/  /'
+}
+
+cmd_start() {
+  local dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
+  [ "$(uname)" = "Darwin" ] || die "AI Office runs on macOS only."
+  local node; node="$(node_bin)"
+  [ -d "$APP_DIR/node_modules" ] || die "Run 'npm install' in $APP_DIR first."
+  local p; p="$(port)"
+  # Servisin giriş kabuğu yok: node ve claude PATH'te olmalı
+  local claude; claude="$(command -v claude || true)"
+  local svc_path; svc_path="$(dirname "$node")"
+  [ -n "$claude" ] && svc_path="$svc_path:$(dirname "$claude")"
+  svc_path="$svc_path:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  local body="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$node</string>
+    <string>--no-warnings</string>
+    <string>$APP_DIR/server/index.js</string>
+  </array>
+  <key>WorkingDirectory</key><string>$APP_DIR</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$svc_path</string>
+    <key>AI_OFFICE_HOME</key><string>$DATA_DIR</string>
+    <key>PORT</key><string>$p</string>
+    <key>LANG</key><string>en_US.UTF-8</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$DATA_DIR/server.log</string>
+  <key>StandardErrorPath</key><string>$DATA_DIR/server.log</string>
+</dict>
+</plist>"
+  if [ "$dry" = 1 ]; then echo "Would write $PLIST:"; echo "$body"; return; fi
+  mkdir -p "$DATA_DIR" "$HOME/Library/LaunchAgents"
+  chmod 700 "$DATA_DIR"
+  printf '%s\n' "$body" > "$PLIST"
+  plutil -lint "$PLIST" >/dev/null
+  launchctl bootout "gui/$UID_/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID_" "$PLIST"
+  for _ in $(seq 1 20); do answering "$p" && break; sleep 1; done
+  answering "$p" || { why_down; die "AI Office did not answer yet. Check again with: ai-office status"; }
+  echo "AI Office is running at http://localhost:$p"
+  echo "Sign in with the key in $DATA_DIR/token (print it with: $(command -v ai-office || echo "$APP_DIR/bin/ai-office") token)"
+  echo "On a phone: Settings → Hosts & Devices → Connect a phone"
+}
+
+cmd_stop() {
+  loaded || { echo "AI Office is not running."; return; }
+  launchctl bootout "gui/$UID_/$LABEL"
+  echo "AI Office stopped. It starts again at the next login, or with: ai-office start"
+}
+
+cmd_restart() {
+  [ -f "$PLIST" ] || die "AI Office is not installed as a service yet. Run: ai-office start"
+  if loaded; then launchctl kickstart -k "gui/$UID_/$LABEL"; else launchctl bootstrap "gui/$UID_" "$PLIST"; fi
+  local p; p="$(port)"
+  for _ in $(seq 1 20); do answering "$p" && break; sleep 1; done
+  answering "$p" || { why_down; die "AI Office did not answer yet. Check again with: ai-office status"; }
+  echo "AI Office restarted: http://localhost:$p (sessions that were running can be continued)"
+}
+
+cmd_status() {
+  local p; p="$(port)"
+  if answering "$p"; then echo "Running at http://localhost:$p"
+  elif loaded; then echo "Down: the service is loaded but not answering on port $p. Try: ai-office restart"; why_down
+  elif [ -f "$PLIST" ]; then echo "Stopped. Start it with: ai-office start"
+  else echo "Not installed as a service. Start it with: ai-office start"; fi
+  echo "App:  $APP_DIR"
+  echo "Data: $DATA_DIR"
+}
+
+cmd_open() {
+  local p; p="$(port)"
+  answering "$p" || die "AI Office is not running. Start it with: ai-office start"
+  open "http://localhost:$p"
+}
+
+cmd_token() {
+  [ -f "$DATA_DIR/token" ] || die "No sign-in key yet. Start AI Office once: ai-office start"
+  cat "$DATA_DIR/token"
+}
+
+cmd_logs() { [ -f "$DATA_DIR/server.log" ] || die "No log yet."; tail -n "${1:-80}" "$DATA_DIR/server.log"; }
+
+# Güncelleme: git pull (sadece ileri sarma) + npm install + yeniden başlatma. Elde değişiklik varsa dokunmaz.
+cmd_update() {
+  [ -d "$APP_DIR/.git" ] || die "$APP_DIR is not a git copy; update it the way you installed it."
+  [ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=no)" ] \
+    || die "There are local changes in $APP_DIR. Commit or stash them first (git -C \"$APP_DIR\" status)."
+  local before after node
+  before="$(git -C "$APP_DIR" rev-parse HEAD)"
+  git -C "$APP_DIR" pull --ff-only || die "git pull did not fast-forward; update $APP_DIR by hand."
+  after="$(git -C "$APP_DIR" rev-parse HEAD)"
+  if [ "$before" = "$after" ]; then echo "Already up to date ($(cmd_version))."; return; fi
+  node="$(node_bin)"
+  # npm ci: tam olarak lock dosyasındaki sürümler (npm install lock dosyasını değiştirip sonraki güncellemeleri kilitliyordu).
+  # Kurulum olmazsa kod eski haline döner (yeni kod eski paketlerle çalışmasın); elde değişiklik olmadığı yukarıda denetlendi.
+  if ! (cd "$APP_DIR" && PATH="$(dirname "$node"):$PATH" npm ci --no-audit --no-fund); then
+    git -C "$APP_DIR" reset -q --hard "$before"
+    (cd "$APP_DIR" && PATH="$(dirname "$node"):$PATH" npm ci --no-audit --no-fund >/dev/null 2>&1)
+    die "Installing packages failed; AI Office stays on the previous version and was not restarted."
+  fi
+  # Yeni sürüm açılırken veritabanına sütun/tablo ekleyebilir: önce bir yedek (tek kopya, bir sonraki güncellemede yenilenir)
+  if [ -f "$DATA_DIR/office.db" ] && command -v sqlite3 >/dev/null; then
+    mkdir -p "$DATA_DIR/backups"
+    sqlite3 "$DATA_DIR/office.db" ".backup '$DATA_DIR/backups/office.before-update.db'" && echo "Database backed up to $DATA_DIR/backups/office.before-update.db"
+  fi
+  echo "Updated to $(cmd_version)."
+  if [ -f "$PLIST" ]; then cmd_restart; else echo "Start it with: ai-office start"; fi
+}
+
+cmd_doctor() {
+  local ok=1
+  check() { if (eval "$2") >/dev/null 2>&1; then echo "✓ $1"; else echo "✗ $1 — $3"; ok=0; fi; }
+  # İsteğe bağlı: yoksa sadece bilgi (sadece ChatGPT kullanan ya da telefonsuz bir kurulum da "All good" alır)
+  optional() { if (eval "$2") >/dev/null 2>&1; then echo "✓ $1"; else echo "– $1 (optional) — $3"; fi; }
+  check "macOS" '[ "$(uname)" = Darwin ]' "AI Office runs on macOS only."
+  check "Node.js 22.13 or newer" 'node_bin' "brew install node@22 (or nvm install 22)"
+  check "Packages installed" '[ -d "$APP_DIR/node_modules" ]' "npm install in $APP_DIR"
+  check "Service installed" '[ -f "$PLIST" ]' "ai-office start"
+  if [ -f "$PLIST" ]; then
+    check "The service's Node.js still exists ($(plist_node))" 'node_ok "$(plist_node)"' "it was removed or upgraded; run ai-office start to pick a current one"
+  fi
+  check "Answering on port $(port)" 'answering "$(port)"' "ai-office logs"
+  optional "Tailscale address (for the phone)" 'ifconfig | grep -Eq "inet 100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\."' "Install Tailscale and sign in, for phone access."
+  optional "Claude Code (for Claude subscriptions)" 'command -v claude' "Install Claude Code to sign in with a Claude subscription."
+  if [ -d "$APP_DIR/.git" ]; then
+    check "GitHub reachable for updates" 'git -C "$APP_DIR" ls-remote --exit-code origin HEAD' \
+      "git cannot reach the repository; check your SSH key and access (see the README)."
+  fi
+  [ "$ok" = 1 ] && echo "All good." || return 1
+}
+
+# Komutu her yerden çağırmak için ~/.local/bin'e mutlak yollu kısayol
+cmd_link() {
+  mkdir -p "$HOME/.local/bin"
+  ln -sf "$APP_DIR/bin/ai-office" "$HOME/.local/bin/ai-office"
+  echo "Linked: ~/.local/bin/ai-office → $APP_DIR/bin/ai-office"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) echo "You can now run ai-office from any folder." ;;
+    *) echo "Add ~/.local/bin to your PATH (for example in ~/.zshrc: export PATH=\"\$HOME/.local/bin:\$PATH\"), then open a new terminal." ;; esac
+}
+
+cmd_uninstall() {
+  launchctl bootout "gui/$UID_/$LABEL" 2>/dev/null || true
+  rm -f "$PLIST"
+  echo "AI Office service removed. Your data is still in $DATA_DIR."
+  return 0
+}
+
+cmd_version() { "$(node_bin)" -p "require('$APP_DIR/package.json').version"; }
+
+cmd_help() {
+  cat <<EOF
+ai-office: AI Office on this Mac
+
+  ai-office start       install the login service and start it (safe to run again)
+  ai-office stop        stop it until the next login
+  ai-office restart     restart it (running sessions can be continued afterwards)
+  ai-office status      is it running, where it lives
+  ai-office open        open it in the browser
+  ai-office token       print the sign-in key
+  ai-office logs [n]    last n lines of the log (80)
+  ai-office update      git pull, install packages, back up the database, restart
+  ai-office doctor      check what AI Office needs
+  ai-office uninstall   remove the service (your data is kept)
+  ai-office link        put ai-office on your PATH (~/.local/bin)
+  ai-office version
+EOF
+}
+
+case "${1:-help}" in
+  start) shift; cmd_start "$@" ;;
+  stop) cmd_stop ;;
+  restart) cmd_restart ;;
+  status) cmd_status ;;
+  open) cmd_open ;;
+  token) cmd_token ;;
+  logs) shift; cmd_logs "$@" ;;
+  update|upgrade) cmd_update ;;
+  doctor) cmd_doctor ;;
+  uninstall) cmd_uninstall ;;
+  link) cmd_link ;;
+  version|--version|-v) cmd_version ;;
+  help|--help|-h) cmd_help ;;
+  *) echo "Unknown command: $1" >&2; cmd_help >&2; exit 1 ;;
+esac

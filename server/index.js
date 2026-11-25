@@ -1,0 +1,1403 @@
+// AI Office sunucusu: hesaplar, oturumlar, canlı akış. Yalnızca localhost ve Tailscale IP'sini dinler.
+import { execFile, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import express from 'express';
+import QRCode from 'qrcode';
+
+import {
+  CLAUDE_BIN, CODEX_BIN, KEYCHAIN_SERVICE, KIMI_JS, checkStatus, codexModels, createAccount, ensureDefaults, envFor, loginCommand, loginState, PROVIDERS, readCodexLimits, removeAccount, startLogin,
+} from './accounts.js';
+import { accountsRepo, DATA_DIR, db, eventsRepo, projectsRepo, search, sessionsRepo, settingsRepo } from './db.js';
+import { addBoardWatcher, broadcastBoard, live, liveWatchers } from './live.js';
+import { isNoiseText, latestTurnHasLimit, previewText, titleFrom } from './text.js';
+import { closePreview, listDevServers, openPreview, previewState } from './previews.js';
+import { activeRuns, runRoutes } from './run.js';
+import { fileLinks, VIEWABLE } from './files.js';
+import { cleanupUploads, dropUpload, getUpload, MAX_UPLOAD, saveUpload, takeUploads } from './attachments.js';
+import { chooseOnMac, isLocalRequest, listFolders, makeFolder } from './folders.js';
+import { completePairing, deviceFor, devicesRepo, pairingState, startPairing } from './devices.js';
+import { tokenUsage } from './tokens.js';
+import { isSkillFile, registerSkillRoutes } from './skills.js';
+import { discoverExternal, mergedEvents } from './external.js';
+import { listServices, scanBackground, serviceControl, stopDevServer, stopTask } from './background.js';
+import { libraryList, libraryDetail, librarySources, libraryJob, startLibraryRefresh, stopLibraryRefresh, addLibrarySource, removeLibrarySource } from './library.js';
+import { archiveOverview, archiveDetail, archiveJob, startArchiveJob, importArchive, stopArchiveJob, assignArchiveProject, archiveHistory, quickSync } from './archive.js';
+import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, startMemorySync } from './memory-mcp.js';
+import { memoryConnectionState, setMemoryConnection, setMemoryOptions } from './memory-connect.js';
+import { applyProjects, suggestProjects, undoProjects } from './organize.js';
+import { detectSetup, setupPrompt } from './setup.js';
+import { ASK_PROVIDERS, askMemory, askPrompt, notesText } from './ask-memory.js';
+import { annotateRunning, assignProjects, canAutoPlace, dismissPlace, instructionHealth, placeOf, placesRepo, matchPath, ruleSuggestion, rulesContext, scanSessions, scanState, slug, unsortedPlaces, folderSuggestions } from './places.js';
+import { hasWork, repoRoot, repoState } from './gitstate.js';
+import { registerChanges } from './changes.js';
+import { registerPageVersions } from './page-versions.js';
+import { DONE_DAYS, todosRepo } from './todos.js';
+import { queueInfo, queueRoutes, queueStopped } from './queue.js';
+import { backgroundSchedules, scheduleRoutes } from './schedules.js';
+import { mountCompare } from './compare.js';
+import { parseLater, addLater, removeLater, hasRule, ruleCurrent, addRule, removeRule, LATER_RULE } from './later.js';
+import { allMemory, carryFor, folderMemory, collectPrompt, isMemoryFile, projectMemory, syncPrompt, unfiledMemory } from './project-memory.js';
+import { CHAT_DIR, CLAUDE_MODES, ClaudeLive, claudeModels, importClaudeHistory, listClaudeCodeSessions } from './runners/claude.js';
+import { CODEX_SANDBOXES, CodexLive } from './runners/codex.js';
+import { GEMINI_MODES, GeminiLive, geminiModels } from './runners/gemini.js';
+import { KIMI_MODES, KimiLive, kimiModels } from './runners/kimi.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4320);
+const execFileP = promisify(execFile);
+/** Bu Mac'in sahibinin görünen adı (macOS tam adı; yoksa kullanıcı adı) — menünün altında gösterilir */
+const OWNER = (() => { try { return execFileSync('id', ['-F'], { encoding: 'utf8' }).trim() || os.userInfo().username; } catch { return os.userInfo().username; } })();
+const TOKEN_FILE = path.join(DATA_DIR, 'token');
+if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
+let TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); // Settings → Security → Change sign-in key değiştirir
+
+function tailscaleIp() {
+  if (process.env.TAILSCALE_IP) return process.env.TAILSCALE_IP;
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      const m = a.family === 'IPv4' && a.address.match(/^100\.(\d+)\./);
+      if (m && Number(m[1]) >= 64 && Number(m[1]) <= 127) return a.address;
+    }
+  }
+  return null;
+}
+let TS_IP = tailscaleIp();
+
+await ensureDefaults();
+
+// Sunucu yeniden başladıysa yarım kalan oturumları "kapalı" say
+for (const s of sessionsRepo.list(1000)) if (['running', 'waiting'].includes(s.status)) sessionsRepo.update(s.id, { status: 'closed' }, { touch: false });
+
+const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => req.path === '/api/archive/import' ? next() : express.json({ limit: '2mb' })(req, res, next));
+
+const allowedHosts = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
+const MAGIC_DNS = /^([a-z0-9-]+|[a-z0-9.-]+\.ts\.net)(:\d+)?$/i;
+app.use((req, res, next) => {
+  const h = req.headers.host || '';
+  if (allowedHosts.has(h) || (TS_IP && h === `${TS_IP}:${PORT}`) || MAGIC_DNS.test(h)) return next();
+  res.status(421).send('Unknown host');
+});
+// Taslaklar (public/_mockups, repoda yok) kişisel veri taşıyabilir: sadece bu Mac'ten (localhost ya da Mac'in kendi adresi, Tailscale dahil)
+// ya da giriş yapmış tarayıcıdan (çerez /api girişinde verilir). Çerez adrese bağlı: localhost'ta giriş yapan tarayıcı Tailscale adını tanımaz.
+const viewCookie = () => crypto.createHmac('sha256', TOKEN).update('aio-view-v1').digest('base64url');
+const hasViewCookie = (req) => (req.headers.cookie || '').split(/;\s*/).some((c) => c === `aio_view=${viewCookie()}`);
+// Çerez yoksa: bu adreste kayıtlı giriş anahtarı varsa çerezi alıp yeniler (bir kez); yoksa girişe gönderir, girişten sonra taslağa döner.
+const MOCKUP_GATE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AI Office</title>
+<body style="font:15px system-ui,sans-serif;background:#040a30;color:#f6f8fc;display:grid;place-items:center;min-height:90vh;margin:0;padding:20px;text-align:center">
+<div id="m">Opening…</div><script>
+const back = location.pathname + location.search + location.hash, t = localStorage.getItem('aio-token'), tried = sessionStorage.getItem('aio-gate') === back;
+const ask = () => { localStorage.setItem('aio-return', back); document.getElementById('m').innerHTML = 'Sign in to AI Office in this browser first.<br><br><a href="/" style="color:#f6f8fc;font-weight:700">Sign in</a> and this page opens again.'; };
+if (t && !tried) { sessionStorage.setItem('aio-gate', back); fetch('/api/ping', { headers: { Authorization: 'Bearer ' + t } }).then((r) => (r.ok ? location.reload() : ask()), ask); } else ask();
+</script>`;
+app.use('/_mockups', (req, res, next) => (isLocalRequest(req) || hasViewCookie(req) ? next() : res.status(403).type('html').send(MOCKUP_GATE)));
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Oturum dosyaları: imzalı, süreli linkle (giriş anahtarı linke girmez); bkz. files.js
+const files = fileLinks(() => crypto.createHmac('sha256', TOKEN).update('aio-files-v1').digest());
+app.get('/files/:token/*', files.serve((id) => sessionsRepo.get(id)));
+
+// Telefonu bağlama: QR'daki tek kullanımlık kod cihaza ait bir anahtarla değişir (giriş gerektirmez; kod 2 dakika geçerli, bir kez kullanılır)
+// Hatalı deneme sınırı adres başına (tek sayaç olsaydı ağdaki biri herkesin eşleştirmesini kilitleyebilirdi)
+const pairFails = new Map();
+app.post('/api/pair', (req, res) => {
+  const ip = req.socket?.remoteAddress || '?';
+  let f = pairFails.get(ip);
+  if (!f || Date.now() - f.since > 60_000) { f = { n: 0, since: Date.now() }; pairFails.set(ip, f); }
+  if (f.n >= 20) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
+  const r = completePairing(req.body?.code, req.headers['user-agent']);
+  if (!r) { f.n++; return res.status(400).json({ error: 'This code has expired or was already used. Show a new QR code on your Mac.' }); }
+  res.json({ token: r.token });
+});
+
+app.use('/api', (req, res, next) => {
+  const h = req.headers.authorization || '';
+  const t = h.startsWith('Bearer ') ? h.slice(7) : '';
+  const a = Buffer.from(t);
+  const b = Buffer.from(TOKEN);
+  const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+  const d = ok ? null : deviceFor(t);
+  if (!ok && !d) return res.status(401).json({ error: 'Unauthorized' });
+  if (d) req.device = d;
+  if (!hasViewCookie(req)) res.append('Set-Cookie', `aio_view=${viewCookie()}; Path=/_mockups; HttpOnly; SameSite=Lax; Max-Age=2592000`);
+  next();
+});
+// Giriş anahtarını değiştir: eski anahtar, bağlı telefonlar ve dosya linkleri geçersiz olur; bu tarayıcı yeni anahtarla devam eder.
+// Sadece ana anahtarla (telefon anahtarıyla değil).
+app.post('/api/token/rotate', (req, res) => {
+  if (req.device) return res.status(403).json({ error: 'Change the key from your Mac, not from a connected phone.' });
+  const next = crypto.randomBytes(24).toString('base64url');
+  fs.writeFileSync(TOKEN_FILE, next, { mode: 0o600 });
+  TOKEN = next;
+  for (const d of devicesRepo.list()) devicesRepo.remove(d.id);
+  res.json({ token: next });
+});
+
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
+  console.error(e);
+  res.status(e.status || 500).json({ error: String(e?.message || e) });
+});
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+// ---------- Yardımcılar ----------
+function publicAccount(a) {
+  return {
+    id: a.id, provider: a.provider, auth: a.auth, label: a.label, is_default: a.is_default, enabled: a.enabled,
+    email: a.meta.email || null, plan: a.meta.plan || null, limits: a.meta.limits || null, custom_dir: !!a.config_dir,
+  };
+}
+function publicSession(s) {
+  const l = live.get(s.id);
+  if (!l && s.status === 'error' && latestTurnHasLimit(eventsRepo.recent(s.id))) s = { ...s, status: 'limited' };
+  const { touched, ...rest } = s; // dokunulan dosyalar sadece proje bulmak için
+  const pend = l ? l.pendingPermissions() : [];
+  return { ...rest, live: l ? l.status : null, pending: pend.length, ask: firstAsk(pend), act: l?.act || null, title_full: fullTitle(s), ...queueInfo(s.id) };
+}
+/** War Room kartında pencere açmadan cevaplanacak ilk onay; seçenekli sorular (AskUserQuestion) pencerede cevaplanır */
+function firstAsk(pend) {
+  const p = pend[0];
+  return p ? { reqId: p.reqId, choice: p.toolName === 'AskUserQuestion' } : null;
+}
+/** Ad ilk mesajdan üretildiyse (titleFrom; eski oturumlarda 80 karakter + "…") mesajın tamamı (en çok 400 karakter); War Room penceresi başlıkta gösterir.
+ *  Kullanıcının verdiği ya da sonradan değiştirdiği adda null. */
+function fullTitle(s) {
+  if (!s.title) return null;
+  const raw = eventsRepo.firstUserText(s.id);
+  const first = raw.replace(/\s+/g, ' ').trim();
+  if (!first || first === s.title) return null;
+  const auto = titleFrom(raw) === s.title || (s.title.endsWith('…') && first.startsWith(s.title.slice(0, -1)));
+  if (!auto) return null;
+  return first.length > 400 ? `${first.slice(0, 399)}…` : first;
+}
+
+/**
+ * Araçların kayıtlarını tara (dışarıda açılan oturumlar) ve projeleri kurallara göre ata. Tek seferde bir tarama;
+ * değişmeyen dosyalar okunmaz. Yeni oturum ya da proje değişikliği olursa panolar tazelenir.
+ */
+async function runScan() {
+  if (scanState.running) return;
+  scanState.running = true;
+  try {
+    const added = await scanSessions();
+    const moved = assignProjects();
+    Object.assign(scanState, { added: scanState.added + added, error: null });
+    if (added || moved) broadcastBoard({ type: 'new' });
+  } catch (e) { scanState.error = String(e?.message || e); console.error('scan:', e); }
+  finally { Object.assign(scanState, { running: false, at: Date.now() }); }
+}
+const scanSoon = (maxAge = 60_000) => { if (Date.now() - scanState.at > maxAge) runScan(); };
+/** Kural değişince (proje klasörü, yer, kök klasör) projeleri yeniden ata */
+function reassign() { if (assignProjects()) broadcastBoard({ type: 'new' }); }
+
+async function ensureLive(session) {
+  const existing = live.get(session.id);
+  if (existing && !existing.closed) return existing;
+  const account = accountsRepo.get(session.account_id);
+  if (!account) throw fail(400, 'This session\'s account no longer exists');
+  if (!account.enabled) throw fail(400, `${account.label} is disabled`);
+  const env = await envFor(account);
+  const s = sessionsRepo.get(session.id);
+  if (s.provider === 'claude') return new ClaudeLive(s, account, env);
+  if (s.provider === 'gemini') return new GeminiLive(s, account, env);
+  if (s.provider === 'kimi') return new KimiLive(s, account, env);
+  return new CodexLive(s, account, env);
+}
+/** Ajan oturumunun izin ayarı: Claude, Gemini ve Kimi izin modu, Codex sandbox; geçersizse sağlayıcının varsayılanı */
+function agentPermission(provider, permission) {
+  if (provider === 'claude') return CLAUDE_MODES.includes(permission) ? permission : 'default';
+  if (provider === 'gemini') return GEMINI_MODES.includes(permission) ? permission : 'default';
+  if (provider === 'kimi') return KIMI_MODES.includes(permission) ? permission : 'default';
+  return CODEX_SANDBOXES.includes(permission) ? permission : 'workspace-write';
+}
+
+/** "~/x" → mutlak yol; boşsa null. Göreli yol kabul edilmez. */
+function expandPath(input, what = 'Folder') {
+  const raw = String(input ?? '').trim();
+  if (!raw) return null;
+  const p = raw.replace(/^~(?=$|\/)/, os.homedir());
+  if (!path.isAbsolute(p)) throw fail(400, `${what} must be a full path, like ~/work or /Users/you/work`);
+  return path.resolve(p).replace(/\/+$/, '') || '/';
+}
+/** Oturum klasörü. Varsayılan çalışma klasörünün içindeyse ve yoksa oluşturulur (proje klasörleri ilk oturumda açılır). */
+function resolveCwd(cwd) {
+  const p = expandPath(cwd);
+  if (!p) throw fail(400, 'Pick a folder for the agent');
+  if (!fs.existsSync(p)) {
+    const base = settingsRepo.all().work_dir;
+    if (base && (p === base || p.startsWith(base + path.sep))) fs.mkdirSync(p, { recursive: true });
+  }
+  if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw fail(400, `Folder not found: ${cwd}`);
+  return p;
+}
+
+
+// Claude oturum dosyasını başka bir hesabın ayar klasörüne kopyala (aynı oturuma başka hesapla devam etmek için)
+function claudeProjectDir(configDir, cwd) {
+  return path.join(configDir || path.join(os.homedir(), '.claude'), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+}
+function copyClaudeTranscript(fromAcc, toAcc, session) {
+  const cwd = session.mode === 'chat' ? CHAT_DIR : session.cwd;
+  const src = path.join(claudeProjectDir(fromAcc.config_dir, cwd), `${session.provider_sid}.jsonl`);
+  if (!fs.existsSync(src)) return false;
+  const dstDir = claudeProjectDir(toAcc.config_dir, cwd);
+  fs.mkdirSync(dstDir, { recursive: true });
+  fs.copyFileSync(src, path.join(dstDir, `${session.provider_sid}.jsonl`));
+  return true;
+}
+
+/** Bir oturumdan devir notu: başka bir modele/hesaba taşırken ilk mesaj olarak gider. */
+function handoffBrief(session, { history = true, busy = false, carry = null, copy = false, before = null } = {}) {
+  // before: geri almada (Rewind, Gemini/Kimi) o mesajdan önceki konuşma
+  const evs = mergedEvents(session.id, eventsRepo.list(session.id)).filter((e) => ['user', 'text', 'tool'].includes(e.kind) && (!before || !e.seq || e.seq < before));
+  const lines = [`I'm handing over a task from another assistant. Continue from where it left off.`, '', `# Task: ${session.title}`];
+  if (session.cwd && session.mode === 'agent') lines.push(`Working directory: ${session.cwd}`);
+  if (history) {
+    lines.push('', '# Conversation so far (most recent last)');
+    let budget = 12000;
+    const parts = [];
+    for (const e of evs.slice().reverse()) {
+      const t = e.kind === 'user' ? `User: ${e.text}` : e.kind === 'text' ? `Assistant: ${e.text}` : `Ran: ${e.summary || e.name}`;
+      const cut = t.length > 1500 ? `${t.slice(0, 1500)}…` : t;
+      if (budget - cut.length < 0) break;
+      budget -= cut.length;
+      parts.unshift(cut);
+    }
+    lines.push(...parts);
+  }
+  // Önceki modelin bu klasörde bildikleri (kullanıcı taşırken seçtiyse): Claude'un hafızası ya da AGENTS.md. Dosyaya yazılmaz, sadece bu mesajda gider.
+  if (carry) lines.push('', `# ${carry.title}`, carry.text);
+  // Son soru cevapsız kaldıysa (aktarım cevap beklerken yapıldı) yeni oturum onu cevaplasın; yoksa soru kaybolmuş gibi oluyordu
+  const last = evs.filter((e) => e.kind === 'user' || e.kind === 'text').at(-1);
+  // Kopya: asıl oturum ayrıca devam ediyor; yarım kalan isteği iki oturum birden yapmasın
+  if (copy) lines.push('', 'This is a copy: the original session goes on separately. Do not continue its last request on your own. Briefly confirm the current state and wait for the user\'s next message.');
+  else if (busy) lines.push('', "The previous assistant was still working on the user's last message when the handover happened. Pick up that request and finish it.");
+  else if (last?.kind === 'user') lines.push('', "The user's last message above has not been answered yet. Answer it now.");
+  else lines.push('', 'Start by briefly confirming the current state and the next step.');
+  return lines.join('\n');
+}
+
+// ---------- API ----------
+app.get('/api/ping', (req, res) => res.json({ ok: true, host: os.hostname() }));
+
+// ---------- Cihazlar (Settings → Devices) ----------
+app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!TS_IP }));
+app.post('/api/devices/pair', wrap(async (req, res) => {
+  if (!TS_IP) throw fail(409, 'Tailscale is not connected on this Mac, so your phone cannot reach it. Turn Tailscale on and try again.');
+  const { code, expires } = startPairing();
+  const url = `http://${TS_IP}:${PORT}/#pair=${code}`;
+  const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#0f172a', light: '#ffffff' } });
+  res.json({ code, url, expires, svg });
+}));
+app.get('/api/devices/pair/:code', (req, res) => res.json(pairingState(req.params.code)));
+app.delete('/api/devices/:id', (req, res) => {
+  if (!devicesRepo.remove(req.params.id)) return res.status(404).json({ error: 'Device not found' });
+  res.json({ ok: true });
+});
+
+app.get('/api/overview', wrap(async (req, res) => {
+  // Codex limitleri yerel günlükten okunuyor; her özet isteğinde tazele (birkaç küçük dosya)
+  for (const a of accountsRepo.list()) {
+    if (a.provider !== 'openai') continue;
+    const limits = readCodexLimits(a);
+    if (limits) accountsRepo.update(a.id, { meta: { limits } });
+  }
+  scanSoon();
+  const sessions = sessionsRepo.list(500).map(publicSession);
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const today = sessions.filter((s) => s.updated_at >= dayStart.getTime());
+  // Bugün harcanan: oturumların toplam maliyeti değil, bugünkü turların maliyeti (hesap = oturumun şimdiki hesabı)
+  const spent = sessionsRepo.costSince(dayStart.getTime());
+  const costTodayByAccount = {};
+  for (const s of sessions) if (spent[s.id]) costTodayByAccount[s.account_id] = (costTodayByAccount[s.account_id] || 0) + spent[s.id];
+  res.json({
+    accounts: accountsRepo.list().map(publicAccount),
+    projects: projectsRepo.list().map((p) => ({ ...p, places: placesRepo.list(p.id).map((x) => ({ path: x.path, branch: x.branch })), home: projectHome(p) })),
+    settings: publicSettings(),
+    sessions,
+    owner: OWNER,
+    hosts: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), via: TS_IP ? `Tailscale · ${TS_IP}` : 'local only', status: 'online', agents: ['Claude Code', 'Codex', 'Gemini CLI', 'Kimi Code'] }],
+    stats: {
+      apiCostToday: Object.entries(costTodayByAccount).filter(([id]) => accountsRepo.get(id)?.auth === 'api').reduce((n, [, c]) => n + c, 0),
+      costTodayByAccount,
+      doneToday: today.filter((s) => s.status === 'idle' || s.status === 'closed').length,
+    },
+    modes: { claude: CLAUDE_MODES, openai: CODEX_SANDBOXES, gemini: GEMINI_MODES, kimi: KIMI_MODES },
+    unsorted: unsortedPlaces(),
+    scan: { running: scanState.running, at: scanState.at },
+  });
+}));
+
+// Overview sayfası: son 14 gün (yerel gün), bu hafta (7 gün), bu ay
+app.get('/api/usage', wrap(async (req, res) => {
+  const start = (d) => { d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const days = new Date(); days.setDate(days.getDate() - 13);
+  const week = new Date(); week.setDate(week.getDate() - 6);
+  const month = new Date(); month.setDate(1);
+  res.json(sessionsRepo.usage(start(days), start(week), start(month)));
+}));
+
+// Harcanan tokenler: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); sonuç 60 sn saklanır, değişmeyen dosya yeniden okunmaz
+let tokensCache = { at: 0, data: null };
+app.get('/api/tokens', wrap(async (req, res) => {
+  if (!tokensCache.data || Date.now() - tokensCache.at > 60_000) {
+    const accts = accountsRepo.list();
+    const dirsOf = (prov, def) => [...new Set([def, ...accts.filter((a) => a.provider === prov && a.config_dir).map((a) => a.config_dir)])];
+    const ctx = rulesContext();
+    tokensCache = { at: Date.now(), data: await tokenUsage({ dirs: { claude: dirsOf('claude', path.join(os.homedir(), '.claude')), codex: dirsOf('openai', path.join(os.homedir(), '.codex')) }, resolve: (cwd) => matchPath(cwd, null, ctx) }) };
+  }
+  res.json(tokensCache.data);
+}));
+
+app.get('/api/board/stream', (req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write(': ok\n\n');
+  const off = addBoardWatcher(res);
+  const ka = setInterval(() => res.write(': ka\n\n'), 20_000);
+  req.on('close', () => { clearInterval(ka); off(); });
+});
+
+// Hesaplar
+const statusCache = new Map();
+app.get('/api/accounts', wrap(async (req, res) => res.json(accountsRepo.list().map(publicAccount))));
+app.get('/api/accounts/:id/status', wrap(async (req, res) => {
+  const a = accountsRepo.get(req.params.id);
+  if (!a) throw fail(404, 'Account not found');
+  const c = statusCache.get(a.id);
+  if (c && Date.now() - c.at < 60_000 && !req.query.fresh) return res.json(c.value);
+  const value = await checkStatus(a);
+  if (value.ok && a.provider === 'claude' && a.auth === 'subscription') accountsRepo.update(a.id, { meta: { email: value.email, plan: value.plan } });
+  statusCache.set(a.id, { at: Date.now(), value });
+  res.json(value);
+}));
+app.get('/api/accounts/:id/models', wrap(async (req, res) => {
+  const a = accountsRepo.get(req.params.id);
+  if (!a) throw fail(404, 'Account not found');
+  if (a.provider === 'claude') {
+    try { return res.json({ list: await claudeModels(a, await envFor(a)), default: null }); }
+    catch { return res.json({ list: [{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }, { value: 'haiku', label: 'Haiku' }], default: null }); }
+  }
+  if (a.provider === 'openai') return res.json(codexModels(a));
+  if (a.provider === 'gemini' || a.provider === 'kimi') {
+    try { return res.json(await (a.provider === 'gemini' ? geminiModels : kimiModels)(a, await envFor(a))); }
+    catch { return res.json({ list: [], default: null }); }
+  }
+  res.json({ list: [], default: null });
+}));
+
+app.post('/api/accounts', wrap(async (req, res) => {
+  const { provider, auth, label, key } = req.body || {};
+  if (!PROVIDERS[provider] || !['subscription', 'api'].includes(auth)) throw fail(400, 'Unknown provider or sign-in type');
+  if (provider === 'gemini' && auth !== 'api') throw fail(400, 'Google sign-in for Gemini is not connected yet; add an API key');
+  const a = await createAccount({ provider, auth, label, key }).catch((e) => { throw fail(400, e.message); });
+  res.json({ account: publicAccount(a), loginCommand: a.auth === 'subscription' ? loginCommand(a) : null });
+}));
+app.patch('/api/accounts/:id', wrap(async (req, res) => {
+  const a = accountsRepo.update(req.params.id, { ...(req.body.label ? { label: String(req.body.label).slice(0, 60) } : {}), ...('enabled' in req.body ? { enabled: !!req.body.enabled } : {}) });
+  if (!a) throw fail(404, 'Account not found');
+  res.json(publicAccount(a));
+}));
+app.delete('/api/accounts/:id', wrap(async (req, res) => {
+  const a = accountsRepo.get(req.params.id);
+  if (!a) throw fail(404, 'Account not found');
+  if (sessionsRepo.list(5000).some((s) => s.account_id === a.id)) throw fail(400, 'This account has sessions; disable it instead of removing it');
+  await removeAccount(a);
+  res.json({ ok: true });
+}));
+app.post('/api/accounts/:id/login', wrap(async (req, res) => {
+  const a = accountsRepo.get(req.params.id);
+  if (!a) throw fail(404, 'Account not found');
+  await startLogin(a);
+  statusCache.delete(a.id);
+  res.json({ ok: true, command: loginCommand(a) });
+}));
+app.get('/api/accounts/:id/login', wrap(async (req, res) => {
+  const a = accountsRepo.get(req.params.id);
+  if (!a) throw fail(404, 'Account not found');
+  res.json({ state: loginState(a), command: a.config_dir ? loginCommand(a) : null });
+}));
+
+// Ayarlar
+function publicSettings() {
+  const st = settingsRepo.all();
+  return { work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null };
+}
+app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));
+app.patch('/api/settings', wrap(async (req, res) => {
+  if ('work_dir' in (req.body || {})) { settingsRepo.set('work_dir', expandPath(req.body.work_dir, 'Projects folder')); reassign(); }
+  res.json(publicSettings());
+}));
+
+// Mesaja eklenen dosyalar (resim, PDF): önce yüklenir, mesajla id'leri gelir; bkz. attachments.js
+app.post('/api/uploads', express.raw({ type: () => true, limit: MAX_UPLOAD }), wrap(async (req, res) => {
+  let name = '';
+  try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { /* bozuk ad */ }
+  res.json(saveUpload(Buffer.isBuffer(req.body) ? req.body : null, name));
+}));
+app.get('/api/uploads/:id', wrap(async (req, res) => {
+  const u = getUpload(req.params.id);
+  if (!u) throw fail(404, 'File not found');
+  // Resim ve PDF olduğu sniff ile kesin; yine de tarayıcı türü tahmin etmesin, içindeki kod çalışmasın
+  res.set({ 'Content-Type': u.mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox',
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(u.name)}` });
+  res.sendFile(u.path, { dotfiles: 'allow' }); // veri klasörü gizli (~/.ai-office)
+}));
+app.delete('/api/uploads/:id', wrap(async (req, res) => res.json({ ok: dropUpload(req.params.id) })));
+cleanupUploads();
+setInterval(() => cleanupUploads(), 6 * 3600 * 1000).unref();
+
+// Oturumun yazdığı dosyalar için açma linkleri (sadece oturum klasörünün içindekiler)
+app.post('/api/sessions/:id/file-links', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  const links = {};
+  for (const p of [].concat(req.body?.paths || []).slice(0, 50)) {
+    if (typeof p !== 'string' || !VIEWABLE.test(p)) continue;
+    try { links[p] = { url: files.link(s, p) }; } catch (e) { links[p] = { error: e.message }; }
+  }
+  res.json({ links });
+}));
+
+// Diff & review, tur geri alma (changes.js)
+registerChanges(app, { wrap, fail, ensureLive });
+// Önizleme panelindeki HTML sürümleri (page-versions.js)
+registerPageVersions(app, { wrap, fail, files });
+
+// Klasörü bu Mac'te VS Code'da ya da Terminal'de aç (sadece klasör açar; komut çalıştırmaz)
+const OPEN_IN = { vscode: 'Visual Studio Code', terminal: 'Terminal', finder: 'Finder' };
+app.post('/api/open-in', wrap(async (req, res) => {
+  const appName = OPEN_IN[req.body?.app];
+  if (!appName) throw fail(400, 'Unknown app');
+  const dir = resolveCwd(req.body?.path);
+  try { await execFileP('open', ['-a', appName, dir], { timeout: 10_000 }); } catch { throw fail(400, `${appName} could not be opened on this Mac`); }
+  res.json({ ok: true, path: dir });
+}));
+
+// Klasör seçici: alt klasörleri listele, yeni klasör aç, Mac'te sistem penceresiyle seç (server/folders.js)
+app.get('/api/browse', wrap(async (req, res) => {
+  const dir = expandPath(req.query.path) || os.homedir();
+  res.json({ ...listFolders(dir, { hidden: req.query.hidden === '1' }), home: os.homedir(), local: isLocalRequest(req) });
+}));
+app.post('/api/browse/folder', wrap(async (req, res) => {
+  res.json({ path: makeFolder(expandPath(req.body?.parent) || os.homedir(), req.body?.name) });
+}));
+app.post('/api/browse/choose', wrap(async (req, res) => {
+  if (!isLocalRequest(req)) throw fail(403, 'The Mac folder window opens only when you use AI Office on this Mac');
+  res.json({ path: await chooseOnMac(expandPath(req.body?.path)) });
+}));
+
+// Hafıza dosyaları listesi (sadece okuma, model yok): 10 dakikada bir ve Memory açılınca (son tarama 2 dakikadan eskiyse) taranır.
+const quietRescan = (maxAge) => { const last = Number(settingsRepo.all().library_refreshed || 0); if (Date.now() - last > maxAge) { try { startLibraryRefresh({ quiet: true }); } catch { /* başka tarama sürüyor */ } } };
+setInterval(() => quietRescan(9 * 60_000), 10 * 60_000).unref();
+setTimeout(() => quietRescan(10 * 60_000), 60_000).unref();
+app.get('/api/library', wrap(async (req,res)=>{ quietRescan(2 * 60_000); res.json(libraryList(req.query)); }));
+app.get('/api/library/job', wrap(async (req,res)=>res.json(libraryJob)));
+app.get('/api/library/sources', wrap(async (req,res)=>res.json(librarySources())));
+app.post('/api/library/refresh', wrap(async (req,res)=>{try{res.json(startLibraryRefresh());}catch(e){throw fail(409,e.message);}}));
+app.post('/api/library/stop', wrap(async (req,res)=>res.json(stopLibraryRefresh())));
+app.post('/api/library/sources', wrap(async (req,res)=>{try{res.json(addLibrarySource(req.body?.path));}catch(e){throw fail(400,e.message);}}));
+app.delete('/api/library/sources', wrap(async (req,res)=>{try{res.json(removeLibrarySource(req.body?.path));}catch(e){throw fail(400,e.message);}}));
+app.get('/api/library/:id', wrap(async (req,res)=>{const r=libraryDetail(req.params.id);if(!r)throw fail(404,'File not found');res.json(r);}));
+
+// Conversation archive: separate from the context given to assistants.
+app.get('/api/archive', wrap(async (req, res) => res.json(archiveOverview(req.query))));
+app.get('/api/archive/job', wrap(async (req, res) => res.json(archiveJob)));
+app.post('/api/archive/sync', wrap(async (req, res) => { try { res.json(startArchiveJob(false)); } catch (e) { throw fail(409, e.message); } }));
+app.post('/api/archive/analyze', wrap(async (req, res) => { try { res.json(startArchiveJob(true)); } catch (e) { throw fail(409, e.message); } }));
+app.post('/api/archive/import', express.json({ limit: '100mb' }), wrap(async (req, res) => { try { res.json(importArchive(req.body)); } catch (e) { throw fail(400, e.message); } }));
+app.post('/api/archive/stop', wrap(async (req, res) => res.json(stopArchiveJob())));
+app.patch('/api/archive/:id/project', wrap(async (req, res) => { try { assignArchiveProject(req.params.id,req.body?.project_id); res.json({ok:true}); } catch(e) { throw fail(400,e.message); } }));
+app.get('/api/archive/:id/history/:fingerprint', wrap(async (req,res) => { const r=archiveHistory(req.params.id,req.params.fingerprint); if(!r) throw fail(404,'Summary not found'); res.json(r); }));
+app.get('/api/archive/:id', wrap(async (req, res) => {
+  const r = archiveDetail(req.params.id); if (!r) throw fail(404, 'Conversation not found'); res.json(r);
+}));
+
+// Arka plan: bu Mac'te ne çalışıyor (Claude Code'un başlattığı işler, açık Claude Code / Codex'ler, AI Office oturumları, servisler)
+app.get('/api/background', wrap(async (req, res) => {
+  const scan = await scanBackground();
+  const sessions = [...live.values()].map((l) => ({ id: l.id, title: sessionsRepo.get(l.id)?.title || '', status: l.status, provider: l.session.provider, lastActivity: l.lastActivity }));
+  // Çalışan ajanlar: hangi projede, hangi repo ve branch'te; aynı repoda birden çok ajan varsa işaretli
+  res.json({ ...scan, running: annotateRunning(scan.running), sessions, runs: activeRuns(), scheduled: [...backgroundSchedules(), ...(scan.scheduled || [])] });
+}));
+app.post('/api/services/:label/:action(stop|start)', wrap(async (req, res) => {
+  try { res.json(await serviceControl(req.params.label, req.params.action)); } catch (e) { throw fail(400, e.message); }
+}));
+app.post('/api/background/:pid/stop', wrap(async (req, res) => {
+  try { res.json(await stopTask(Number(req.params.pid))); } catch (e) { throw fail(400, e.message); }
+}));
+
+// Önizlemeler: localhost'taki geliştirme sunucularını Tailscale üzerinden telefona aç
+app.get('/api/previews', wrap(async (req, res) => {
+  const items = (await listDevServers(TS_IP)).map((d) => ({ ...d, ...previewState(d.port, TS_IP), ...(d.direct && TS_IP ? { url: `http://${TS_IP}:${d.port}/` } : {}) }));
+  res.json({ tailscale: TS_IP, items });
+}));
+app.post('/api/previews/:port/open', wrap(async (req, res) => {
+  const port = Number(req.params.port);
+  const dev = (await listDevServers(TS_IP)).find((d) => d.port === port);
+  if (!dev) throw fail(404, 'No dev server is running on that port');
+  try { res.json(await openPreview(dev, TS_IP)); } catch (e) { throw fail(400, e.message); }
+}));
+app.post('/api/previews/:port/close', wrap(async (req, res) => res.json({ ok: closePreview(Number(req.params.port)) })));
+/** Geliştirme sunucusunu durdur (paylaşım da kapanır). launchd servisleri (ör. claude-hub) durdurulmaz: kendiliğinden yeniden açılırlar. */
+app.post('/api/previews/:port/stop', wrap(async (req, res) => {
+  const port = Number(req.params.port);
+  const dev = (await listDevServers(TS_IP)).find((d) => d.port === port);
+  if (!dev) throw fail(404, 'No dev server is running on that port');
+  closePreview(port);
+  try {
+    // Servis (launchd) ise servis olarak durdurulur; yoksa süreç
+    if (dev.service) { const svc = (await listServices()).find((x) => x.pid === dev.pid); if (!svc) throw new Error('Service not found'); return res.json(await serviceControl(svc.label, 'stop')); }
+    res.json(await stopDevServer(dev.pid));
+  } catch (e) { throw fail(400, e.message); }
+}));
+
+// Organize: projesiz oturumlara Claude ile proje önerisi (tek çağrı, istenince), onaylananı uygulama ve geri alma
+let organizing = false;
+app.post('/api/organize/suggest', wrap(async (req, res) => {
+  if (organizing) throw fail(409, 'A suggestion is already being prepared');
+  organizing = true;
+  try { res.json(await suggestProjects()); } catch (e) { throw fail(400, e.message); } finally { organizing = false; }
+}));
+app.post('/api/organize/apply', wrap(async (req, res) => { const r = applyProjects(req.body?.groups); broadcastBoard({ type: 'new' }); res.json(r); }));
+app.post('/api/organize/undo', wrap(async (req, res) => { const r = undoProjects(req.body?.undo); broadcastBoard({ type: 'new' }); res.json(r); }));
+
+// Projeler
+const PROJECT_COLORS = ['#253955', '#2f7a86', '#c2456b', '#1d7a54', '#7a52c7', '#4b536c', '#a23f8c', '#3b4fb0'];
+app.post('/api/projects', wrap(async (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  if (!name) throw fail(400, 'Give the project a name');
+  const color = PROJECT_COLORS.includes(req.body?.color) ? req.body.color : PROJECT_COLORS[projectsRepo.list().length % PROJECT_COLORS.length];
+  const folder = expandPath(req.body?.folder, 'Project folder');
+  const taken = folderTaken(folder, null);
+  if (taken) throw fail(409, `That folder is already ${taken.name}'s main folder. Each project needs its own, or their notes would mix.`);
+  const p = projectsRepo.insert({ id: crypto.randomUUID(), name, color, folder });
+  reassign();
+  res.json(p);
+}));
+// Proje arşivi: sadece AI Office'teki görünüm değişir (klasörler, dosyalar, oturumların kendi arşiv durumu aynı kalır)
+app.post('/api/projects/:id/archive', wrap(async (req, res) => {
+  if (!projectsRepo.setArchived(req.params.id, !!req.body?.on)) throw fail(404, 'Project not found');
+  broadcastBoard({ type: 'new' });
+  res.json({ ok: true, project: projectsRepo.get(req.params.id) });
+}));
+app.patch('/api/projects/:id', wrap(async (req, res) => {
+  const name = req.body?.name != null ? String(req.body.name).trim().slice(0, 60) : undefined;
+  if (name === '') throw fail(400, 'Give the project a name');
+  const color = PROJECT_COLORS.includes(req.body?.color) ? req.body.color : undefined;
+  const folder = 'folder' in (req.body || {}) ? expandPath(req.body.folder, 'Project folder') : undefined;
+  const taken = folder ? folderTaken(folder, req.params.id) : null;
+  if (taken) throw fail(409, `That folder is already ${taken.name}'s main folder. Each project needs its own, or their notes would mix.`);
+  const p = projectsRepo.update(req.params.id, { name, color, folder });
+  if (!p) throw fail(404, 'Project not found');
+  if (folder !== undefined || name !== undefined) reassign(); // ad, kök klasörün altındaki klasör adıyla eşleşebilir
+  res.json(p);
+}));
+// Proje sırası (Channels'ta sürükle-bırak / ↑↓): her cihazda ve her listede aynı
+app.put('/api/projects/order', wrap(async (req, res) => {
+  const ids = [].concat(req.body?.ids || []).map(String).filter((id) => projectsRepo.get(id));
+  projectsRepo.reorder([...new Set(ids)]);
+  res.json(projectsRepo.list());
+}));
+app.delete('/api/projects/:id', wrap(async (req, res) => {
+  projectsRepo.remove(req.params.id);
+  placesRepo.removeProject(req.params.id);
+  reassign();
+  res.json({ ok: true });
+}));
+
+// Projenin yerleri: klasörü + eklenen klasörler/repolar (isteğe bağlı branch). Bu yerlerde nerede açılırsa açılsın oturumlar projeye düşer.
+const placeView = (pid) => {
+  const p = projectsRepo.get(pid);
+  const added = placesRepo.list(pid);
+  // Projenin evi: kendi klasörü; yoksa ve hiç yeri yoksa kök klasör + proje adı. Hiçbiri yoksa ev seçilmez, aday klasörler önerilir.
+  const { path: homeDir, src } = projectHome(p);
+  const home = src === 'place' ? null : homeDir;
+  const list = [
+    ...(home ? [{ path: home, branch: '', kind: src, exists: fs.existsSync(home) }] : []),
+    ...added.map((x) => ({ ...x, kind: 'place', exists: fs.existsSync(x.path) })),
+  ];
+  // Her yerde hangi talimat dosyaları var ve hangi araç AGENTS.md'yi görüyor (sadece okuma)
+  return { places: list.map((x) => ({ ...x, health: x.exists ? instructionHealth(x.path) : null })), suggest: homeDir ? [] : folderSuggestions(pid) };
+};
+/** Projenin evi = ana klasörü (yeni oturumlar ve hafıza birleştirme burada): kendi klasörü → ilk yeri → kök klasör + proje adı; yoksa yok (kullanıcı seçer) */
+function projectHome(p) {
+  const root = settingsRepo.all().work_dir || null;
+  if (p.folder) return { path: p.folder, src: 'folder' };
+  const first = placesRepo.list(p.id)[0]?.path;
+  if (first) return { path: first, src: 'place' };
+  if (root) return { path: path.join(root, slug(p.name)), src: 'root' };
+  return { path: null, src: null };
+}
+/** Projenin hafızası: klasörlerindeki Claude hafızası ve not dosyaları, son birleştirme (sadece okuma) */
+/** Bir klasör başka bir projenin ana klasörüyse o proje (iki projenin hafızası aynı yere yazılıp karışmasın) */
+const folderTaken = (dir, pid) => (dir ? projectsRepo.list().find((x) => x.id !== pid && (x.folder || projectHome(x).path) === dir) : null);
+const memView = (p) => projectMemory(p, { main: projectHome(p).path, places: placesRepo.list(p.id).map((x) => x.path) });
+app.get('/api/projects/:id/places', wrap(async (req, res) => {
+  if (!projectsRepo.get(req.params.id)) throw fail(404, 'Project not found');
+  res.json(placeView(req.params.id));
+}));
+app.post('/api/projects/:id/places', wrap(async (req, res) => {
+  if (!projectsRepo.get(req.params.id)) throw fail(404, 'Project not found');
+  const p = expandPath(req.body?.path, 'Folder');
+  if (!p || p === os.homedir() || p === '/') throw fail(400, 'Pick a project or repository folder, not your home folder');
+  if (p === settingsRepo.all().work_dir) throw fail(400, 'That is your projects folder; pick the folder of this project inside it');
+  const branch = String(req.body?.branch || '').trim().slice(0, 120);
+  placesRepo.add(req.params.id, req.body?.repo ? placeOf(p) : p, branch);
+  reassign();
+  res.json(placeView(req.params.id));
+}));
+app.delete('/api/projects/:id/places', wrap(async (req, res) => {
+  placesRepo.remove(req.params.id, String(req.body?.path || ''), String(req.body?.branch || ''));
+  reassign();
+  res.json(placeView(req.params.id));
+}));
+app.get('/api/projects/:id/memory', wrap(async (req, res) => {
+  const p = projectsRepo.get(req.params.id);
+  if (!p) throw fail(404, 'Project not found');
+  const m = memView(p), h = projectHome(p);
+  // main_src: folder = projenin kendi klasörü, root = Projects folder + proje adı (henüz oluşturulmamış olabilir), place = ilk yeri
+  res.json({ ...m, main_src: h.src, main_exists: !!m.main && fs.existsSync(m.main), work_dir: settingsRepo.all().work_dir || null,
+    suggest: m.main ? [] : folderSuggestions(p.id), places: placesRepo.list(p.id).map((x) => x.path) });
+}));
+/**
+ * Projenin klasörünü oluştur: sadece kullanıcı isteyince, Settings → Projects folder'ın altında, boş klasör (içine dosya yazılmaz).
+ * Klasör zaten varsa üzerine bir şey yapılmaz: use_existing ile sadece projeye bağlanır.
+ */
+app.post('/api/projects/:id/folder', wrap(async (req, res) => {
+  const p = projectsRepo.get(req.params.id);
+  if (!p) throw fail(404, 'Project not found');
+  const root = settingsRepo.all().work_dir;
+  if (!root) throw fail(400, 'Set a projects folder in Settings first');
+  const name = String(req.body?.name || '').trim();
+  if (!name || name.startsWith('.') || /[/\\]|\.\./.test(name)) throw fail(400, 'Give the folder a simple name, without slashes');
+  const dir = path.join(root, name);
+  const taken = folderTaken(dir, p.id);
+  if (taken) throw fail(409, `That folder is already ${taken.name}'s main folder. Pick another name.`);
+  const exists = fs.existsSync(dir);
+  if (exists && !req.body?.use_existing) return res.status(409).json({ error: `${dir.replace(os.homedir(), '~')} already exists`, exists: true, path: dir });
+  if (!exists) fs.mkdirSync(dir, { recursive: true });
+  projectsRepo.update(p.id, { folder: dir });
+  reassign();
+  res.json({ path: dir, created: !exists });
+}));
+/** Hafıza işleri için seçilen model (arayüz varsayılanı hafif model: Sonnet / küçük Codex modeli); boşsa hesabın varsayılanı */
+const pickedModel = (m) => (m ? String(m).slice(0, 80) : null);
+/**
+ * "Sync project memory": ana klasörde görünür bir oturum açılır, ilk mesajı birleştirme isteğidir. Dosyaları model yazar (kullanıcı izler);
+ * AI Office sadece oturumu açar ve birleştirme zamanını not eder.
+ */
+app.post('/api/projects/:id/sync', wrap(async (req, res) => {
+  const p = projectsRepo.get(req.params.id);
+  if (!p) throw fail(404, 'Project not found');
+  const claude = !!req.body?.claude, codex = !!req.body?.codex;
+  if (!claude && !codex) throw fail(400, 'Pick Claude, ChatGPT or both');
+  const a = accountsRepo.get(req.body?.account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  if (claude && a.provider !== 'claude') throw fail(400, "Only Claude can write Claude's memory. Pick a Claude account, or untick Claude.");
+  const mem = memView(p);
+  if (!mem.main) throw fail(400, 'Give this project a folder first (Edit → Project folder)');
+  const cwd = resolveCwd(mem.main);
+  const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: a.provider, account_id: a.id, mode: 'agent', cwd, title: `Sync project memory · ${p.name}`, permission: agentPermission(a.provider), project_id: p.id, model: pickedModel(req.body?.model) });
+  projectsRepo.setSynced(p.id, Date.now());
+  const l = await ensureLive(s);
+  l.send(syncPrompt(p, mem, { claude, codex }));
+  broadcastBoard({ type: 'new', id: s.id });
+  res.json({ id: s.id });
+}));
+// Her oturuma giden genel notlar: her aracın kendi kullanıcı dosyası
+const GENERAL_NOTES = () => [
+  { tool: 'Claude', path: path.join(os.homedir(), '.claude', 'CLAUDE.md') },
+  { tool: 'Codex', path: path.join(os.homedir(), '.codex', 'AGENTS.md') },
+  { tool: 'Gemini', path: path.join(os.homedir(), '.gemini', 'GEMINI.md') },
+];
+// Memory özeti: genel notlar ve her projenin hafızası (ana klasör, kaç klasörde not var, son birleştirme). Sadece okuma.
+app.get('/api/memory/overview', wrap(async (req, res) => {
+  const general = GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null, size: st?.size || 0 }; });
+  const projects = projectsRepo.list().map((p) => {
+    const m = memView(p);
+    return { id: p.id, name: p.name, color: p.color, home: m.main, suggest: m.main ? null : folderSuggestions(p.id).find((x) => x.owned) || null, home_exists: !!m.main && fs.existsSync(m.main),
+      folders: m.folders.filter((f) => f.claude.length || f.instr.length).length, files: m.folders.reduce((n, f) => n + f.claude.length + f.instr.length, 0), synced_at: m.synced_at, new_since: m.new_since };
+  });
+  res.json({ general, projects });
+}));
+// Hiçbir projeye bağlı olmayan, hafızası olan klasörler (Memory → Not in a project). Sadece okuma.
+const unfiled = () => { const ctx = rulesContext(); return unfiledMemory((dir) => !!matchPath(dir, null, ctx)); };
+app.get('/api/memory/unfiled', wrap(async (req, res) => res.json(unfiled())));
+const generalNotes = () => GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null }; });
+// Memory → All: bütün klasörler projeye göre gruplu; General: genel kural dosyaları + ev klasörünün hafızası. Sadece okuma.
+app.get('/api/memory/all', wrap(async (req, res) => res.json(allMemory(projectsRepo.list().map((p) => ({ p, mem: memView(p) })), unfiled()))));
+app.get('/api/memory/folders', wrap(async (req, res) => res.json(folderMemory(projectsRepo.list().map((p) => ({ p, mem: memView(p) })), unfiled()))));
+app.get('/api/memory/general', wrap(async (req, res) => {
+  res.json({ general: generalNotes(), home: unfiled().find((f) => f.home) || null, collected_at: Number(settingsRepo.all().general_collected_at) || null });
+}));
+/**
+ * "Collect general rules": ev klasöründe görünür bir oturum açılır; model bütün klasörlerin hafızasından projeye özel olmayan kuralları
+ * seçilen genel dosyalara yazar (~/.claude/CLAUDE.md ve/veya ~/.codex/AGENTS.md). AI Office dosya yazmaz.
+ */
+app.post('/api/memory/collect', wrap(async (req, res) => {
+  const claude = !!req.body?.claude, codex = !!req.body?.codex;
+  if (!claude && !codex) throw fail(400, 'Pick Claude, ChatGPT or both');
+  const a = accountsRepo.get(req.body?.account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  const folders = new Map();
+  for (const p of projectsRepo.list()) for (const f of memView(p).folders) if (f.claude.length || f.instr.length) folders.set(f.dir, f);
+  for (const f of unfiled()) folders.set(f.dir, f);
+  const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: a.provider, account_id: a.id, mode: 'agent', cwd: os.homedir(), title: 'Collect general rules', permission: agentPermission(a.provider), project_id: null, model: pickedModel(req.body?.model) });
+  settingsRepo.set('general_collected_at', String(Date.now()));
+  const l = await ensureLive(s);
+  l.send(collectPrompt([...folders.values()], generalNotes(), { claude, codex }));
+  broadcastBoard({ type: 'new', id: s.id });
+  res.json({ id: s.id });
+}));
+// Kurulum yardımcısı (Models & hosts → Set up): bağlanma yolları ve bu Mac'te ne var. Sadece okuma.
+app.get('/api/setup', wrap(async (req, res) => res.json(detectSetup())));
+/**
+ * "Set up with Claude / ChatGPT": ev klasöründe görünür bir oturum açılır, ilk mesajı kurulum isteğidir. Komutları model çalıştırır
+ * (her adımda normal onay); AI Office bir şey kurmaz.
+ */
+app.post('/api/setup/:provider/session', wrap(async (req, res) => {
+  const info = detectSetup();
+  if (!info.providers[req.params.provider]) throw fail(404, 'Unknown model');
+  const a = accountsRepo.get(req.body?.account_id);
+  if (!a || !a.enabled || !['claude', 'openai'].includes(a.provider)) throw fail(400, 'Pick an enabled Claude or ChatGPT account');
+  const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: a.provider, account_id: a.id, mode: 'agent', cwd: os.homedir(), title: `Set up ${info.providers[req.params.provider].name}`, permission: agentPermission(a.provider), project_id: null, model: pickedModel(req.body?.model) });
+  const l = await ensureLive(s);
+  l.send(setupPrompt(req.params.provider, info));
+  broadcastBoard({ type: 'new', id: s.id });
+  res.json({ id: s.id });
+}));
+/** Ask memory'nin okuyacağı dosyalar: bir proje, General (genel kural dosyaları + ev klasörünün hafızası) ya da All (hepsi, her dosya bir kez) */
+function askScope(scope) {
+  const fromFolder = (f) => [...f.claude, ...f.instr];
+  const general = () => { const h = unfiled().find((f) => f.home); return [...generalNotes().filter((g) => g.exists), ...(h ? fromFolder(h) : [])]; };
+  let name, files;
+  if (scope === 'general') { name = 'General (rules for all work)'; files = general(); }
+  else if (scope === 'all') {
+    name = 'All memory';
+    files = [...general(), ...projectsRepo.list().flatMap((p) => memView(p).folders.flatMap(fromFolder)), ...unfiled().flatMap(fromFolder)];
+  } else {
+    const p = projectsRepo.get(scope);
+    if (!p) throw fail(404, 'Project not found');
+    name = `the project "${p.name}"`; files = memView(p).folders.flatMap(fromFolder);
+  }
+  const seen = new Set();
+  return { name, files: files.filter((f) => f?.path && !seen.has(f.path) && seen.add(f.path)) };
+}
+/**
+ * "Ask memory": seçilen kapsamın not dosyalarına soru; oturum açılmaz, dosya yazılmaz. Cevap satır başına bir JSON olarak akar:
+ * {t:'start', files} · {t:'delta', text} · {t:'done', cost} · {t:'error', error}. İstemci bağlantıyı kapatırsa model çağrısı kesilir.
+ */
+app.post('/api/memory/ask', wrap(async (req, res) => {
+  const question = String(req.body?.question || '').trim().slice(0, 4000);
+  if (!question) throw fail(400, 'Write a question');
+  const a = accountsRepo.get(req.body?.account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  if (!ASK_PROVIDERS.includes(a.provider)) throw fail(400, 'Ask memory works with Claude and ChatGPT accounts for now');
+  const { name, files } = askScope(String(req.body?.scope || 'all'));
+  const notes = notesText(files);
+  if (!notes.count) throw fail(400, 'No notes here yet');
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  const out = (o) => { if (!res.writableEnded) res.write(`${JSON.stringify(o)}\n`); };
+  const ac = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+  out({ t: 'start', files: notes.count });
+  try {
+    const r = await askMemory({ account: a, model: pickedModel(req.body?.model), prompt: askPrompt(name, notes.text, question), onDelta: (text) => out({ t: 'delta', text }), signal: ac.signal });
+    out({ t: 'done', cost: r.cost });
+  } catch (e) {
+    if (!ac.signal.aborted) { console.error(e); out({ t: 'error', error: String(e?.message || e) }); }
+  }
+  res.end();
+}));
+// Bir hafıza/not dosyasını oku: genel notlar, projelerin yerlerindeki talimat dosyaları ya da projelerin hafıza dosyaları (rastgele yol okunamaz)
+/** Okunabilir/düzenlenebilir dosya mı: genel kural dosyaları, projelerin yerlerindeki talimat dosyaları, projelerin ya da projesiz klasörlerin hafıza dosyaları */
+function knownFile(file) {
+  if (!file) return false;
+  if (GENERAL_NOTES().some((g) => g.path === file)) return true;
+  for (const p of projectsRepo.list()) {
+    if (placeView(p.id).places.some((x) => x.health?.files.some((f) => f.path === file))) return true;
+    if (isMemoryFile(file, memView(p).folders)) return true;
+  }
+  return isMemoryFile(file, unfiled()) || isSkillFile(file); // skill dosyaları da (Skills sayfasındaki Edit)
+}
+const mtimeOf = (f) => { try { return Math.round(fs.statSync(f).mtimeMs); } catch { return null; } };
+app.get('/api/places/file', wrap(async (req, res) => {
+  const file = String(req.query.path || '');
+  if (!knownFile(file) || !fs.existsSync(file)) throw fail(404, 'File not found');
+  res.json({ path: file, name: path.basename(file), content: fs.readFileSync(file, 'utf8').slice(0, 300_000), mtime: mtimeOf(file) });
+}));
+/**
+ * Bir hafıza/not dosyasını kaydet: sadece kullanıcı Save'e basınca, sadece listelenen dosyalar (genel kural dosyası yoksa oluşturulur).
+ * Açıldığından beri diskte değiştiyse yazmaz (409). Önceki hali AI Office'in kendi klasörüne yedeklenir; Undo onu geri koyar.
+ */
+const FILE_BACKUPS = path.join(DATA_DIR, 'backups', 'files');
+app.put('/api/places/file', wrap(async (req, res) => {
+  const file = String(req.body?.path || '');
+  if (!knownFile(file)) throw fail(404, 'This file cannot be edited here');
+  const content = String(req.body?.content ?? '');
+  if (content.length > 300_000) throw fail(400, 'The file is too long (300,000 characters at most)');
+  const cur = mtimeOf(file);
+  if (cur !== null && cur !== (req.body?.mtime ?? null)) throw fail(409, 'This file changed since you opened it (maybe a session updated it). Open it again, then edit.');
+  res.json(writeBacked(file, content));
+}));
+// ---------- Hafıza araması (MCP): Claude Code / Codex oturumları her klasörden geçmiş konuşmalarda ve notlarda arar ----------
+// Sadece okur, model çağırmaz. Araçlar POST /mcp'ye bağlanır; sadece bu Mac'ten (Tailscale'den gelen istek reddedilir).
+const PKG_VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version; } catch { return '0'; } })();
+let noteFilesCache = { at: 0, all: null };
+/** Aranacak not dosyaları (projeye göre etiketli; her dosya bir kez): projelerin klasörleri, genel kurallar, projesiz klasörler */
+function memoryNoteFiles(pid) {
+  if (pid) { const p = projectsRepo.get(pid); return p ? askScope(pid).files.map((f) => ({ path: f.path, project: p.name })) : []; }
+  if (noteFilesCache.all && Date.now() - noteFilesCache.at < 60_000) return noteFilesCache.all;
+  const seen = new Set(), out = [];
+  const add = (files, project) => { for (const f of files) if (f?.path && !seen.has(f.path)) { seen.add(f.path); out.push({ path: f.path, project }); } };
+  for (const p of projectsRepo.list()) add(memView(p).folders.flatMap((f) => [...f.claude, ...f.instr]), p.name);
+  add(askScope('general').files, 'General');
+  add(askScope('all').files, null);
+  noteFilesCache = { at: Date.now(), all: out };
+  return out;
+}
+const memDeps = {
+  version: PKG_VERSION,
+  noteFiles: memoryNoteFiles,
+  projects: () => projectsRepo.list().map((p) => ({ id: p.id, name: p.name, folder: memView(p).main })),
+};
+app.get('/api/memory/find', wrap(async (req, res) => res.json(await findMemory(req.query.q, memDeps))));
+// Claude Code ve Codex doğrudan buraya bağlanır (HTTP MCP, süreç açılmaz). Anahtarsız: şartlar mcpGuard'da (sadece bu Mac, doğru Host, Origin yok, JSON).
+// Cevap tek JSON (akış yok); istemcinin açmaya çalıştığı GET akışına ve DELETE'e 405.
+app.post('/mcp', async (req, res) => {
+  const bad = mcpGuard({ remote: req.socket?.remoteAddress, host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'] }, PORT);
+  if (bad) return res.status(bad[0]).json({ error: bad[1] });
+  const ctx = { client: clientOf(req.headers['user-agent']) };
+  try {
+    const body = req.body;
+    if (Array.isArray(body)) {
+      const out = (await Promise.all(body.map((m) => handleRpc(m, memDeps, ctx)))).filter(Boolean);
+      return out.length ? res.json(out) : res.status(202).end();
+    }
+    const r = await handleRpc(body, memDeps, ctx);
+    if (!r) return res.status(202).end();
+    res.json(r);
+  } catch (e) { console.error('mcp:', e); res.status(500).json({ error: String(e?.message || e) }); }
+});
+app.all('/mcp', (req, res) => res.set('Allow', 'POST').status(405).end());
+const memConn = () => ({ port: PORT });
+app.get('/api/memory/search-state', wrap(async (req, res) => {
+  const a = db.prepare('SELECT count(*) n, max(indexed_at) at FROM archive_sessions').get();
+  res.json({ ...memoryConnectionState(memConn()), stats: mcpStats(7), archive: { sessions: a.n, synced_at: Number(settingsRepo.all().archive_synced) || a.at || null } });
+}));
+// Bağla / kopar: sadece kullanıcı basınca; Claude Code ve Codex'in kendi `mcp add/remove` komutlarıyla, ayar dosyaları yedekli
+app.post('/api/memory/search-connect', wrap(async (req, res) => {
+  const on = !!req.body?.on;
+  const results = await setMemoryConnection(on, { ...memConn(), write: writeBacked, allow: !!req.body?.allow, remind: !!req.body?.remind });
+  if (on) quickSync().catch(() => {});
+  res.json({ results, ...memoryConnectionState(memConn()) });
+}));
+// İsteğe bağlı iki ayar (bağlıyken de değişir): Claude sormadan arasın (settings.json) · oturumlara hatırlatma (genel kural dosyaları)
+app.post('/api/memory/search-options', wrap(async (req, res) => {
+  const b = req.body || {};
+  setMemoryOptions({ allow: 'allow' in b ? !!b.allow : undefined, remind: 'remind' in b ? !!b.remind : undefined }, writeBacked);
+  res.json(memoryConnectionState(memConn()));
+}));
+// Arayüzden deneme: oturumun göreceği cevabın aynısı (kayda "AI Office" olarak geçer)
+app.post('/api/memory/search-try', wrap(async (req, res) => {
+  const query = String(req.body?.query || '').trim();
+  if (!query) throw fail(400, 'Write a few keywords');
+  res.json({ text: await callTool('search_memory', { query }, memDeps, { client: 'AI Office (try)' }) });
+}));
+
+/** Dosyayı yaz, önceki halini AI Office'in klasörüne yedekle (Undo: /api/places/file/undo). Dosya yoksa oluşturulur. */
+function writeBacked(file, content) {
+  const cur = mtimeOf(file);
+  let backup = null;
+  if (cur !== null) {
+    fs.mkdirSync(FILE_BACKUPS, { recursive: true, mode: 0o700 });
+    backup = `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.md`;
+    fs.writeFileSync(path.join(FILE_BACKUPS, backup), fs.readFileSync(file), { mode: 0o600 });
+  } else fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content.endsWith('\n') || !content ? content : `${content}\n`);
+  return { path: file, mtime: mtimeOf(file), backup, created: cur === null };
+}
+const readSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+
+// Later: projelerin not dosyalarındaki "## Later" bölümleri (sadece projenin kendi klasörleri; ev klasörü ve ortak üst klasörler değil).
+// Asıl liste dosyada; ekleme/silme sadece kullanıcı isteyince, yedekli (Undo).
+const laterFiles = (p) => memView(p).folders.filter((f) => !f.shared).flatMap((f) => f.instr.map((x) => x.path));
+app.get('/api/later', wrap(async (req, res) => {
+  const items = [], seen = new Set();
+  for (const p of projectsRepo.list()) {
+    for (const file of laterFiles(p)) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      parseLater(readSafe(file)).forEach((text) => items.push({ project_id: p.id, file, text }));
+    }
+  }
+  res.json({ items, rule_text: LATER_RULE, rule: GENERAL_NOTES().map((g) => { const t = readSafe(g.path); return { tool: g.tool, path: g.path, on: hasRule(t), current: ruleCurrent(t) }; }) });
+}));
+// Elle ekleme: projenin ana klasöründeki CLAUDE.md'ye (yoksa AGENTS.md'ye; ikisi de yoksa CLAUDE.md açılır)
+app.post('/api/later', wrap(async (req, res) => {
+  const p = projectsRepo.get(req.body?.project_id);
+  if (!p) throw fail(404, 'Project not found');
+  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!text) throw fail(400, 'Write what is left for later');
+  const main = projectHome(p).path;
+  if (!main || !fs.existsSync(main)) throw fail(400, 'Give this project a folder first');
+  const file = ['CLAUDE.md', 'AGENTS.md'].map((n) => path.join(main, n)).find((f) => fs.existsSync(f)) || path.join(main, 'CLAUDE.md');
+  res.json(writeBacked(file, addLater(readSafe(file), text)));
+}));
+app.post('/api/later/remove', wrap(async (req, res) => {
+  const p = projectsRepo.get(req.body?.project_id);
+  const file = String(req.body?.file || '');
+  if (!p || !laterFiles(p).includes(file)) throw fail(404, 'File not found');
+  const next = removeLater(readSafe(file), String(req.body?.text || ''));
+  if (next === null) throw fail(409, 'This item is not in the file anymore');
+  res.json(writeBacked(file, next));
+}));
+// To-do: kullanıcının kendi basit işleri (sadece elle; veritabanında, dosyalara yazılmaz)
+// Zamanlanmış görevler (War Room → Scheduled; bkz. schedules.js)
+scheduleRoutes(app, { wrap, fail, createSession: (...a) => createSession(...a) });
+
+app.get('/api/todos', (req, res) => res.json({ items: todosRepo.list(), done_days: DONE_DAYS }));
+app.post('/api/todos', wrap(async (req, res) => {
+  const row = req.body?.restore ? todosRepo.restore(req.body.restore) : todosRepo.add(req.body?.text, req.body?.important);
+  if (!row) throw fail(400, req.body?.restore ? 'Could not bring it back' : 'Write something to do');
+  res.json(row);
+}));
+app.patch('/api/todos/:id', wrap(async (req, res) => {
+  if (!todosRepo.get(req.params.id)) throw fail(404, 'Not found');
+  const row = todosRepo.update(req.params.id, { text: req.body?.text, done: req.body?.done, important: req.body?.important });
+  if (!row) throw fail(400, 'Write something to do');
+  res.json(row);
+}));
+app.delete('/api/todos/:id', wrap(async (req, res) => {
+  const row = todosRepo.remove(req.params.id);
+  if (!row) throw fail(404, 'Not found');
+  res.json(row);
+}));
+// Push'lanmamış iş: projelerin ana klasörü ve son 14 günde oturum açılan klasörlerinin depoları; commit'lenmemiş dosya / uzağa gitmemiş commit.
+// Sadece okur; sonuç bir dakika saklanır (War Room sık yeniden çizilir). Ev klasörü ve geçici klasörler sayılmaz.
+let gitCache = { at: 0, data: null, busy: null };
+async function scanGit() {
+  const home = os.homedir(), tmps = [os.tmpdir(), '/tmp', '/private/tmp'];
+  const skipDir = (d) => !d || d === home || tmps.some((t) => d === t || d.startsWith(`${t}/`)) || !fs.existsSync(d);
+  const since = Date.now() - 14 * 864e5, rootOf = new Map(), byProject = {};
+  for (const p of projectsRepo.list()) {
+    const dirs = [projectHome(p).path, ...db.prepare("SELECT DISTINCT cwd FROM sessions WHERE project_id = ? AND mode = 'agent' AND cwd IS NOT NULL AND updated_at > ?").all(p.id, since).map((r) => r.cwd)];
+    for (const d of new Set(dirs.filter((x) => !skipDir(x)))) {
+      if (!rootOf.has(d)) rootOf.set(d, await repoRoot(d));
+      const r = rootOf.get(d);
+      if (r && r !== home) (byProject[p.id] ||= new Set()).add(r);
+    }
+  }
+  const states = new Map();
+  await Promise.all([...new Set(Object.values(byProject).flatMap((x) => [...x]))].map(async (r) => states.set(r, await repoState(r))));
+  return Object.fromEntries(Object.entries(byProject).map(([pid, roots]) => [pid, [...roots].map((r) => states.get(r)).filter(hasWork)]).filter(([, l]) => l.length));
+}
+app.get('/api/git-state', wrap(async (req, res) => {
+  if (!gitCache.data || Date.now() - gitCache.at > 60_000) {
+    gitCache.busy ||= scanGit().then((d) => { gitCache = { at: Date.now(), data: d, busy: null }; return d; }).finally(() => { gitCache.busy = null; });
+    await gitCache.busy;
+  }
+  // Kullanıcının gizlediği uyarılar: depo aynı durumdaysa (sig) gösterilmez; dosya ya da commit değişince yine çıkar
+  const hidden = gitDismissed();
+  res.json(Object.fromEntries(Object.entries(gitCache.data).map(([pid, l]) => [pid, l.filter((r) => hidden[r.root] !== r.sig)]).filter(([, l]) => l.length)));
+}));
+const gitDismissed = () => { try { return JSON.parse(settingsRepo.all().git_dismissed || '{}'); } catch { return {}; } };
+app.post('/api/git-state/dismiss', wrap(async (req, res) => {
+  const root = String(req.body?.root || ''), sig = req.body?.sig ? String(req.body.sig).slice(0, 40) : null;
+  if (!root.startsWith('/')) throw fail(400, 'Pick a repository');
+  const d = gitDismissed();
+  if (sig) d[root] = sig; else delete d[root];
+  settingsRepo.set('git_dismissed', Object.keys(d).length ? JSON.stringify(d) : null);
+  res.json({ ok: true });
+}));
+// "Turn on/off": genel kural dosyalarına tek bloğu ekler ya da sadece o bloğu siler (seçilen araçlarınkine)
+app.post('/api/later/rule', wrap(async (req, res) => {
+  const tools = Array.isArray(req.body?.tools) ? req.body.tools : [];
+  const changed = [];
+  for (const g of GENERAL_NOTES().filter((x) => tools.includes(x.tool))) {
+    const cur = readSafe(g.path), next = req.body?.on ? addRule(cur) : removeRule(cur);
+    if (next !== cur) changed.push(writeBacked(g.path, next));
+  }
+  res.json({ changed });
+}));
+/** Son kaydı geri al: yedeği geri koy (yeni oluşturulan dosyaysa sil). Kayıttan sonra dosya yine değiştiyse dokunmaz. */
+app.post('/api/places/file/undo', wrap(async (req, res) => {
+  const file = String(req.body?.path || '');
+  if (!knownFile(file)) throw fail(404, 'File not found');
+  if (mtimeOf(file) !== (req.body?.mtime ?? null)) throw fail(409, 'The file changed again after your save; nothing was undone.');
+  const backup = req.body?.backup ? String(req.body.backup) : null;
+  if (backup) {
+    if (!/^[\w-]+\.md$/.test(backup) || !fs.existsSync(path.join(FILE_BACKUPS, backup))) throw fail(404, 'Backup not found');
+    fs.writeFileSync(file, fs.readFileSync(path.join(FILE_BACKUPS, backup)));
+  } else fs.rmSync(file, { force: true });
+  res.json({ path: file, mtime: mtimeOf(file) });
+}));
+// "Projesi olmayan yer" önerisi: bir daha sorma
+app.post('/api/places/dismiss', wrap(async (req, res) => { dismissPlace(expandPath(req.body?.path, 'Folder')); res.json({ ok: true }); }));
+
+// Skills: Claude Code ve Codex'in kendi skill klasörleri (server/skills.js; sadece okur, yazma sadece kullanıcı basınca)
+registerSkillRoutes(app, { wrap, fail,
+  dirs: () => { const accts = accountsRepo.list(), of = (prov, defs) => [...new Set([...defs, ...accts.filter((a) => a.provider === prov && a.config_dir).map((a) => a.config_dir)])].filter((d) => fs.existsSync(d));
+    return { claude: of('claude', [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.claude-api')]), codex: of('openai', [process.env.CODEX_HOME || path.join(os.homedir(), '.codex')]) }; },
+  projects: () => projectsRepo.list().filter((p) => !p.archived_at).map((p) => ({ id: p.id, name: p.name, folders: [...new Set([projectHome(p).path, ...placesRepo.list(p.id).map((x) => x.path)].filter(Boolean))] })) });
+
+// Oturumlar
+app.patch('/api/sessions/:id', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  const patch = {};
+  if ('pinned' in req.body) patch.pinned = req.body.pinned ? 1 : 0;
+  if ('archived' in req.body) { patch.archived = req.body.archived ? 1 : 0; if (patch.archived) patch.pinned = 0; }
+  let suggest = null;
+  if ('project_id' in req.body) {
+    const pid = req.body.project_id || null;
+    if (pid && !projectsRepo.get(pid)) throw fail(400, 'Unknown project');
+    // Elle atama: kurallar bu oturumun projesini bir daha değiştirmez. Oturumun yeri projeye bağlı değilse kural önerilir.
+    patch.project_id = pid;
+    patch.project_auto = pid ? 0 : -1; // -1: bilerek projesiz bırakıldı
+
+    suggest = ruleSuggestion(s, pid);
+  }
+  sessionsRepo.setFlags(s.id, patch);
+  // Oturumun klasörü hiçbir projeye bağlı değilse projeye eklenir: o klasörde (hangi uygulamadan olursa olsun) açılan sonraki oturumlar da buraya gelir
+  let placed = null;
+  if (suggest && canAutoPlace(suggest.path, patch.project_id)) { placesRepo.add(patch.project_id, suggest.path); reassign(); placed = suggest.path; suggest = null; }
+  broadcastBoard({ type: 'session', id: s.id, status: s.status });
+  res.json({ ...publicSession(sessionsRepo.get(s.id)), ...(suggest ? { suggest } : {}), ...(placed ? { placed } : {}) });
+}));
+
+app.get('/api/sessions', wrap(async (req, res) => {
+  if (req.query.project) return res.json(sessionsRepo.byProject(String(req.query.project)).map(publicSession));
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json(sessionsRepo.list(500).map(publicSession));
+  const hits = search.query(q);
+  const seen = new Map();
+  for (const h of hits) if (!seen.has(h.session_id)) seen.set(h.session_id, h);
+  const out = [];
+  for (const [id, h] of seen) {
+    const s = sessionsRepo.get(id);
+    if (s) out.push({ ...publicSession(s), match: { kind: h.kind, snippet: h.snip } });
+    if (out.length >= 60) break;
+  }
+  res.json(out);
+}));
+
+app.get('/api/claude-code-sessions', wrap(async (req, res) => {
+  const accs = accountsRepo.list().filter((a) => a.provider === 'claude' && a.auth === 'subscription');
+  const out = [];
+  for (const a of accs) {
+    for (const s of await listClaudeCodeSessions(a, 150)) {
+      if (!sessionsRepo.byProviderSid('claude', s.provider_sid)) out.push({ ...s, account_id: a.id });
+    }
+  }
+  out.sort((x, y) => y.updated_at - x.updated_at);
+  res.json(out.slice(0, 200));
+}));
+
+app.post('/api/sessions/import', wrap(async (req, res) => {
+  const { account_id, provider_sid, title, cwd, updated_at } = req.body || {};
+  const a = accountsRepo.get(account_id);
+  if (!a || a.provider !== 'claude') throw fail(400, 'Unknown Claude account');
+  const existing = sessionsRepo.byProviderSid('claude', provider_sid);
+  if (existing) return res.json({ id: existing.id });
+  const id = crypto.randomUUID();
+  sessionsRepo.insert({ id, provider: 'claude', account_id: a.id, mode: 'agent', provider_sid, cwd: cwd || os.homedir(), title: title || 'Imported session', status: 'closed', permission: 'default', origin: 'imported', created_at: updated_at, updated_at });
+  let seq = 0;
+  for (const ev of await importClaudeHistory(a, provider_sid)) eventsRepo.add(id, { seq: ++seq, ts: updated_at || Date.now(), ...ev });
+  const lastText = eventsRepo.list(id).reverse().find((e) => e.kind === 'text' && !isNoiseText(e.text));
+  if (lastText) sessionsRepo.update(id, { last: previewText(lastText.text) }, { touch: false });
+  res.json({ id });
+}));
+
+app.get('/api/sessions/:id', wrap(async (req, res) => {
+  let s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  // Uygulama dışında (Terminal, VS Code, masaüstü) yazılanları sağlayıcının geçmiş dosyasından bul
+  if (!live.get(s.id) && s.provider_sid) { if (await discoverExternal(s).catch(() => 0)) s = sessionsRepo.get(s.id); }
+  const l = live.get(s.id);
+  const events = mergedEvents(s.id, eventsRepo.list(s.id));
+  res.json({ session: publicSession(s), events: events.length > 2000 ? events.slice(-2000) : events, truncated: Math.max(0, events.length - 2000), seq: l ? l.seq : (events.at(-1)?.seq || 0) });
+}));
+
+app.post('/api/sessions', wrap(async (req, res) => res.json(await createSession(req.body || {}))));
+/**
+ * Yeni oturum açar ve ilk mesajı gönderir: arayüz, zamanlanmış görevler ve Compare aynı yolu kullanır.
+ * after(s): oturum kaydedildikten sonra, mesajdan önce (Compare gruba bağlar); quiet: panoyu çağıran tazeler;
+ * schedule_id: görevden açıldı (War Room'da ⏱).
+ */
+async function createSession(body, { after = null, quiet = false, schedule_id = null } = {}) {
+  const { account_id, mode = 'chat', cwd, permission, text, project_id, model, title } = body;
+  const msg = String(text || '').trim();
+  const atts = takeUploads(body.attachments);
+  if (!msg && !atts.length) throw fail(400, 'Write a first message');
+  const a = accountsRepo.get(account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  if (!['chat', 'agent'].includes(mode)) throw fail(400, 'Unknown mode');
+  const perm = mode === 'agent' ? agentPermission(a.provider, permission) : null;
+  const pid = project_id && projectsRepo.get(project_id) ? project_id : null;
+  const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: a.provider, account_id: a.id, mode, cwd: mode === 'agent' ? resolveCwd(cwd) : null, title: String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || titleFrom(msg || atts.map((x) => x.name).join(', ')), permission: perm, project_id: pid, model: model ? String(model).slice(0, 80) : null });
+  if (schedule_id) sessionsRepo.update(s.id, { schedule_id }, { touch: false });
+  if (after) after(s);
+  const l = await ensureLive(s);
+  const seq = l.send(msg, atts);
+  if (!quiet) broadcastBoard({ type: 'new', id: s.id });
+  return { id: s.id, seq };
+}
+mountCompare(app, { wrap, fail, createSession, publicSession, ensureLive, takeUploads, live, broadcastBoard, accountsRepo, titleFrom });
+
+app.post('/api/sessions/:id/messages', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  const msg = String(req.body?.text || '').trim();
+  const atts = takeUploads(req.body?.attachments);
+  if (!msg && !atts.length) throw fail(400, 'Empty message');
+  res.json({ seq: await sendToSession(s, msg, atts) });
+}));
+/** Normal mesaj yolu (mesaj kutusu ve kuyruk aynı yerden gönderir) */
+async function sendToSession(s, msg, atts = []) {
+  // Uygulama devralıyor: dışarıda en son yazılanları da kaydet (bağlam zaten sağlayıcıda)
+  if (!live.get(s.id) && s.provider_sid) await discoverExternal(s).catch(() => 0);
+  const l = await ensureLive(s);
+  return l.send(msg, atts);
+}
+// Mesaj kuyruğu (server/queue.js): ajan çalışırken yazılanlar tur bitince sırayla gider
+queueRoutes(app, { wrap, fail, takeUploads, send: (id, msg, atts) => sendToSession(sessionsRepo.get(id), msg, atts) });
+
+// Aynı oturuma başka bir hesapla devam (aynı sağlayıcı içinde)
+app.post('/api/sessions/:id/account', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  const to = accountsRepo.get(req.body?.account_id);
+  if (!s || !to) throw fail(404, 'Session or account not found');
+  if (to.provider !== s.provider) throw fail(400, 'Use “Move context” to continue with a different model');
+  const from = accountsRepo.get(s.account_id);
+  live.get(s.id)?.close();
+  if (s.provider === 'claude' && s.provider_sid && (from.config_dir || null) !== (to.config_dir || null)) copyClaudeTranscript(from, to, s);
+  const ownDir = s.provider === 'openai' || s.provider === 'kimi';
+  if (ownDir && (from.config_dir || null) !== (to.config_dir || null)) {
+    // Codex thread'leri ve Kimi oturumları hesap klasöründe durur: yeni hesapta yeni thread, bağlamı devir notuyla taşı
+    sessionsRepo.update(s.id, { provider_sid: null });
+  }
+  sessionsRepo.update(s.id, { account_id: to.id, status: 'closed' });
+  const seq = eventsRepo.nextSeq(s.id);
+  eventsRepo.add(s.id, { seq, ts: Date.now(), kind: 'info', text: `Switched to ${to.label}. Next messages use this account.` });
+  if (ownDir && (from.config_dir || null) !== (to.config_dir || null)) {
+    const l = await ensureLive(sessionsRepo.get(s.id));
+    l.send(handoffBrief(s));
+  }
+  res.json({ ok: true });
+}));
+
+// Bağlamı başka bir modele/hesaba taşı: yeni oturum, ilk mesajı devir notu.
+// New version (varsayılan): eski oturum yeni sürüme bağlanır (moved_to), listelerde son sürüm görünür.
+// Copy (`copy: true`): eski oturum olduğu gibi kalır ve çalışmayı sürdürür; yeni oturum ayrı, sürüm zincirine girmez.
+app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  const to = accountsRepo.get(req.body?.account_id);
+  if (!s || !to) throw fail(404, 'Session or account not found');
+  const mode = req.body.mode || s.mode;
+  const copy = !!req.body.copy;
+  // Eski oturum o an çalışıyorsa durdur: aynı işi iki oturum yapmasın; yarım kalan istek devir notunda yeni oturuma geçer
+  const old = live.get(s.id), busy = !copy && ['running', 'waiting'].includes(old?.status);
+  if (!copy) queueStopped(s.id, 'moved');
+  if (busy) await old.interrupt().catch(() => {});
+  // Aynı model (oturum büyüyünce yeni oturuma geçiş): modeli ve izin modunu koru
+  const same = to.provider === s.provider && mode === s.mode;
+  const perm = same ? s.permission : mode === 'agent' ? agentPermission(to.provider) : null;
+  const ns = sessionsRepo.insert({ id: crypto.randomUUID(), provider: to.provider, account_id: to.id, mode, cwd: mode === 'agent' ? (s.cwd || resolveCwd(req.body.cwd)) : null, title: copy ? `${s.title} (copy)` : `${s.title}`, permission: perm, project_id: s.project_id, model: same ? s.model : null });
+  const seq0 = eventsRepo.nextSeq(ns.id);
+  const from = `${accountsRepo.get(s.account_id)?.label || 'another account'} (${PROVIDERS[s.provider].name})`;
+  const intro = copy ? (same ? 'Copied from another session: it starts with a handover note; the original goes on separately.' : `Copied from a session on ${from}; the original goes on separately.`)
+    : same ? 'Continued from a longer session: this one starts with a handover note instead of the full history.' : `Taken over from ${from}.`;
+  eventsRepo.add(ns.id, { seq: seq0, ts: Date.now(), kind: 'info', text: intro, from: s.id, ...(copy ? { copied: true } : {}) });
+  if (!copy) {
+    // Eski oturuma "nerede devam etti" notu; canlıysa sıra numarası çakışmasın diye kendi akışından
+    const moved = { kind: 'info', text: 'Continued in a new session.', next: ns.id };
+    sessionsRepo.setFlags(s.id, { moved_to: ns.id });
+    if (live.get(s.id)) live.get(s.id).emit(moved); else eventsRepo.add(s.id, { seq: eventsRepo.nextSeq(s.id), ts: Date.now(), ...moved });
+  }
+  const l = await ensureLive(ns);
+  // İsteğe bağlı: yeni modelin göremediği klasör notları (Claude → başkası: Claude'un hafızası; başkası → Claude: AGENTS.md)
+  let carry = null;
+  if (req.body.carry && mode === 'agent') {
+    const c = carryFor(s);
+    if (s.provider === 'claude' && to.provider !== 'claude' && c.claude) carry = { title: `What Claude learned in this folder (its memory, ${c.claude.files.length} ${c.claude.files.length === 1 ? 'file' : 'files'})`, text: c.claude.text };
+    if (s.provider !== 'claude' && to.provider === 'claude' && c.agents) carry = { title: "This folder's AGENTS.md (notes Codex reads; Claude does not read them on its own here)", text: c.agents.text };
+  }
+  l.send(handoffBrief(s, { history: req.body.history !== false, busy, carry, copy, before: Number(req.body.before) || null }));
+  broadcastBoard({ type: 'new', id: ns.id });
+  res.json({ id: ns.id });
+}));
+
+// Taşırken yeni modelin göremediği, bu klasörde bilinenler (Claude'un klasör hafızası / Claude'un okumadığı AGENTS.md). Sadece okuma.
+app.get('/api/sessions/:id/carry', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  res.json(carryFor(s));
+}));
+
+/**
+ * 4'lü görünümün ortak akışı: birden çok oturumun olayları tek bağlantıda ({sid, ev}). Tarayıcı aynı adrese ~6 sürekli bağlantı açabildiği için
+ * her bölmenin ayrı akışı iki sekmede sınırı aşar. Sonradan canlanan oturum (bölmeden mesaj gönderilince) kendiliğinden eklenir.
+ * ?s=<oturum>:<son görülen seq>,…
+ */
+app.get('/api/streams', (req, res) => {
+  const want = new Map(String(req.query.s || '').split(',').filter(Boolean).slice(0, 8).map((x) => { const [id, after] = x.split(':'); return [id, Number(after) || 0]; }));
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const tag = (id, line) => (line.startsWith('data: ') ? `data: {"sid":${JSON.stringify(id)},"ev":${line.slice(6).trimEnd()}}\n\n` : line);
+  const send = (id, ev) => res.write(`data: ${JSON.stringify({ sid: id, ev })}\n\n`);
+  const attached = new Map(); // oturum -> canlı oturumun istemci listesine eklenen vekil
+  const attach = (l, after) => {
+    if (attached.has(l.id)) return;
+    for (const e of eventsRepo.list(l.id, after)) send(l.id, e);
+    if (l.lastPermissionEvents) for (const e of l.lastPermissionEvents()) send(l.id, e);
+    send(l.id, { kind: 'status', status: l.status });
+    // Vekil: oturumun yayını bu bağlantıya etiketlenerek gider; oturum kapanınca sadece vekil düşer, ortak bağlantı açık kalır
+    const proxy = { write: (line) => res.write(tag(l.id, line)), end: () => { attached.delete(l.id); send(l.id, { kind: 'status', status: 'closed' }); } };
+    l.clients.add(proxy);
+    attached.set(l.id, { l, proxy });
+  };
+  for (const [id, after] of want) { const l = live.get(id); if (l && !l.closed) attach(l, after); else send(id, { kind: 'status', status: 'closed' }); }
+  const watcher = (l) => { if (want.has(l.id)) attach(l, l.startSeq); };
+  liveWatchers.add(watcher);
+  const ka = setInterval(() => res.write(': ka\n\n'), 20_000);
+  req.on('close', () => { clearInterval(ka); liveWatchers.delete(watcher); for (const { l, proxy } of attached.values()) l.clients.delete(proxy); attached.clear(); });
+});
+
+app.get('/api/sessions/:id/stream', (req, res) => {
+  const l = live.get(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Not live' });
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const after = Number(req.query.after) || 0;
+  for (const e of eventsRepo.list(l.id, after)) res.write(`data: ${JSON.stringify(e)}\n\n`);
+  // Bekleyen onaylar kalıcı değil; yeniden bağlanana tekrar gönder
+  if (l.lastPermissionEvents) for (const e of l.lastPermissionEvents()) res.write(`data: ${JSON.stringify(e)}\n\n`);
+  res.write(`data: ${JSON.stringify({ kind: 'status', status: l.status })}\n\n`);
+  l.clients.add(res);
+  const ka = setInterval(() => res.write(': ka\n\n'), 20_000);
+  req.on('close', () => { clearInterval(ka); l.clients.delete(res); });
+});
+
+app.post('/api/sessions/:id/permission', wrap(async (req, res) => {
+  const l = live.get(req.params.id);
+  if (!l) throw fail(404, 'Session is not live');
+  const ok = l.answer(String(req.body?.reqId), { allow: !!req.body?.allow, always: !!req.body?.always, answers: req.body?.answers, message: req.body?.message });
+  res.status(ok ? 200 : 404).json({ ok });
+}));
+app.post('/api/sessions/:id/interrupt', wrap(async (req, res) => {
+  const l = live.get(req.params.id);
+  if (!l) throw fail(404, 'Session is not live');
+  queueStopped(l.id); // Stop'tan sonra sıradaki kendiliğinden gitmesin
+  await l.interrupt();
+  res.json({ ok: true });
+}));
+app.post('/api/sessions/:id/mode', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  const mode = req.body?.mode;
+  if (!{ claude: CLAUDE_MODES, gemini: GEMINI_MODES, kimi: KIMI_MODES }[s.provider]?.includes(mode)) throw fail(400, 'Unsupported mode');
+  const l = live.get(s.id);
+  if (l) await l.setPermission(mode).catch((e) => { throw fail(400, e.message); }); else sessionsRepo.update(s.id, { permission: mode });
+  res.json({ ok: true });
+}));
+app.post('/api/sessions/:id/model', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  const model = req.body?.model ? String(req.body.model).slice(0, 80) : null;
+  const l = live.get(s.id);
+  if (l && !l.closed) await l.setModel(model);
+  else {
+    sessionsRepo.setFlags(s.id, { model });
+    eventsRepo.add(s.id, { seq: eventsRepo.nextSeq(s.id), ts: Date.now(), kind: 'info', text: `Model: ${model || 'account default'}` });
+  }
+  res.json({ ok: true, model });
+}));
+
+app.post('/api/sessions/:id/rename', wrap(async (req, res) => {
+  const title = String(req.body?.title || '').trim().slice(0, 120);
+  if (!title) throw fail(400, 'Empty title');
+  sessionsRepo.update(req.params.id, { title });
+  res.json({ ok: true });
+}));
+/**
+ * Oturumu bu Mac'te Terminal'de devam ettir: oturum klasöründe ve aynı hesapla `claude --resume <id>` / `codex resume <id>`.
+ * Aynı oturum iki yerde birden yazmasın diye uygulamadaki canlı bağlantı kapatılır. API anahtarı komuta yazılmaz; Terminal'de Keychain'den okunur.
+ * AppleScript izni gerekmesin diye kısa ömürlü bir .command dosyasıyla açılır.
+ */
+app.post('/api/sessions/:id/terminal', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  if (s.mode !== 'agent' || !s.cwd) throw fail(400, 'Only agent sessions can continue in Terminal');
+  if (!s.provider_sid) throw fail(400, 'This session has not started yet');
+  if (!fs.existsSync(s.cwd)) throw fail(400, `Folder not found: ${s.cwd}`);
+  const a = accountsRepo.get(s.account_id);
+  const q = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+  const lines = ['#!/bin/zsh', `cd ${q(s.cwd)} || exit 1`];
+  if (s.provider === 'claude') {
+    if (a?.auth === 'api') lines.push(`export ANTHROPIC_API_KEY="$(security find-generic-password -s ${KEYCHAIN_SERVICE} -a ${q(a.id)} -w)"`, 'unset CLAUDE_CODE_OAUTH_TOKEN');
+    else { lines.push('unset ANTHROPIC_API_KEY'); if (a?.config_dir) lines.push(`export CLAUDE_CONFIG_DIR=${q(a.config_dir)}`); }
+    lines.push(`exec ${q(CLAUDE_BIN)} --resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'openai') {
+    if (a?.config_dir) lines.push(`export CODEX_HOME=${q(a.config_dir)}`);
+    lines.push(`exec ${q(CODEX_BIN)} resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'kimi') {
+    lines.push(a?.config_dir ? `export KIMI_CODE_HOME=${q(a.config_dir)}` : 'unset KIMI_CODE_HOME');
+    if (a?.auth === 'api') lines.push(`export KIMI_API_KEY="$(security find-generic-password -s ${KEYCHAIN_SERVICE} -a ${q(a.id)} -w)"`);
+    lines.push(`exec ${q(process.execPath)} ${q(KIMI_JS)} --session ${q(s.provider_sid)}`);
+  } else throw fail(400, 'Not supported for this model yet');
+  live.get(s.id)?.close('Continued in Terminal on the Mac');
+  const dir = path.join(DATA_DIR, 'tmp');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `resume-${s.id.slice(0, 8)}.command`);
+  fs.writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o700 });
+  try { await execFileP('open', ['-a', 'Terminal', file], { timeout: 10_000 }); } catch { throw fail(400, 'Terminal could not be opened on this Mac'); }
+  setTimeout(() => fs.rm(file, { force: true }, () => {}), 60_000);
+  res.json({ ok: true });
+}));
+
+/** Konuşmayı sıkıştır (Claude Code /compact): sonraki mesajlarda daha az token gider */
+app.post('/api/sessions/:id/compact', wrap(async (req, res) => {
+  const s = sessionsRepo.get(req.params.id);
+  if (!s) throw fail(404, 'Session not found');
+  if (s.provider !== 'claude') throw fail(400, 'Codex compacts long conversations by itself');
+  if (!s.provider_sid) throw fail(400, 'Nothing to compact yet');
+  const l = await ensureLive(s);
+  if (l.status === 'running' || l.status === 'waiting') throw fail(400, 'Wait for the current reply to finish, then compact');
+  l.compact();
+  res.json({ ok: true });
+}));
+
+app.post('/api/sessions/:id/close', wrap(async (req, res) => {
+  live.get(req.params.id)?.close('Closed');
+  res.json({ ok: true });
+}));
+
+app.get('/api/folders', wrap(async (req, res) => {
+  const set = new Set(sessionsRepo.list(500).map((s) => s.cwd).filter(Boolean));
+  try { for (const s of await listClaudeCodeSessions(accountsRepo.get('claude-main'), 100)) if (s.cwd) set.add(s.cwd); } catch { /* yok */ }
+  res.json([...set].slice(0, 60));
+}));
+
+// ---------- Başlat ----------
+function listenOn(h) {
+  app.listen(PORT, h, () => console.log(`ai-office: http://${h}:${PORT}`)).on('error', (e) => console.error(`${h}:${PORT} → ${e.message}`));
+}
+listenOn('127.0.0.1');
+// Conversation scanning is opt-in from the separate Conversations screen.
+if (TS_IP) listenOn(TS_IP);
+else {
+  const t = setInterval(() => { TS_IP = tailscaleIp(); if (TS_IP) { clearInterval(t); listenOn(TS_IP); } }, 30_000);
+}
+console.log(`Sign-in key: ${TOKEN_FILE}`);
+setTimeout(runScan, 3000); // dışarıda açılmış oturumlar (değişmeyen kayıtlar okunmaz)
+startMemorySync(); // hafıza araması bağlıysa: açılışta ve saatte bir konuşma kopyası (model yok)
+
+const shutdown = () => { for (const l of live.values()) l.close(); process.exit(0); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
