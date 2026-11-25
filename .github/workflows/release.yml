@@ -1,0 +1,66 @@
+# Bir sürüm tag'i (v1.2.3) gelince: paketi hazırla, ai-office-releases'te Release olarak yayınla,
+# homebrew-ai-office'teki tarifi güncelle. İki açık repodaki README ve LICENSE buradaki packaging/ klasöründen gelir.
+# Gerekli repo secret'ı: PUBLISH_TOKEN (fine-grained token; ai-office-releases ve homebrew-ai-office üzerinde Contents: Read and write).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+      RELEASES: ozgunakin/ai-office-releases
+      TAP: ozgunakin/homebrew-ai-office
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches package.json
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::package.json says $v but the tag is $GITHUB_REF_NAME"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Build the package
+        run: |
+          out="$(scripts/package.sh)"
+          echo "$out"
+          echo "SHA256=$(echo "$out" | awk '/^sha256/ {print $2}')" >> "$GITHUB_ENV"
+
+      - name: Git identity
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # Önce README ve LICENSE: boş repoda Release açılamıyor (ilk commit gerekiyor)
+      - name: README and LICENSE in the releases repository
+        run: |
+          git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${RELEASES}.git" releases
+          cp packaging/releases/README.md LICENSE releases/
+          cd releases
+          git add README.md LICENSE
+          git diff --cached --quiet || { git commit -qm "AI Office $VERSION"; git push -q origin HEAD:main; }
+
+      - name: Publish the release
+        run: |
+          notes="packaging/release-notes/$GITHUB_REF_NAME.md"
+          [ -f "$notes" ] || { echo "AI Office $VERSION" > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"; }
+          gh release create "$GITHUB_REF_NAME" "dist/ai-office-$VERSION.tar.gz" \
+            --repo "$RELEASES" --target main --title "AI Office $VERSION" --notes-file "$notes"
+
+      - name: Update the Homebrew formula
+        run: |
+          git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${TAP}.git" tap
+          mkdir -p tap/Formula
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHA256@/$SHA256/g" packaging/homebrew/ai-office.rb > tap/Formula/ai-office.rb
+          cp packaging/homebrew/README.md tap/README.md
+          cd tap
+          git add Formula/ai-office.rb README.md
+          git diff --cached --quiet && { echo "Formula already up to date"; exit 0; }
+          git commit -qm "ai-office $VERSION"
+          git push -q origin HEAD:main

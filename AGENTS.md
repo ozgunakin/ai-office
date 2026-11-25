@@ -18,6 +18,7 @@ Follow **README.md → Setup guide** step by step. Run each check before moving 
 - After UI changes, check phone width: `node tools/mobile-overflow.mjs` (needs Google Chrome and a running server).
 - The app UI is in English. Keep form fields at 16px or larger on phones (iOS zooms otherwise).
 - Restarting the service ends sessions running inside AI Office, including an assistant session that is itself running there.
+- Releases: see **README.md → Releasing a version**. Everything under `packaging/` and the release notes is published in public repositories; never put internal names, paths or keys there.
 
 ## Decisions
 - The Office page is removed. Its former Overview page is now called Home (`#home`), the start page; `#office` and `#overview` redirect to it.

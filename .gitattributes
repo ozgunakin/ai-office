@@ -1,0 +1,10 @@
+# Sürüm paketine girmeyenler (scripts/package.sh → git archive)
+.gitattributes export-ignore
+.gitignore export-ignore
+.github export-ignore
+AGENTS.md export-ignore
+README.md export-ignore
+packaging export-ignore
+scripts export-ignore
+test export-ignore
+tools export-ignore

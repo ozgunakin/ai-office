@@ -24,6 +24,19 @@ Everything runs on your own Mac. Sessions, settings and the sign-in key live in 
 
 ---
 
+## Two ways to run it
+
+- **Users:** install with Homebrew, `brew install ozgunakin/ai-office/ai-office`, then `ai-office start`. Releases, the public README and issues live in [ozgunakin/ai-office-releases](https://github.com/ozgunakin/ai-office-releases); the formula in [ozgunakin/homebrew-ai-office](https://github.com/ozgunakin/homebrew-ai-office). `ai-office update` runs `brew upgrade`.
+- **Working on the code:** run it from a git checkout with the Setup guide below. `ai-office update` then pulls from git.
+
+## Releasing a version
+
+1. Set the version in `package.json` and `package-lock.json` (both `version` fields at the top), commit and push.
+2. Optional: release notes in `packaging/release-notes/v<version>.md` (public: write them for users, no internal names).
+3. Tag and push: `git tag v<version> && git push origin v<version>`.
+
+The **Release** workflow (`.github/workflows/release.yml`) builds `ai-office-<version>.tar.gz` with `scripts/package.sh` (committed files only; `test/`, `tools/`, notes and packaging are left out by `.gitattributes`; packages are installed by `npm ci` on the user's Mac), publishes it as a release in `ai-office-releases`, copies `packaging/releases/README.md` and `LICENSE` there, and writes the formula from `packaging/homebrew/ai-office.rb` into `homebrew-ai-office`. It needs the repository secret `PUBLISH_TOKEN`: a fine-grained token with *Contents: Read and write* on those two repositories.
+
 ## Setup guide
 
 Clone the repository and run the steps inside it:
@@ -250,7 +263,10 @@ server/
   archive-sources.js  read-only Claude/Codex/Desktop transcript adapters
   background.js   what runs on this Mac: tasks, Claude Code / Codex, schedules, services
 public/           the web app (plain HTML, CSS and JavaScript, no build step)
-bin/ai-office     start, stop, update and check AI Office (the launchd login service)
+bin/ai-office     start, stop, update and check AI Office (the launchd login service; Homebrew mode when AI_OFFICE_BREW=1)
+scripts/package.sh       the release package (dist/ai-office-<version>.tar.gz)
+packaging/        Homebrew formula template, public README of ai-office-releases, release notes
+.github/workflows/release.yml   on a v* tag: package, release, formula
 tools/
   install-service.sh     same as bin/ai-office start
   uninstall-service.sh   same as bin/ai-office uninstall
