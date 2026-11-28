@@ -2,6 +2,7 @@
 // "Continue with this": seçilen oturum gruptan çıkar ve normal devam eder, diğerleri arşivlenir (Undo'lu). Model kendiliğinden çağrılmaz.
 import crypto from 'node:crypto';
 import { db, eventsRepo, now, sessionsRepo } from './db.js';
+import { trackFeature } from './telemetry.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS compare_groups (
   id          TEXT PRIMARY KEY,
@@ -67,6 +68,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
     const title = String(b.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || titleFrom(msg || 'Compare');
     const g = compareRepo.insert(title);
     const ids = [];
+    trackFeature('compare');
     for (const p of picks) {
       const a = accountsRepo.get(p.account_id);
       try {

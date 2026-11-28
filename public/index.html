@@ -28,16 +28,25 @@
 </head>
 <body>
   <section id="login" class="login" hidden>
-    <form id="login-form" class="login-card">
+    <div class="login-card">
       <svg width="56" height="56" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="24" fill="url(#sea)"/><g fill="none" stroke-linecap="round" stroke-width="6.5"><path d="M14 36 q9 -9 18 0 t18 0 t18 0 t18 0" stroke="#7c86a2" opacity=".75"/><path d="M14 52 q9 -9 18 0 t18 0 t18 0 t18 0" stroke="#b9c0d5"/><path d="M14 68 q9 -9 18 0 t18 0 t18 0 t18 0" stroke="#f8f8f6"/></g></svg>
       <h1>AI Office</h1>
       <p class="login-tag">One control surface for your AI work</p>
-      <p>Paste the sign-in key from <code>~/.ai-office/token</code> on your Mac.
-        On a phone, scan the QR code from <b>Settings → Hosts & Devices</b> on your Mac instead.</p>
-      <input class="input" id="token-input" type="password" autocomplete="current-password" placeholder="Sign-in key" required>
-      <button class="btn primary" type="submit">Sign in</button>
+      <form id="code-form" class="login-form">
+        <p>Enter the code from <b>Connect a device</b>. Find it in AI Office on your Mac, or on a phone or computer that is already connected: <b>Settings → Hosts & Devices</b>.</p>
+        <input class="input login-code" id="code-input" type="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX" aria-label="Code" required>
+        <button class="btn primary" type="submit">Connect</button>
+      </form>
       <p id="login-error" class="error" hidden></p>
-    </form>
+      <details class="login-key">
+        <summary>Sign in with the key instead</summary>
+        <form id="login-form" class="login-form">
+          <p>The sign-in key is in <code>~/.ai-office/token</code> on the Mac (<code>ai-office token</code> prints it).</p>
+          <input class="input" id="token-input" type="password" autocomplete="current-password" placeholder="Sign-in key" required>
+          <button class="btn primary" type="submit">Sign in</button>
+        </form>
+      </details>
+    </div>
   </section>
 
   <div class="app" id="app" hidden>

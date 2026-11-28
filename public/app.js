@@ -286,15 +286,39 @@ function inline(s) {
 }
 
 // ---------- Giriş ----------
-function logout() {
+// Bu Mac'te anahtar sorulmaz (sunucu /api/local-key); başka cihazlar Connect a device kodu ya da ana anahtarla girer.
+// "Sign out" bu sekmede kendiliğinden yeniden girmeyi durdurur (aio-out); anahtar değişince (401) Mac'teki sekme sessizce yeniden girer.
+function logout({ manual = false } = {}) {
   store.del('aio-token'); state.token = null;
+  if (manual) sessionStorage.setItem('aio-out', '1');
   $('#app').hidden = true; $('#login').hidden = false;
+  if (!manual) signInHere().then((ok) => { if (ok && !backToMockup()) start(); });
+}
+let localTry = null;
+/** Bu Mac'teysek ana anahtarı sunucudan al; başka cihazda ya da elle çıkış yapılmışsa false */
+function signInHere() {
+  if (EMBED || sessionStorage.getItem('aio-out')) return Promise.resolve(false);
+  return (localTry ||= fetch('/api/local-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((d) => { if (!d.token) return false; state.token = d.token; store.set('aio-token', d.token); return true; })
+    .catch(() => false)
+    .finally(() => { setTimeout(() => { localTry = null; }, 5000); })); // 401 döngüsüne girmesin: 5 sn'de en çok bir deneme
 }
 $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   state.token = $('#token-input').value.trim();
   try { await api('/api/ping'); store.set('aio-token', state.token); if (!backToMockup()) start(); }
   catch { const er = $('#login-error'); er.textContent = 'That key did not work, or the server is unreachable.'; er.hidden = false; }
+});
+$('#code-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const c = $('#code-input').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (c) pairDevice(c);
+});
+// Yazarken XXXX-XXXX biçimi (kopyalanan kodda tire olsa da olmasa da)
+$('#code-input').addEventListener('input', (e) => {
+  const c = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  e.target.value = c.length > 4 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
 });
 /** Taslak linki girişe yönlendirdiyse (server/index.js MOCKUP_GATE) girişten sonra oraya dön; çerez /api/ping'le alındı */
 function backToMockup() {
@@ -312,6 +336,7 @@ const NAV = [
   { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
   { sep: 'Manage' },
   { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
+  { id: 'guide', label: 'Guide', icon: 'book' }, // nasıl kullanılır (2026-11-29: menüye geldi, eskiden sadece Get started'dan açılıyordu)
 ]; // Rules (henüz yok) menüde değil (kullanıcı kararı 2026-10-27). To-do sayfası menüde değil (2026-11-21): Home'daki To-do düğmesi, War Room → To-do, telefonda alt sekme, T ile ekleme.
 function waitingCount() {
   return (state.data?.sessions || []).filter((s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000)).length;
@@ -408,6 +433,7 @@ function render() {
   // Files: her çizimde (sekme açılınca ve 30 sn'lik yenilemede) diskten tazele
   if (state.route === 'memory') { if(libraryView==='conversations') loadArchive(); else { loadLibrary(); loadMemoryOverview(); } }
   v.scrollTop = y;
+  noteUsage();
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(...sel); } catch { /* seçilemeyen alan */ } } }
 }
 
@@ -530,7 +556,7 @@ function projectSide() {
   const pl = state.places?.pid === p.id ? state.places : null;
   const m = state.projMem?.[p.id];
   return `<section class="panel panel-pad proj-box">
-    <div class="section-title"><h2>Memory</h2>${m?.main ? `<span class="spacer"></span><button class="btn sm ${m.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button>` : ''}</div>
+    <div class="section-title"><h2>Memory</h2>${m?.main ? `<span class="spacer"></span><button class="btn sm ${m.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Merge</button>` : ''}</div>
     ${!pl || !m ? '<div class="dim">Loading…</div>' : m.main ? projMemBody(m) : homeAsk(p, pl.suggest || [])}
   </section>
   <section class="panel panel-pad proj-box">
@@ -548,7 +574,7 @@ function projMemBody(m) {
     </div>`).join('');
   return `<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>
     ${folders || `<div class="dim" style="font-size:13.5px">No notes yet. Claude starts keeping them in <code>${esc(home(m.main))}</code> as you work there.</div>`}
-    <div class="hint">Claude keeps a separate memory for each folder. Sync merges this project’s folders into its main folder, in a session you can watch.</div>`;
+    <div class="hint">Claude keeps a separate memory for each folder. Merge brings the notes of this project’s folders together in its main folder, in a session you can watch.</div>`;
 }
 /**
  * Projenin ana klasörü yok: kendiliğinden seçilmez. Önce projenin oturumlarının açıldığı klasörler önerilir; Settings'te Projects folder varsa
@@ -589,7 +615,7 @@ async function createFolder(pid, useExisting = false) {
     state.memOverview && loadMemoryOverview();
     await refresh();
     if (state.route === 'project') afterProject();
-    toast(`${home(r.path)} is now ${project(pid)?.name}’s folder. Gather its notes there?`, true, { label: 'Sync', fn: () => sheetSync(pid) });
+    toast(`${home(r.path)} is now ${project(pid)?.name}’s folder. Gather its notes there?`, true, { label: 'Merge', fn: () => sheetSync(pid) });
   } catch (e) {
     if (e.status === 409) { sheetCreateFolder(pid, name, e.data?.path || `${workDir()}/${name}`); return; }
     toast(e.message, false);
@@ -1468,7 +1494,7 @@ function wrProjSide(pid) {
       <div id="wr-sk-line" data-pid="${esc(pid)}">${skillsLine(pid)}</div>
     </section>
     <section class="panel panel-pad proj-box wr-ps">
-      <div class="section-title"><h2>Memory</h2><span class="spacer"></span>${folders.length ? `<button class="btn sm ghost ask-min" type="button" data-askmem="${pid}" title="Ask this project’s memory">${icon('sparkles', 'sm')}Ask</button>` : ''}${main ? `<button class="btn sm ${m?.new_since ? '' : 'ghost'}" type="button" data-sync="${pid}">${icon('refresh', 'sm')}Sync</button>` : ''}</div>
+      <div class="section-title"><h2>Memory</h2><span class="spacer"></span>${folders.length ? `<button class="btn sm ghost ask-min" type="button" data-askmem="${pid}" title="Ask this project’s memory">${icon('sparkles', 'sm')}Ask</button>` : ''}${main ? `<button class="btn sm ${m?.new_since ? '' : 'ghost'}" type="button" data-sync="${pid}">${icon('refresh', 'sm')}Merge</button>` : ''}</div>
       ${!m ? '<div class="dim">Loading…</div>' : `${main ? `<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>` : ''}<div class="wr-ps-list">${folders.map(row).join('') || '<div class="dim" style="font-size:13px">No notes yet.</div>'}</div>`}
     </section>`;
 }
@@ -1569,7 +1595,7 @@ function sheetLaterRule() {
   const anyOn = tools.some((t) => t.on);
   openSheet(`${sheetHead('Later', 'Let your agents add what you leave for later')}
     <div class="sheet-body">
-      <p style="margin:0">Adds this to your general rules, which every session reads. Agents then keep a “## Later” list in each project’s notes, and it shows up here.</p>
+      <p style="margin:0">Adds this to your shared rules, which every session reads. Agents then keep a “## Later” list in each project’s notes, and it shows up here.</p>
       <pre class="later-rule">${esc(state.later?.rule_text || '')}</pre>
       <div class="field">Add it for
         ${tools.map((t) => `<label class="check"><input type="checkbox" data-ruletool="${t.tool}" checked><span><b>${esc(t.tool)}</b><small>${esc(home(t.path))}${t.on ? (t.current ? ' · already on' : ' · on, older text: updates it') : ''}</small></span></label>`).join('')}
@@ -1925,7 +1951,7 @@ function wrBoardEvent(ev) {
   }
 }
 setInterval(() => { if (state.route === 'warroom') { const c = $('#wr-clock'); if (c) c.textContent = wrClock(); } }, 1000);
-document.addEventListener('input', (e) => { if (e.target.id === 'ask-q') askFlow.q = e.target.value; if (e.target.id === 'wr-q') { state.wrQ = e.target.value; wrPaintBoard(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'ask-q') askFlow.q = e.target.value; if (e.target.id === 'conv-q') convSearch(e.target.value); if (e.target.id === 'wr-q') { state.wrQ = e.target.value; wrPaintBoard(); } });
 document.addEventListener('change', (e) => {
   if (e.target.matches?.('[data-wrver]') && e.target.value !== state.wrOpen) wrOpenSession(e.target.value); // penceredeki sürüm seçici
 });
@@ -2085,9 +2111,8 @@ function viewOverview() {
       <div class="ov2-head">
         <div class="ov-hello"><h1>${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}${name ? `, ${esc(name)}` : ''}</h1><p id="ov-line">${esc(line)}</p></div>
         <span class="spacer"></span>
-        <div class="ov-quick"><button class="btn ov-ask ask-glow" type="button" data-askmem="all">${icon('sparkles', 'sm')}Ask memory</button><button class="btn ghost" type="button" data-act="search">${icon('search', 'sm')}Search sessions</button><button class="btn primary" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button></div>
+        <div class="ov-quick"><button class="btn ov-ask ask-glow" type="button" data-askmem="all" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn primary" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button></div>
       </div>
-      ${ovStart(ss)}
       <section class="panel ov2-sec ov2-need${needs.length ? ' hot' : ''}" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('hand')}<h2>Needs you</h2>${needs.length ? `<span class="ov2-n warn">${needs.length}</span>` : ''}<button class="linkish ov2-more" type="button" data-go="warroom">Open War Room ›</button></div>
         ${needs.length ? `<div class="ov2-rows">${needs.slice(0, 6).map((s) => ovRow(s, true)).join('')}</div>` : '<p class="ov2-empty">Nothing is waiting for you.</p>'}</section>
       <div class="ov2-pair">
@@ -2105,16 +2130,6 @@ function viewOverview() {
   </div>`;
 }
 const ovIc = (n) => `<span class="ov2-ic">${icon(n, 'sm')}</span>`;
-/** İlk açılış: hesap yoksa ya da hiç oturum yoksa nereden başlanacağı (adımlar tamamlanınca kaybolur) */
-function ovStart(ss) {
-  const accts = (state.data?.accounts || []).filter((a) => a.enabled);
-  if (accts.length && ss.length) return '';
-  const step = (done, n, t, sub, btn) => `<div class="ov2-step${done ? ' done' : ''}"><span class="ov2-stepn">${done ? icon('check', 'sm') : n}</span><span class="ov2-main"><b>${t}</b><small>${sub}</small></span>${done ? '' : btn}</div>`;
-  return `<section class="panel ov2-sec ov2-start" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('bolt')}<h2>Get started</h2><button class="linkish ov2-more" type="button" data-go="guide">What each screen is for ›</button></div>
-    ${step(accts.length, 1, 'Add a model account', 'Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Set up shows what you need.', `<button class="btn sm primary" type="button" data-go="connections">Add account</button>`)}
-    ${step(ss.length, 2, 'Start your first session', 'Code works in a folder (Claude Code, Codex…); Chat just talks. Pick a project so it is easy to find later.', `<button class="btn sm${accts.length ? ' primary' : ''}" type="button" data-act="new-task">New session</button>`)}
-  </section>`;
-}
 /**
  * Home satırındaki alt yazı okunur olsun: çalışan oturumda ham komut yerine kısa özet ("Running npm test", "Writing style.css", "Reading app.js"),
  * boştakinde son cevabın ilk cümlesi. Bekleyen/hatalı oturumda War Room'daki satır (onay ya da hata ne diyorsa).
@@ -3095,14 +3110,14 @@ function viewConnections() {
   return `<div class="page">
     <div class="page-head"><div><h1>Settings</h1><p>Model accounts, the machines and phones you use, and where your projects live.</p></div><span class="spacer"></span>
       ${t === 'accounts' ? `<button class="btn primary" type="button" data-act="add-account">${icon('plus', 'sm')}Add account</button>` : ''}
-      ${t === 'hosts' ? `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a phone</button>` : ''}
+      ${t === 'hosts' ? `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button>` : ''}
     </div>
     <div class="seg conn-seg" role="tablist">
       <button type="button" class="${t === 'accounts' ? 'on' : ''}" data-ctab="accounts"><span class="lbl-l">Model Accounts</span><span class="lbl-s">Accounts</span> <span class="dim num">${d.accounts.length}</span></button>
       <button type="button" class="${t === 'hosts' ? 'on' : ''}" data-ctab="hosts"><span class="lbl-l">Hosts & Devices</span><span class="lbl-s">Devices</span></button>
       <button type="button" class="${t === 'folders' ? 'on' : ''}" data-ctab="folders">Folders</button>
       <button type="button" class="${t === 'appearance' ? 'on' : ''}" data-ctab="appearance"><span class="lbl-l">Appearance</span><span class="lbl-s">Look</span></button>
-      <button type="button" class="${t === 'security' ? 'on' : ''}" data-ctab="security">Security</button>
+      <button type="button" class="${t === 'security' ? 'on' : ''}" data-ctab="security"><span class="lbl-l">Security & privacy</span><span class="lbl-s">Security</span></button>
     </div>
     ${t === 'accounts' ? Object.entries(PROVIDERS).map(([pk, p]) => {
       const list = d.accounts.filter((a) => a.provider === pk);
@@ -3133,18 +3148,18 @@ function viewConnections() {
       </article>`).join('')}
       <div class="host add" style="cursor:default"><span style="display:grid;gap:8px;justify-items:center">${icon('plus', 'lg')}<b style="color:var(--text)">More hosts</b><span style="font-size:13px">Servers and customer machines come in the next phase.</span></span></div>
     </div>
-    <div class="hd-h"><h2>Phones & browsers</h2><span class="meta">connected with a QR code</span></div>
+    <div class="hd-h"><h2>Phones, tablets & computers</h2><span class="meta">connected with a code</span></div>
     ${devicesSec()}</div>` : ''}
     ${t === 'folders' ? foldersSec() : ''}
     ${t === 'appearance' ? `<section class="panel panel-pad appear"><div class="section-title"><h2>Theme</h2><span class="meta">on this device</span></div>
       <div class="seg" role="group" aria-label="Theme">${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></section>` : ''}
     ${t === 'security' ? `<div class="trust">
-      <div class="trust-item">${icon('lock')}<div><b>Private network only</b>The office listens on localhost and your Tailscale address; nothing is exposed to the internet. Everyone on your tailnet can reach the address, so the sign-in key is what keeps them out (your Tailscale admin can limit it to your own devices).</div></div>
+      <div class="trust-item">${icon('lock')}<div><b>Private network only</b>The office listens on localhost and your Tailscale address; nothing is exposed to the internet. Everyone on your tailnet can reach the address, so device keys and the sign-in key are what keep them out (your Tailscale admin can limit it to your own devices).</div></div>
       <div class="trust-item">${icon('key')}<div><b>API keys in Keychain</b>Claude API keys are stored in the macOS Keychain and passed only to that account's sessions.</div></div>
-      <div class="trust-item">${icon('shield')}<div><b>Sign-in key</b>Every request needs the sign-in key from ~/.ai-office/token, or the key of a phone connected under Hosts & Devices. A phone not used for 30 days is signed out.
-        <div class="trust-act"><button class="btn sm${state.rotateArm ? ' danger' : ''}" type="button" data-act="rotate-key">${state.rotateArm ? 'Change it? Phones and open file links stop working' : 'Change sign-in key'}</button></div></div></div>
+      <div class="trust-item">${icon('shield')}<div><b>Sign-in key</b>On this Mac, AI Office opens without it. Every other device needs its own key from Connect a device under Hosts & Devices, or the sign-in key from ~/.ai-office/token. A device not used for 30 days is signed out.
+        ${signInKeyHTML()}</div></div>
       <div class="trust-item">${icon('hand')}<div><b>Approvals</b>Claude Code and Codex show approval requests here when an action needs your permission.</div></div>
-    </div>` : ''}
+    </div>${privacySec()}` : ''}
   </div>`;
 }
 
@@ -3223,7 +3238,92 @@ function foldersSec() {
     </section>
   </div>`;
 }
-// ---------- Cihazlar: telefonu QR ile bağlama (Settings → Hosts & Devices); ana giriş anahtarı da çalışmaya devam eder ----------
+// ---------- Gizlilik: anonim kullanım istatistiği (Settings → Security & privacy; sunucuda telemetry.js) ----------
+const TELEMETRY_OFF = { env: 'Turned off on this Mac by AI_OFFICE_TELEMETRY=0 or DO_NOT_TRACK.', dev: 'Off while AI Office runs from a git checkout (development).', no_token: 'Not set up in this build.' };
+const TELEMETRY_SENT = ['App version, macOS version and chip (Apple Silicon or Intel)', 'That AI Office was used that day', 'Which pages and features are used, how often and for how many minutes',
+  'Which kinds of AI accounts are connected (for example a Claude subscription or a ChatGPT account) and how many', 'Provider, mode and model name of new sessions', 'Error codes', 'Whether a phone is connected'];
+const TELEMETRY_NEVER = ['Your messages and the replies', 'File and folder paths', 'Project and repository names', 'Email addresses, account names and API keys', 'Device and computer names'];
+function privacySec() {
+  const tm = state.telemetry;
+  if (!tm) { if (!state.telemetryLoading) loadTelemetry(); return '<div class="loading">Loading…</div>'; }
+  const forced = TELEMETRY_OFF[tm.reason];
+  return `<section class="panel panel-pad settings-sec tm-sec">
+    <div class="section-title"><h2>Usage statistics</h2><span class="meta">anonymous</span></div>
+    <div class="set-row tm-row"><span>Share anonymous usage stats</span><span class="spacer"></span>
+      <label class="toggle" title="Share anonymous usage stats"><input type="checkbox" data-telemetry-toggle ${tm.on && !forced ? 'checked' : ''} ${forced ? 'disabled' : ''} aria-label="Share anonymous usage stats"><i></i></label></div>
+    ${forced ? `<span class="hint">${forced}</span>` : ''}
+    <p class="muted">Simple numbers help us see what is useful and what to improve. They are counted on this Mac and sent about once an hour, tied only to a random ID for this install.</p>
+    <div class="trust">
+      <div class="trust-item">${icon('check')}<div><b>What is sent</b><ul class="tm-list">${TELEMETRY_SENT.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+      <div class="trust-item">${icon('lock')}<div><b>Never sent</b><ul class="tm-list">${TELEMETRY_NEVER.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+    </div>
+    <div class="set-row tm-row"><span class="muted tm-id">Install ID <code>${esc(tm.id)}</code></span><span class="spacer"></span>
+      <button class="btn sm ghost" type="button" data-act="telemetry-reset">New ID</button>
+      <button class="btn sm" type="button" data-act="telemetry-show">Show data sent</button></div>
+  </section>`;
+}
+async function loadTelemetry() {
+  state.telemetryLoading = true;
+  try { state.telemetry = await api('/api/telemetry'); } catch { /* sonra tekrar */ } finally { state.telemetryLoading = false; }
+  if (state.route === 'connections' && state.connTab === 'security') render();
+}
+function sheetTelemetry() {
+  const tm = state.telemetry || {};
+  const json = (x) => `<pre class="lib-raw">${esc(JSON.stringify(x, null, 2))}</pre>`;
+  openSheet(`${sheetHead('Usage data', 'Exactly what AI Office sends, nothing else')}<div class="sheet-body">
+    <h3>Last sent ${tm.last ? `<span class="dim">${esc(new Date(tm.last.at).toLocaleString())}</span>` : ''}</h3>${tm.last ? json(tm.last.events) : '<p class="muted">Nothing sent yet.</p>'}
+    <h3>Waiting to be sent</h3><p class="muted">Counted since the last send; goes out within the hour.</p>${tm.pending?.length ? json(tm.pending) : '<p class="muted">Nothing counted since the last send.</p>'}
+  </div><div class="sheet-foot"><button class="btn primary" type="button" data-close>Close</button></div>`, { wide: true });
+}
+/** İlk açılış: bir kez, hoş geldin ve istatistik notu (istatistik kapalıysa gösterilmez; açıldığı ilk sürümde not görülsün diye) */
+/**
+ * İlk açılış (bir kez, herkese): üç adımda nasıl kullanılır, Shared memory (baştan işaretli: Get started bağlar), telemetri notu.
+ * Git kopyasında Shared memory seçeneği işaretsiz gelir (tıklanabilir): asıl AI Office'in Claude Code / Codex bağlantısı kendiliğinden taşınmasın.
+ */
+async function sheetWelcome() {
+  api('/api/settings', { method: 'PATCH', body: { welcomed: true } }).catch(() => {});
+  if (!state.memSearch) await loadMemSearch();
+  const tm = state.data?.settings?.telemetry || {};
+  const dev = !!state.data?.settings?.from_git, memOn = !!state.memSearch?.on;
+  openSheet(`${sheetHead('Welcome to AI Office 👋', 'All your AI sessions in one place, on your Mac and your phone.')}<div class="sheet-body welcome">
+    <ol class="welcome-steps">
+      <li><b>Add a model account.</b> Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key, under Settings.</li>
+      <li><b>Start a session.</b> Press <b>+ New session</b>. Code works in a folder (Claude Code, Codex…); Chat just talks. Pick a project so it is easy to find later.</li>
+      <li><b>Follow it in War Room.</b> Every session on one board: orange needs you, green is working. Answer from your phone too.</li>
+    </ol>
+    ${memOn ? `<div class="welcome-mem">${icon('layers')}<div><b>Shared memory is on</b><small>Claude Code and Codex share one memory of your past work. Manage it in Memory.</small></div></div>`
+    : `<label class="welcome-mem">${icon('layers')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-mem" ${dev ? '' : 'checked'}> <b>Turn on shared memory</b> <span class="dim">(recommended)</span></span>
+      <small>One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today. Sets it up in Claude Code and Codex: an <code>ai-office</code> entry, searching without asking each time, and a 3-line reminder in your <code>CLAUDE.md</code> / <code>AGENTS.md</code>. Turn it off anytime in Memory.</small>
+      ${dev ? `<small><b>Unticked here:</b> this AI Office runs from a git checkout. Ticking it moves Claude Code and Codex from your main AI Office to this one (port ${esc(location.port)}).</small>` : ''}</span></label>`}
+    ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Security & privacy</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
+  </div><div class="sheet-foot"><button class="btn ghost" type="button" data-act="welcome-guide">Open the guide</button><button class="btn primary" type="button" data-act="welcome-done">Get started</button></div>`);
+}
+/** Hoş geldin kapanırken: Shared memory işaretliyse bağla (Get started ya da Open the guide; × ile kapatmak bağlamaz) */
+async function welcomeDone() {
+  const on = $('#welcome-mem')?.checked;
+  closeSheet();
+  if (!on) return;
+  try {
+    const r = await api('/api/memory/search-connect', { method: 'POST', body: { on: true, ...memOpts } }); // Shared memory penceresindeki önerilenlerle aynı
+    const bad = r.results.filter((x) => !x.ok);
+    state.memSearch = { ...state.memSearch, ...r };
+    await loadMemSearch();
+    if (bad.length) toast(`Shared memory: ${bad.map((x) => x.label).join(', ')} could not be set up (${bad[0].error}). Try again in Memory.`, false);
+    else toast('Shared memory is on. New Claude Code and Codex sessions can find your past work.');
+  } catch (e) { toast(`Shared memory: ${e.message}`, false); }
+}
+/** Sayfa sayacı: sayfa değişince bir "açıldı", sayfa açık ve görünürken dakikada bir "dakika" (gömülü bölmeler sayılmaz) */
+let usagePage = null;
+function noteUsage(minute = false) {
+  if (EMBED || !state.token || !state.data?.settings?.telemetry?.active) return;
+  const page = state.route === 'warroom' && ['list', 'later', 'scheduled', 'todo'].includes(state.wrProj) ? `warroom:${state.wrProj}` : state.route;
+  const send = (body) => api('/api/usage', { method: 'POST', body }).catch(() => {});
+  if (page !== usagePage) { usagePage = page; send({ page }); }
+  if (minute) send({ page, minute: true });
+}
+setInterval(() => { if (!document.hidden) noteUsage(true); }, 60_000);
+
+// ---------- Cihazlar: telefon, tablet ya da başka bilgisayar bağlama (Settings → Hosts & Devices); ana giriş anahtarı da çalışmaya devam eder ----------
 const DEVICE_ACTIVE = 3 * 60 * 1000; // son görülme en çok dakikada bir yazılıyor; açık uygulama 30 sn'de bir istek atar
 function devicesSec() {
   const dv = state.devices;
@@ -3231,40 +3331,101 @@ function devicesSec() {
     : dv.devices.length ? dv.devices.map((x) => {
       const on = x.last_seen && Date.now() - x.last_seen < DEVICE_ACTIVE;
       return `<article class="host dev">
-        <div class="host-top"><span class="host-icon">${icon(/iPhone|Android/.test(x.name) ? 'phone' : 'laptop', 'lg')}</span>
-          <div style="min-width:0"><b>${esc(x.name)}</b><small>${x.id === dv.current ? 'This device · ' : ''}Added ${ago(x.created_at)}</small></div></div>
+        <div class="host-top"><span class="host-icon">${icon(/iPhone|iPad|Android/.test(x.name) ? 'phone' : 'laptop', 'lg')}</span>
+          <div style="min-width:0"><b>${esc(x.name)}</b><small>${x.id === dv.current ? 'This device · ' : ''}Added ${ago(x.created_at)}${addedBy(x.added_by)}</small></div></div>
         <div class="host-foot"><span class="status ${on ? 'online' : 'offline'}"><span class="dot"></span>${on ? 'Active now' : `Seen ${ago(x.last_seen) || 'never'}`}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-act="device-remove" data-id="${x.id}">Remove</button></div>
       </article>`;
     }).join('')
-      : `<button class="host add dev-empty" type="button" data-act="device-pair"><span style="display:grid;gap:8px;justify-items:center">${icon('phone', 'lg')}<b style="color:var(--text)">Connect a phone</b>
-          <span style="font-size:13px">Scan a QR code with the phone's camera. No key to type.</span></span></button>`;
+      : `<button class="host add dev-empty" type="button" data-act="device-pair"><span style="display:grid;gap:8px;justify-items:center">${icon('phone', 'lg')}<b style="color:var(--text)">Connect a device</b>
+          <span style="font-size:13px">Scan a QR code with a phone or tablet, or type a short code on another computer. No key to copy.</span></span></button>`;
   return `<div id="dev-sec" class="dev-sec">
-    <p class="muted dev-intro">Each one has its own key, so a lost phone can be removed without signing out anywhere else.
-      Browsers signed in with the sign-in key from <code>~/.ai-office/token</code> still work and are not listed here.</p>
+    <p class="muted dev-intro">Each one has its own key, so a lost phone can be removed without signing out anywhere else. A connected device can connect another one, for example when your Mac is not with you.
+      This Mac signs in by itself; browsers signed in with the key from <code>~/.ai-office/token</code> are not listed here.</p>
     <div class="hosts">${rows}</div>
   </div>`;
 }
+/** Cihazı kim ekledi: 'mac', 'key' ya da ekleyen cihazın adı (eski kayıtlarda boş) */
+const addedBy = (by) => (!by ? '' : by === 'mac' ? ' from this Mac' : by === 'key' ? ' with the sign-in key' : ` from ${esc(by)}`);
 async function loadDevices() {
   try { state.devices = await api('/api/devices'); } catch { return; }
   const el = $('#dev-sec');
   if (el) el.outerHTML = devicesSec();
 }
+// Ana anahtar Settings → Security'de: gizli durur, Show / Copy ile. Bağlı cihazda gösterilmez (sunucu da vermez, GET /api/token → 403).
+function signInKeyHTML() {
+  const k = state.keyInfo;
+  if (!k) { if (!state.keyLoading) loadKeyInfo(); return ''; }
+  if (k.device) return '<p class="hint key-hint">To see or change the key, open Settings → Security on your Mac.</p>';
+  return `<div class="trust-act key-act"><code class="key-val" id="key-val">${state.keyShown ? esc(k.token) : '•'.repeat(16)}</code>
+    <button class="btn sm ghost" type="button" data-act="key-show">${state.keyShown ? 'Hide' : 'Show'}</button>
+    <button class="btn sm ghost" type="button" data-act="key-copy">${icon('copy', 'sm')}Copy</button></div>
+    <div class="trust-act"><button class="btn sm" type="button" data-act="rotate-key">Change sign-in key</button></div>`;
+}
+async function loadKeyInfo() {
+  state.keyLoading = true;
+  try { state.keyInfo = { token: (await api('/api/token')).token }; } catch (e) { if (e.status === 403) state.keyInfo = { device: true }; } finally { state.keyLoading = false; }
+  if (state.keyInfo && state.route === 'connections' && state.connTab === 'security') render();
+}
+let keyHide = null;
+function showKey(on) {
+  state.keyShown = on; render();
+  clearTimeout(keyHide);
+  if (on) keyHide = setTimeout(() => { state.keyShown = false; if (state.route === 'connections') render(); }, 30_000); // açık kalmasın
+}
+async function copyKey() {
+  const t = state.keyInfo?.token; if (!t) return;
+  try { await navigator.clipboard.writeText(t); toast('Sign-in key copied'); }
+  catch { // http://<mac-adı> güvenli bağlam sayılmaz, pano yok: göster ve seç
+    showKey(true);
+    const el = $('#key-val'); const r = document.createRange(); r.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    toast('Selected; copy it now');
+  }
+}
+
+// Giriş anahtarını değiştirme: onay penceresinde (eskiden düğme iki tıklamalıydı; uzayan yazı düğmeyi imlecin altından kaydırıyordu)
+async function sheetRotateKey() {
+  const head = sheetHead('Change the sign-in key?');
+  openSheet(`${head}<div class="sheet-body"><p class="muted">Loading…</p></div>`);
+  if (!state.devices) await loadDevices();
+  const n = state.devices?.devices.length || 0;
+  openSheet(`${head}<div class="sheet-body"><ul class="rotate-list">
+      <li>A new key replaces the one in <code>~/.ai-office/token</code>. The old one stops working everywhere.</li>
+      <li>${n ? `<b>${n} connected device${n === 1 ? ' is' : 's are'}</b> signed out and need${n === 1 ? 's' : ''} a new code from Connect a device.` : 'No devices are connected, so nothing else is signed out.'}</li>
+      <li>Open file links stop working. This Mac stays signed in.</li></ul></div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn danger" type="button" data-act="rotate-key-go" id="rotate-go">Change key</button></div>`);
+}
+async function rotateKey() {
+  const b = $('#rotate-go'); if (b) { b.disabled = true; b.textContent = 'Changing…'; }
+  try {
+    const r = await api('/api/token/rotate', { method: 'POST' });
+    state.token = r.token; store.set('aio-token', r.token); state.keyInfo = { token: r.token }; state.keyShown = false; render();
+    openSheet(`${sheetHead('Sign-in key changed')}<div class="sheet-body"><p>${icon('check', 'sm')} The new key is in <code>~/.ai-office/token</code> (<code>ai-office token</code> prints it). Connect your other devices again with a new code.</p></div>
+      <div class="sheet-foot"><button class="btn primary" type="button" data-close>Done</button></div>`);
+    loadDevices();
+  } catch (er) {
+    if (b) { b.disabled = false; b.textContent = 'Change key'; }
+    toast(er.message, false);
+  }
+}
+
 let pairRun = 0;
 async function sheetPair() {
   const run = ++pairRun;
-  const head = sheetHead('Connect a phone', 'Tailscale needs to be on, on the phone too.');
+  const head = sheetHead('Connect a device', 'A phone, tablet or another computer. It needs Tailscale on, in the same tailnet.');
   openSheet(`${head}<div class="sheet-body"><p class="muted">Making a code…</p></div>`);
   let p;
   try { p = await api('/api/devices/pair', { method: 'POST' }); } catch (e) { p = { error: e.message }; }
   if (run !== pairRun || !$('#sheet-root .sheet')) return; // bu arada kapatıldı ya da yeniden açıldı
   if (p.error) { openSheet(`${head}<div class="sheet-body"><p>${esc(p.error)}</p></div><div class="sheet-foot"><button class="btn" type="button" data-close>Close</button></div>`); return; }
+  const code = `${p.code.slice(0, 4)}-${p.code.slice(4)}`;
   openSheet(`${head}<div class="sheet-body pair-body">
       <div class="pair-qr">${p.svg}</div>
-      <ol class="pair-steps"><li>Open the camera on your phone and point it at the code.</li>
-        <li>Tap the link that appears. AI Office opens, already signed in.</li>
-        <li>Optional: Share → Add to Home Screen, to use it like an app.</li></ol>
+      <div class="pair-code" id="pair-code">${esc(code)}</div>
+      <ol class="pair-steps"><li><b>Phone or tablet:</b> point the camera at the QR code and tap the link. AI Office opens, already signed in. Share → Add to Home Screen to use it like an app.</li>
+        <li><b>Computer:</b> open <code>${esc(p.address)}</code> and type the code.</li></ol>
       <p class="muted pair-left" id="pair-left"></p>
-      <details class="pair-url"><summary>Camera cannot read it?</summary><p>Open this address on the phone: <code>${esc(p.url)}</code></p></details>
+      <details class="pair-url"><summary>Send the link instead</summary><p>Open it on the other device, for example after AirDrop or a message to yourself: <code id="pair-link">${esc(p.url)}</code></p>
+        <button class="btn sm" type="button" data-act="copy-pair-link">${icon('copy', 'sm')}Copy link</button></details>
     </div>
     <div class="sheet-foot" id="pair-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`);
   // Pencere açık kaldıkça: geri sayım ve kod kullanıldı mı (pencere kapanınca durur)
@@ -3274,7 +3435,7 @@ async function sheetPair() {
     const left = $('#pair-left');
     if (run !== pairRun || !left) return;
     if (s?.status === 'paired') {
-      openSheet(`${sheetHead('Phone connected')}<div class="sheet-body"><p>${icon('check', 'sm')} <b>${esc(s.device?.name || 'Device')}</b> is signed in. You can remove it any time under Settings → Hosts & Devices.</p></div>
+      openSheet(`${sheetHead('Device connected')}<div class="sheet-body"><p>${icon('check', 'sm')} <b>${esc(s.device?.name || 'Device')}</b> is signed in. You can remove it any time under Settings → Hosts & Devices.</p></div>
         <div class="sheet-foot"><button class="btn primary" type="button" data-close>Done</button></div>`);
       loadDevices();
       return;
@@ -3282,7 +3443,7 @@ async function sheetPair() {
     const ms = (p.expires || 0) - Date.now();
     if (s?.status === 'expired' || ms <= 0) {
       left.textContent = 'This code has expired.';
-      $('.pair-qr')?.classList.add('off');
+      $('.pair-qr')?.classList.add('off'); $('#pair-code')?.classList.add('off');
       $('#pair-foot').innerHTML = `<button class="btn ghost" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="device-pair">New code</button>`;
       return;
     }
@@ -3303,10 +3464,10 @@ async function saveWorkDir(value) {
 
 // ---------- Guide: her ekran tek kart, en çok üç satır ----------
 const GUIDE = [
-  { icon: 'plug', t: 'Start here', go: 'connections', btn: 'Settings', lines: [
-    'Add an account under <b>Settings</b>: Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Not sure how? Press <b>Set up</b> next to the model.',
-    'Press <b>+ New session</b>. <b>Code</b> works in a folder (Claude Code, Codex…), <b>Chat</b> just talks.',
-    'Pick a project so the session is easy to find later.',
+  { icon: 'plug', t: 'Start in 3 steps', go: 'connections', btn: 'Settings', lines: [
+    '<b>1. Add a model account</b> under Settings: Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Not sure how? Press <b>Set up</b> next to the model.',
+    '<b>2. Start a session</b> with <b>+ New session</b>. <b>Code</b> works in a folder (Claude Code, Codex…); <b>Chat</b> just talks. Pick a project so it is easy to find later.',
+    '<b>3. Follow it in War Room.</b> Answer, approve or stop it there, on your Mac or your phone.',
   ] },
   { icon: 'radar', t: 'War Room', go: 'warroom', btn: 'Open War Room', lines: [
     'Every session on one board. <b>Orange</b> means it needs you, <b>green</b> is working, a blue dot is a new reply.',
@@ -3324,15 +3485,17 @@ const GUIDE = [
     '<b>To-do</b> on Home is your own task list (press <kbd>T</kbd> anywhere to add one). Star the important ones to keep them on top.',
   ] },
   { icon: 'layers', t: 'Memory', go: 'memory', btn: 'Open Memory', lines: [
-    'Claude and Codex keep their own notes; AI Office only shows them and never adds anything to your sessions.',
-    '<b>Sync project memory</b> merges notes from a project\'s folders. <b>Ask memory</b> answers questions from them.',
-    '<b>Session search</b>: connect once, and Claude Code and Codex find your past work and notes from any folder.',
+    'Claude and Codex keep their own notes in your folders. AI Office shows them and never adds anything to your sessions.',
+    '<b>Shared memory</b>: one memory for all your AI tools. Claude Code and Codex find your earlier work and notes from any folder.',
+    '<b>Merge project memory</b>: notes spread over a project\'s folders come together in its main folder.',
+    '<b>Create shared rules</b>: rules you repeat in every project go into one file every session reads.',
+    'The <b>Shared memory</b> button (Home and Memory) answers your questions from your notes, and from your past conversations once shared memory is on, naming the source of each fact.',
   ] },
   { icon: 'panes', t: 'Grid', go: 'grid', btn: 'Open Grid', lines: [
     'Watch and drive several sessions side by side.',
   ] },
-  { icon: 'globe', t: 'On your phone', act: 'open-devices', btn: 'Connect a phone', lines: [
-    'Turn on Tailscale, then scan the QR code under <b>Settings → Hosts & Devices</b> with the phone\'s camera. No key to type.',
+  { icon: 'globe', t: 'On your phone', act: 'open-devices', btn: 'Connect a device', lines: [
+    'Turn on Tailscale, then open <b>Settings → Hosts & Devices → Connect a device</b>: scan the QR code with the phone\'s camera, or type the short code on a tablet or another computer. No key to type.',
     'Add it to the Home Screen to use it like an app.',
   ] },
   { icon: 'bolt', t: 'Shortcuts', lines: [
@@ -3341,7 +3504,7 @@ const GUIDE = [
 ];
 function viewGuide() {
   return `<div class="page">
-    <div class="page-head"><div><h1>Guide</h1><p>What each screen is for. One minute, then you are set.</p></div></div>
+    <div class="page-head"><div><h1>Guide</h1><p>How AI Office works and what each screen is for. One minute, then you are set.</p></div><span class="spacer"></span><button class="btn ghost" type="button" data-act="welcome-again">Show the welcome again</button></div>
     <div class="guide-grid">${GUIDE.map((g) => `<section class="panel panel-pad guide-card">
       <div class="section-title"><span class="guide-ic">${icon(g.icon)}</span><h2>${g.t}</h2>${g.go || g.act ? `<span class="spacer"></span><button class="btn sm ghost" type="button" ${g.act ? `data-act="${g.act}"` : `data-go="${g.go}"`}>${g.btn}</button>` : ''}</div>
       <ul>${g.lines.map((l) => `<li>${l}</li>`).join('')}</ul>
@@ -3421,7 +3584,7 @@ function projMemFor(pid, onLoad) {
 function memDueHtml(pid, label) {
   const m = state.projMem?.[pid];
   if (!m?.main || !m.new_since) return '';
-  return `<div class="mem-due">${icon('layers', 'sm')}<span>${esc(syncState(m))}. Sync them into <code>${esc(home(m.main))}</code>${label}?</span><button class="btn sm" type="button" data-sync="${pid}">${label ? 'Sync first' : 'Sync'}</button></div>`;
+  return `<div class="mem-due">${icon('layers', 'sm')}<span>${esc(syncState(m))}. Merge them into <code>${esc(home(m.main))}</code>${label}?</span><button class="btn sm" type="button" data-sync="${pid}">${label ? 'Merge first' : 'Merge'}</button></div>`;
 }
 function newMemNote() {
   const pid = draft.project;
@@ -3638,7 +3801,7 @@ function sheetSync(pid) {
   const m = state.projMem?.[pid];
   if (!m || Date.now() - (m.at || 0) > 10_000) {
     api(`/api/projects/${pid}/memory`).then((r) => { state.projMem = { ...(state.projMem || {}), [pid]: { ...r, at: Date.now() } }; if ($('[data-act="sync-go"]') && syncFlow.pid === pid) sheetSync(pid); }).catch((e) => toast(e.message, false));
-    if (!m) { openSheet(`${sheetHead('Sync project memory', esc(p.name))}<div class="sheet-body"><div class="dim">Loading…</div></div>`); return; }
+    if (!m) { openSheet(`${sheetHead('Merge project memory', esc(p.name))}<div class="sheet-body"><div class="dim">Loading…</div></div>`); return; }
   }
   // Claude'un hafızasını sadece Claude yazabilir; yalnız ChatGPT seçiliyse Codex hesapları da seçilebilir
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && (a.provider === 'claude' || (!syncFlow.claude && a.provider === 'openai')));
@@ -3646,7 +3809,7 @@ function sheetSync(pid) {
   const src = m.folders.filter((f) => f.claude.length || f.instr.length).map((f) => `<li><code>${esc(home(f.dir))}</code>${f.main ? ' <span class="mem-main">main</span>' : ''}<small>${[f.claude.length ? `Claude’s memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}` : '', ...f.instr.map((x) => x.name)].filter(Boolean).join(' · ')}${f.home ? ' · home folder: only what concerns this project' : f.shared ? ' · mostly other work: only what concerns this project' : ''}</small></li>`).join('');
   const target = (k, title, sub) => `<button type="button" class="pick ${syncFlow[k] ? 'on' : ''}" data-synctarget="${k}" aria-pressed="${syncFlow[k]}"><span class="prov">${provMark(k === 'claude' ? 'claude' : 'openai')}${title}</span><small>${sub}</small></button>`;
   const ready = m.main && (syncFlow.claude || syncFlow.codex) && syncFlow.account;
-  openSheet(`${sheetHead('Sync project memory', esc(p.name))}
+  openSheet(`${sheetHead('Merge project memory', esc(p.name))}
     <div class="sheet-body">
       ${m.main ? `<p style="margin:0">Merges what the assistants learned in this project’s folders into its main folder, <code>${esc(home(m.main))}</code>. ${esc(syncState(m))}.</p>` : '<p style="margin:0">Give this project a folder first.</p>'}
       <div class="field">Reads (never changed)<ul class="sync-src">${src || '<li class="dim">No notes yet</li>'}</ul></div>
@@ -3659,7 +3822,7 @@ function sheetSync(pid) {
       ${syncFlow.account ? memModelField(syncFlow, 'sync-model', () => { if ($('[data-act="sync-go"]')) sheetSync(pid); }) : ''}
       <p class="hint" style="margin:0">A session opens in the main folder and does the merge while you watch; you can stop it any time. The sources are only read and nothing is committed.</p>
     </div>
-    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="sync-go" ${ready ? '' : 'disabled'}>${icon('refresh', 'sm')}Start sync</button></div>`);
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="sync-go" ${ready ? '' : 'disabled'}>${icon('refresh', 'sm')}Start merge</button></div>`);
 }
 /** Hafıza işleri (birleştirme, genel kurallar) not okuyup ayıklamak: varsayılan hafif model (Claude: Sonnet, ChatGPT: listedeki hızlı/ucuz model) */
 function lightModel(accountId) {
@@ -3675,40 +3838,88 @@ function memModelField(flow, id, redraw, hint = 'Reading and merging notes is li
   return `<label class="field">Model<select class="input" id="${id}">${modelOptions(m, flow.model)}</select>${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
 }
 /**
- * Ask memory: seçilen kapsamın (proje, General, All) notlarına soru. Oturum açılmaz, dosya yazılmaz; cevap pencerede akar.
+ * Ask (Ask memory): hafızaya soru. Oturum açılmaz, dosya yazılmaz; cevap pencerede akar. Shared memory açıksa notlar ve geçmiş konuşmalar aranır
+ * (durum satırı ve kaynaklar gelir), kapalıysa kapsamın notlarının tamamı okunur (server: /api/memory/ask).
  * Sorular ve cevaplar pencere kapanınca da (aynı kapsamda) durur; kapsam değişince temizlenir.
  */
-let askFlow = { scope: null, account: null, model: null, q: '', log: [] };
+let askFlow = { scope: null, account: null, model: null, q: '', log: [], tab: 'ask' };
 /** Kapsamlar: All, General, notu olan projeler (Memory özeti yüklenmediyse bütün projeler) */
 const askScopes = () => {
   const withNotes = state.memOverview ? new Set(state.memOverview.projects.filter((p) => p.files).map((p) => p.id)) : null;
   const projects = (state.data?.projects || []).filter((p) => !withNotes || withNotes.has(p.id) || p.id === askFlow.scope);
-  return [['all', 'All memory'], ['general', 'General · rules for all your work'], ...projects.map((p) => [p.id, p.name])];
+  return [['all', 'All memory'], ['general', 'Shared rules'], ...projects.map((p) => [p.id, p.name])];
 };
-const askScopeName = (scope) => (scope === 'all' ? 'All memory' : scope === 'general' ? 'General · rules for all your work' : project(scope)?.name || 'Project');
-function sheetAsk(scope) {
+const askScopeName = (scope) => (scope === 'all' ? 'All memory' : scope === 'general' ? 'Shared rules' : project(scope)?.name || 'Project');
+/** Shared memory penceresi: iki sekme. Ask: hafızaya soru (cevap kaynaklı). Search conversations: geçmiş konuşmalarda arama (model yok). */
+function sheetAsk(scope, tab) {
+  if (tab) askFlow.tab = tab;
+  const t = askFlow.tab || 'ask';
+  if (!state.memSearch && !memSearchLoading) { memSearchLoading = true; loadMemSearch().finally(() => { memSearchLoading = false; if ($('#ask-sheet')) sheetAsk(); }); }
+  const ms = state.memSearch, shared = !!ms?.on;
   if (scope && askFlow.scope !== scope) { askFlow.log.forEach((x) => x.ctl?.abort()); askFlow = { ...askFlow, scope, log: [] }; } // yazılmakta olan soru kalır, cevaplar o kapsama aitti
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
   if (!accounts.some((a) => a.id === askFlow.account)) { askFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; askFlow.model = null; }
   const busy = askFlow.log.some((x) => x.busy);
-  openSheet(`${sheetHead('Ask memory', esc(askScopeName(askFlow.scope)))}
-    <div class="sheet-body">
-      <label class="field">Notes<select class="input" id="ask-scope">${askScopes().map(([v, l]) => `<option value="${esc(v)}" ${v === askFlow.scope ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-      <p class="hint" style="margin:0">Answers only from these notes, and names the file for each fact. Nothing is written and no session opens.</p>
+  const pill = ms ? `<span class="ms-pill ${shared ? 'on' : ''}"><span class="ms-dot ${shared ? 'on' : ''}"></span>${shared ? 'On' : 'Off'}</span>` : '';
+  const mode = `<div class="ask-mode ${shared ? 'on' : ''}">${!ms ? '<span class="dim">…</span>' : shared
+    ? `<span>Your notes and ${ms.archive.sessions.toLocaleString()} past ${ms.archive.sessions === 1 ? 'conversation' : 'conversations'}. Claude Code and Codex use the same memory.</span><button class="btn sm ghost" type="button" data-act="mem-search">Settings</button>`
+    : `<span>${t === 'ask' ? 'Notes only for now.' : `${ms.archive.sessions ? `${ms.archive.sessions.toLocaleString()} ${ms.archive.sessions === 1 ? 'conversation' : 'conversations'} copied by hand.` : 'No conversations copied yet.'}`} Turn on shared memory to include all your past conversations.</span><button class="btn sm" type="button" data-act="mem-search">Turn on</button>`}</div>`;
+  const tabs = `<div class="seg ask-tabs" role="tablist">${[['ask', 'sparkles', 'Ask'], ['search', 'search', 'Search conversations']].map(([k, ic, l]) => `<button type="button" role="tab" class="${t === k ? 'on' : ''}" aria-selected="${t === k}" data-asktab="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div>`;
+  const body = t === 'ask' ? `
+      <label class="field">Look in<select class="input" id="ask-scope">${askScopes().map(([v, l]) => `<option value="${esc(v)}" ${v === askFlow.scope ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       ${askFlow.log.length ? `<div class="ask-log">${askFlow.log.map((x, i) => askItemHTML(x, i)).join('')}</div>` : ''}
-      <label class="field">Question<textarea class="input" id="ask-q" rows="3" placeholder="What did we decide about…?">${esc(askFlow.q)}</textarea></label>
+      <label class="field">Ask anything about your past work<textarea class="input" id="ask-q" rows="3" placeholder="What did we decide about…?">${esc(askFlow.q)}</textarea></label>
+      <p class="hint" style="margin:0">Answers only from what it finds, and names the source of each fact. Nothing is written and no session opens.</p>
       <div class="field">Asked to
         <div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${askFlow.account === a.id ? 'on' : ''}" data-askacct="${a.id}" aria-pressed="${askFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('') || '<div class="dim">Add a Claude or ChatGPT account first.</div>'}</div>
       </div>
-      ${askFlow.account ? memModelField(askFlow, 'ask-model', () => { if ($('[data-act="ask-go"]')) sheetAsk(); }) : ''}
+      ${askFlow.account ? memModelField(askFlow, 'ask-model', () => { if ($('[data-act="ask-go"]')) sheetAsk(); }) : ''}`
+    : `
+      <label class="search-big ask-conv-q">${icon('search', 'lg')}<input id="conv-q" type="search" placeholder="Search your past conversations…" value="${esc(convFlow.q)}" aria-label="Search your past conversations"></label>
+      <div id="conv-results">${convResultsHTML()}</div>`;
+  const foot = t === 'ask'
+    ? `<span class="spacer"></span><button class="btn ghost hide-mobile" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="ask-go" ${askFlow.account && !busy ? '' : 'disabled'}>${icon('send', 'sm')}Ask</button>`
+    : `<button class="btn ghost" type="button" data-act="ask-browse" title="All conversations with filters, and adding your claude.ai chats">${icon('chat', 'sm')}All conversations</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button>`;
+  openSheet(`${sheetHead(`Shared memory ${pill}`, 'One memory for all your AI tools')}
+    <div class="sheet-body" id="ask-sheet">${tabs}${mode}${body}
     </div>
-    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="ask-go" ${askFlow.account && !busy ? '' : 'disabled'}>${icon('send', 'sm')}Ask</button></div>`, { wide: true });
+    <div class="sheet-foot">${foot}</div>`, { wide: true });
+  if (t === 'search') { const i = $('#conv-q'); if (i && matchMedia('(min-width: 861px)').matches) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
+}
+// Search conversations sekmesi: yazdıkça (250 ms bekleyip) arar; sonuçlar yerinde çizilir (kutu odakta kalsın)
+const convFlow = { q: '', items: null, total: null, busy: false, seq: 0 };
+let convTimer = null;
+function convSearch(q) {
+  convFlow.q = q; clearTimeout(convTimer);
+  convTimer = setTimeout(async () => {
+    const seq = ++convFlow.seq;
+    convFlow.busy = true; paintConv();
+    try { const r = await api(`/api/memory/conversations?q=${encodeURIComponent(q.trim())}`); if (seq !== convFlow.seq) return; convFlow.items = r.items; convFlow.total = r.total; }
+    catch (e) { if (seq === convFlow.seq) { convFlow.items = []; toast(e.message, false); } }
+    convFlow.busy = false; paintConv();
+  }, 250);
+}
+function paintConv() { const el = $('#conv-results'); if (el) el.innerHTML = convResultsHTML(); }
+function convResultsHTML() {
+  const f = convFlow;
+  if (!f.q.trim()) return `<p class="dim conv-empty">Type a few words: a name, a system, an error. It searches what you and your assistants wrote${f.total ? ` in ${f.total.toLocaleString()} conversations` : ''}. No model is used.</p>`;
+  if (f.busy && !f.items) return '<p class="dim conv-empty">Searching…</p>';
+  if (!f.items?.length) return `<p class="dim conv-empty">Nothing found for “${esc(f.q)}”. Try other words or the other language.</p>`;
+  return `<div class="conv-list${f.busy ? ' busy' : ''}">${f.items.map((c) => `<button type="button" class="conv-hit" ${c.office_id ? `data-asksession="${esc(c.office_id)}"` : `data-memconv="${esc(c.id)}" data-msg="${esc(c.msg || '')}"`}>
+      <span class="conv-top"><b>${esc(c.title || 'Untitled')}</b><small>${esc([c.tool, c.project].filter(Boolean).join(' · '))} · ${ago(c.updated_at)}</small></span>
+      <span class="conv-snip">${esc(c.snip).replace(/«/g, '<mark>').replace(/»/g, '</mark>')}</span></button>`).join('')}</div>`;
 }
 function askItemHTML(x, i) {
-  const meta = x.busy ? `Reading ${x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'}` : 'the notes'}…`
-    : [x.who, x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'} read` : '', x.cost ? `$${x.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ');
+  const shared = x.mode === 'shared';
+  const meta = x.busy ? (x.status || (shared ? 'Searching…' : `Reading ${x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'}` : 'the notes'}…`))
+    : [x.who, shared ? 'notes and past conversations' : x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'} read` : '', x.cost ? `$${x.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ');
+  // Kaynaklar (shared memory): not → Memory'de açılır; konuşma → AI Office oturumuysa oturum, değilse kopyası (konuşma görünümü)
+  const src = (x.sources || []).map((s) => s.kind === 'note'
+    ? `<button type="button" class="ask-src" data-asknote="${esc(s.path)}" title="${esc(home(s.path))}">${icon('file', 'sm')}<span>${esc(home(s.path))}</span></button>`
+    : `<button type="button" class="ask-src" ${s.office_id ? `data-asksession="${esc(s.office_id)}"` : `data-memconv="${esc(s.id)}" data-msg="${esc(s.msg || '')}"`} title="${esc([s.tool, s.project].filter(Boolean).join(' · '))}">${icon('chat', 'sm')}<span>${esc(s.title || 'Untitled')}</span><small>${esc(s.tool || '')} · ${ago(s.updated_at)}</small></button>`).join('');
   return `<div class="ask-item" id="ask-item-${i}"><div class="ask-q">${esc(x.q)}</div>
     ${x.error ? `<div class="ask-err">${icon('alert', 'sm')}${esc(x.error)}</div>` : `<div class="md note-md ask-a">${x.a ? md(x.a) : '<span class="dim">…</span>'}</div>`}
+    ${src && !x.busy ? `<details class="ask-srcs"><summary>Looked at ${x.sources.length} ${x.sources.length === 1 ? 'source' : 'sources'}</summary><div>${src}</div></details>` : ''}
     <small class="dim">${esc(meta)}</small></div>`;
 }
 function paintAskItem(x) {
@@ -3741,7 +3952,9 @@ async function startAsk() {
       let n;
       while ((n = buf.indexOf('\n')) >= 0) {
         const m = JSON.parse(buf.slice(0, n)); buf = buf.slice(n + 1);
-        if (m.t === 'start') x.files = m.files;
+        if (m.t === 'start') { x.files = m.files; x.mode = m.mode; }
+        else if (m.t === 'status') x.status = m.text;
+        else if (m.t === 'sources') x.sources = m.items;
         else if (m.t === 'delta') x.a += m.text;
         else if (m.t === 'done') x.cost = a.auth === 'api' ? m.cost : 0;
         else if (m.t === 'error') x.error = m.error;
@@ -3763,7 +3976,7 @@ function sheetCollect() {
   const file = (tool) => g.find((x) => x.tool === tool);
   const target = (k, tool, title) => `<button type="button" class="pick ${collectFlow[k] ? 'on' : ''}" data-collecttarget="${k}" aria-pressed="${collectFlow[k]}"><span class="prov">${provMark(k === 'claude' ? 'claude' : 'openai')}${title}</span><small>${esc(home(file(tool)?.path || ''))}${file(tool)?.exists ? ' (updates it)' : ' (creates it)'}</small></button>`;
   const ready = (collectFlow.claude || collectFlow.codex) && collectFlow.account;
-  openSheet(`${sheetHead('Collect general rules', 'Rules for all your work')}
+  openSheet(`${sheetHead('Create shared rules', 'Rules for all your work, read by every session')}
     <div class="sheet-body">
       <p style="margin:0">Reads the notes in every folder and keeps only what holds everywhere: how to talk to you, how to work with you, what never to do. Project facts stay in their folders.</p>
       <div class="field">Writes, for
@@ -3783,7 +3996,7 @@ async function startCollect() {
     closeSheet(); state.memGeneral = null;
     await refresh();
     go('session', { session: r.id });
-    toast('Collecting your general rules');
+    toast('Creating your shared rules');
   } catch (e) { toast(e.message, false); }
 }
 async function startSync() {
@@ -3794,7 +4007,7 @@ async function startSync() {
     delete state.projMem?.[p.id];
     await refresh();
     if (state.route === 'warroom' || state.route === 'project') wrOpenSession(r.id); else go('session', { session: r.id });
-    toast(`Syncing ${p.name}’s memory`);
+    toast(`Merging ${p.name}’s memory`);
   } catch (e) { toast(e.message, false); }
 }
 
@@ -4115,6 +4328,18 @@ document.addEventListener('click', async (e) => {
   if (d.collecttarget) { collectFlow[d.collecttarget] = !collectFlow[d.collecttarget]; sheetCollect(); return; }
   if (d.askacct) { if (askFlow.account !== d.askacct) askFlow.model = null; askFlow.account = d.askacct; sheetAsk(); return; }
   if (d.askmem) { sheetAsk(d.askmem); return; }
+  // Memory → Memory Files | Memory Graph
+  if (d.memtab) { state.memMode = d.memtab; store.set('aio-mem-mode', d.memtab); render(); return; }
+  if (d.mmsel) { mmSelect(d.mmsel); return; }
+  if (d.mmview) { mmFlow.list = d.mmview === 'list'; render(); return; }
+  if (d.mmzoom) { if (d.mmzoom === 'fit') mmSetView({ ...state.memMapLayout.fit }); else mmZoom(d.mmzoom === 'in' ? 1 / 1.3 : 1.3); return; }
+  if (d.mmnote) { state.memMode = 'files'; store.set('aio-mem-mode', 'files'); render(); memOpenFile(d.mmnote); return; }
+  if (d.mmacct) { mmFlow.account = d.mmacct; mmFlow.model = null; render(); return; }
+  if ('mmask' in d) { askFlow.q = `What do I know about ${d.mmq}?`; sheetAsk(project(d.mmask) ? d.mmask : 'all', 'ask'); return; }
+  if (d.mmsearch) { convFlow.q = d.mmsearch; sheetAsk(null, 'search'); convSearch(d.mmsearch); return; }
+  if (d.asktab) { sheetAsk(null, d.asktab); return; }
+  if (d.asknote) { closeSheet(); go('memory'); memOpenFile(d.asknote); return; }
+  if (d.asksession) { closeSheet(); go('session', { session: d.asksession }); return; }
   if (d.collectacct) { if (collectFlow.account !== d.collectacct) collectFlow.model = null; collectFlow.account = d.collectacct; sheetCollect(); return; }
   if (d.setup) { setupFlow.info = null; sheetSetup(d.setup); return; }
   if (d.setupacct) { if (setupFlow.account !== d.setupacct) setupFlow.model = null; setupFlow.account = d.setupacct; sheetSetup(); return; }
@@ -4317,26 +4542,43 @@ document.addEventListener('click', async (e) => {
       } catch (er) { toast(er.message, false); }
       break;
     }
-    case 'logout': closeSheet(); logout(); break;
+    case 'logout': closeSheet(); logout({ manual: true }); break;
     case 'clear-workdir': saveWorkDir(''); break;
+    case 'welcome-privacy': closeSheet(); state.connTab = 'security'; go('connections'); break;
+    case 'welcome-done': welcomeDone(); break;
+    case 'welcome-guide': welcomeDone(); go('guide'); break;
+    case 'welcome-again': sheetWelcome(); break;
+    case 'graph-build': {
+      t.disabled = true;
+      try { state.memMap.job = await api('/api/memory/graph/build', { method: 'POST', body: { account_id: mmFlow.account, model: mmFlow.model || null } }); mmFlow.rebuild = false; render(); loadMemMap(); }
+      catch (er) { toast(er.message, false); t.disabled = false; }
+      break;
+    }
+    case 'graph-refresh': mmFlow.rebuild = true; mmFlow.est = null; render(); break;
+    case 'graph-cancel': mmFlow.rebuild = false; render(); break;
+    case 'graph-clear':
+      if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = 'Clear the graph?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Clear'; t.classList.remove('danger'); } }, 4000); break; }
+      try { await api('/api/memory/graph', { method: 'DELETE' }); state.memMap.graph = null; state.memMapLayout = null; mmFlow.view = null; mmFlow.sel = null; render(); toast('Memory graph cleared'); } catch (er) { toast(er.message, false); }
+      break;
+    case 'mem-merge-pick': sheetMergePick(); break;
+    case 'telemetry-show': await loadTelemetry(); sheetTelemetry(); break;
+    case 'telemetry-reset': try { state.telemetry = await api('/api/telemetry/reset-id', { method: 'POST' }); render(); toast('New install ID'); } catch (er) { toast(er.message, false); } break;
     case 'device-pair': sheetPair(); break;
+    case 'copy-pair-link': copyText($('#pair-link')); break;
     case 'project-archive': closeSheet(); archiveProject(d.id, true); break;
     case 'open-devices': state.connTab = 'hosts'; go('connections'); break;
     case 'mem-arch': store.set('aio-mem-arch', store.get('aio-mem-arch') === '1' ? '0' : '1'); { const m = $('#mem-main'); if (m) m.innerHTML = memMainHTML(); } break;
-    case 'rotate-key': {
-      if (!state.rotateArm) { state.rotateArm = true; render(); setTimeout(() => { state.rotateArm = false; if (state.route === 'connections') render(); }, 5000); break; }
-      state.rotateArm = false;
-      try { const r = await api('/api/token/rotate', { method: 'POST' }); state.token = r.token; store.set('aio-token', r.token); toast('New sign-in key saved in ~/.ai-office/token. This browser stays signed in; connect your phones again.'); }
-      catch (er) { toast(er.message, false); }
-      render(); break;
-    }
+    case 'rotate-key': sheetRotateKey(); break;
+    case 'key-show': showKey(!state.keyShown); break;
+    case 'key-copy': copyKey(); break;
+    case 'rotate-key-go': rotateKey(); break;
     case 'open-later': state.wrProj = 'later'; store.set('aio-wr-sel', 'later'); go('warroom'); break;
     case 'device-remove': {
       const self = d.id === state.devices?.current;
       if (t.dataset.confirm !== '1') { t.dataset.confirm = '1'; t.textContent = self ? 'Sign this device out?' : 'Remove?'; t.classList.add('danger'); setTimeout(() => { if (t.isConnected) { t.dataset.confirm = ''; t.textContent = 'Remove'; t.classList.remove('danger'); } }, 4000); break; }
       try { await api(`/api/devices/${d.id}`, { method: 'DELETE' }); } catch (er) { toast(er.message, false); break; }
-      if (self) { logout(); break; }
-      toast('Device removed; it has to scan a new code to sign in again');
+      if (self) { logout({ manual: true }); break; }
+      toast('Device removed; it needs a new code to sign in again');
       loadDevices();
       break;
     }
@@ -4375,6 +4617,7 @@ document.addEventListener('click', async (e) => {
     case 'library-sources': await showLibrarySources();break;
     case 'library-add-source': await addLibrarySourceUI();break;
     case 'library-conversations': libraryView='conversations';state.memTab='archive';render();break;
+    case 'ask-browse': closeSheet(); libraryView = 'conversations'; state.memTab = 'archive'; if (state.route === 'memory') render(); else go('memory'); break;
     case 'mem-search': openMemSearch(); break;
     case 'mem-search-on': setMemSearch(true, t); break;
     case 'mem-search-off': setMemSearch(false, t); break;
@@ -4479,6 +4722,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'mem-edit-text') state.memDraft = t.value;
+  if(t.id==='library-q'&&state.memMode==='map'){mmFind(t.value);return;}
   if(t.id==='library-q'){libraryFilters.q=t.value;libraryFilters.offset=0;clearTimeout(libraryTimer);libraryTimer=setTimeout(loadMemFind,250);}
   if (t.id === 'archive-q') { archiveFilters.q = t.value; archiveFilters.offset = 0; clearTimeout(archiveSearchTimer); archiveSearchTimer = setTimeout(loadArchive, 250); }
   if (t.id === 'q') { state.q = t.value; clearTimeout(searchTimer); searchTimer = setTimeout(() => { runSearch(); }, 250); }
@@ -4494,6 +4738,9 @@ document.addEventListener('change', async (e) => {
   if (t.id==='archive-history' && t.value && archiveOpened) { const b=await api(`/api/archive/${archiveOpened.id}/history/${t.value}`); $('#archive-history-content').innerHTML=`<p>${esc(b.content.topic)}</p><ul class="archive-items">${archiveItems(b.content.items)}</ul>`; }
   if (t.dataset.archiveFilter) { archiveFilters[t.dataset.archiveFilter] = t.value; archiveFilters.offset = 0; await loadArchive(); }
   if (t.id === 'archive-upload') await uploadArchive(t.files[0]);
+  if (t.matches('[data-telemetry-toggle]')) {
+    try { state.data.settings = await api('/api/settings', { method: 'PATCH', body: { telemetry: t.checked } }); await loadTelemetry(); toast(t.checked ? 'Thanks! Anonymous usage stats are on' : 'Usage stats are off. Nothing more is sent'); } catch (er) { toast(er.message, false); }
+  }
   if (t.matches('[data-acct-toggle]')) {
     try { await api(`/api/accounts/${t.dataset.acctToggle}`, { method: 'PATCH', body: { enabled: t.checked } }); await refresh(); } catch (er) { toast(er.message, false); }
   }
@@ -4521,6 +4768,7 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'collect-model') collectFlow.model = t.value;
   if (t.id === 'setup-model') setupFlow.model = t.value;
   if (t.id === 'ask-model') askFlow.model = t.value;
+  if (t.id === 'mm-model') mmFlow.model = t.value;
   if (t.id === 'ask-scope') { sheetAsk(t.value); return; }
   if (t.id === 'new-model-claude') draft.models.claude = t.value;
   if (t.id === 'new-model-openai') draft.models.openai = t.value;
@@ -4635,10 +4883,10 @@ function archiveTabs() {
   return `<div class="archive-tabs" role="tablist" aria-label="Memory sections">${[['overview','Overview'],['archive','Archive'],['decisions','Decisions'],['notes','Assistant memory'],['files','Notes files']].map(([id,label]) => `<button class="btn ${state.memTab === id ? 'primary' : 'ghost'}" role="tab" aria-selected="${state.memTab === id}" data-memtab="${id}">${label}</button>`).join('')}</div>`;
 }
 function viewConversationArchive() {
- return `<div class="wr navy wr-mempage"><header class="wr-head"><button class="btn sm icon ghost" type="button" data-act="library-back" aria-label="Back to memory files" title="Back to memory files">${icon('back', 'sm')}</button><div class="wr-brand"><span class="wr-mark">${icon('search')}</span><div><h1>Conversations</h1><small class="hide-mobile">Search original conversations when the memory files are not enough.</small></div></div></header>
+ return `<div class="wr navy wr-mempage"><header class="wr-head"><button class="btn sm icon ghost" type="button" data-act="library-back" aria-label="Back to memory files" title="Back to memory files">${icon('back', 'sm')}</button><div class="wr-brand"><span class="wr-mark">${icon('search')}</span><div><h1>Conversations</h1><small class="hide-mobile">Everything shared memory can search: your past Claude Code, Codex, Claude Desktop and AI Office conversations.</small></div></div></header>
  <div class="page archive-page">
- <div class="archive-toolbar"><button class="btn" data-act="archive-sync">Refresh conversations</button><button class="btn ghost" data-act="archive-import">Import Claude export</button><input hidden type="file" id="archive-upload" accept=".json,application/json"></div>
- <p class="muted lib-help">Conversation files are scanned only when requested. Searching does not call a model.</p><div id="archive-status">${archiveStatus()}</div>
+ <div class="archive-toolbar">${state.memSearch?.on ? '' : '<button class="btn" data-act="archive-sync">Refresh conversations</button>'}<button class="btn ghost" data-act="archive-import" title="Export your chats from claude.ai (Settings → Privacy → Export data) and import conversations.json here">Add claude.ai chats</button><input hidden type="file" id="archive-upload" accept=".json,application/json"></div>
+ <p class="muted lib-help">${state.memSearch?.on ? 'Shared memory is on: new conversations are copied every hour and before each search.' : 'Shared memory is off: conversations are copied only when you press Refresh.'} Your claude.ai chats are not on this Mac; add them with an export from claude.ai. Searching does not call a model.</p><div id="archive-status">${archiveStatus()}</div>
  <div class="archive-filters"><label>Project or folder<select id="archive-group" data-archive-filter="group"><option value="">All projects and folders</option></select></label><label>Source<select id="archive-source" data-archive-filter="source"><option value="">All sources</option></select></label><label>From<input type="date" data-archive-filter="from" value="${esc(archiveFilters.from)}"></label><label>Through<input type="date" data-archive-filter="to" value="${esc(archiveFilters.to)}"></label></div>
  <label class="search-big">${icon('search','lg')}<input id="archive-q" type="search" placeholder="Search conversation text…" value="${esc(archiveFilters.q)}"></label><div id="archive-content">${state.archive?archiveRows(state.archive):'<div class="loading">Loading…</div>'}</div></div></div>`;
 }
@@ -4761,14 +5009,234 @@ const libraryFilters={q:'',scope:'all',offset:0};
  */
 state.memSel = store.get('aio-mem-sel') || '';
 state.memAllMode = store.get('aio-mem-all-mode') || 'project';
+state.memMode = store.get('aio-mem-mode') || 'files'; // files: Memory Files (not dosyaları) · map: Memory Graph (yapay zekâyla kurulan harita)
 function viewMemory(){
  if(libraryView==='conversations')return viewConversationArchive();
  if(!state.memSearch&&!memSearchLoading){memSearchLoading=true;loadMemSearch().finally(()=>{memSearchLoading=false;});}
+ const map = state.memMode === 'map';
  return `<div class="wr navy wr-mempage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('layers')}</span><div><h1>Memory</h1><small class="hide-mobile">What your assistants keep in their own files. AI Office only reads and shows them.</small></div></div>
-  <label class="mem-search">${icon('search','sm')}<input id="library-q" type="search" placeholder="Search all memory…" value="${esc(libraryFilters.q)}" aria-label="Search all memory"></label>
-  <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory">${icon('sparkles', 'sm')}Ask memory</button><button class="btn ghost sm" type="button" data-act="mem-search" title="Let Claude Code and Codex sessions search your past work from any folder"><span class="ms-dot ${state.memSearch?.on ? 'on' : ''}"></span>Session search</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button><button class="btn ghost sm" data-act="library-conversations">Search conversations ↗</button></span></header>
- <div class="page lib-page mem2" id="mem-body">${memBodyHTML()}</div></div>`;
+  <div class="mem-tabrow"><div class="seg mem-tabs" role="tablist" aria-label="Memory view">${[['files', 'Memory Files'], ['map', 'Memory Graph']].map(([k, l]) => `<button type="button" role="tab" class="${state.memMode === k ? 'on' : ''}" aria-selected="${state.memMode === k}" data-memtab="${k}">${l}</button>`).join('')}</div></div>
+  <label class="mem-search">${icon('search','sm')}<input id="library-q" type="search" placeholder="${map ? 'Find in the graph…' : 'Search all memory…'}" value="${esc(map ? mmFlow.q : libraryFilters.q)}" aria-label="${map ? 'Find in the graph' : 'Search all memory'}"></label>
+  <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button></span></header>
+ <div class="page lib-page mem2" id="mem-body">${map ? memMapHTML() : memBodyHTML()}</div></div>`;
 }
+// ---------- Memory Graph (server: /api/memory/graph, memory-graph.js): yapay zekâyla kurulan, konu temelli harita ----------
+// Çalışma alanları; içlerinde sistemler, kararlar, açık işler, yapılanlar (renk = alan, şekil = tür); alanlar arası ilişkiler nedeniyle.
+// Model sadece Build / Refresh'e basınca çalışır, kurma sunucuda görev olarak sürer (burada 1,5 sn'de bir durum sorulur). Yerleşim tarayıcıda bir kez hesaplanır.
+const mmFlow = { q: '', sel: null, view: null, list: null, account: null, model: null, est: null };
+let mmLoading = false, mmPoll = null;
+async function loadMemMap() {
+  if (mmLoading) return; mmLoading = true;
+  try { const r = await api('/api/memory/graph'); if (JSON.stringify(r.graph) !== JSON.stringify(state.memMap?.graph)) { state.memMapLayout = null; mmFlow.view = null; mmFlow.sel = null; } state.memMap = r; } catch (e) { toast(e.message, false); }
+  mmLoading = false;
+  clearTimeout(mmPoll);
+  if (state.memMap?.job?.running) mmPoll = setTimeout(loadMemMap, 1500);
+  if (state.route === 'memory' && state.memMode === 'map') render();
+}
+const MM_KIND = { system: ['Systems', 'System'], decision: ['Decisions', 'Decision'], open: ['Open work', 'Open'], built: ['Built', 'Built'] };
+const mmAreaColor = (i) => `var(--ga${(i % 8) + 1})`;
+/** Tür şekli: sistem daire, karar eşkenar dörtgen, açık iş halka, yapılan kare */
+function mmShape(kind, x, y, r) {
+  if (kind === 'decision') return `<path class="mm-dot" d="M${x} ${y - r * 1.25}L${x + r * 1.25} ${y}L${x} ${y + r * 1.25}L${x - r * 1.25} ${y}Z"/>`;
+  if (kind === 'built') return `<rect class="mm-dot" x="${x - r}" y="${y - r}" width="${r * 2}" height="${r * 2}" rx="1.5"/>`;
+  return `<circle class="mm-dot${kind === 'open' ? ' hollow' : ''}" cx="${x}" cy="${y}" r="${r}"/>`;
+}
+function mmLayout(g, W = 900, H = 600) {
+  const nodes = [], links = [], byId = new Map();
+  g.areas.forEach((a, ai) => {
+    const n = { id: a.id, type: 'a', a, ai, r: 7 + Math.sqrt(a.items.length) * 2.2, label: a.name }; n.lw = n.label.length * 7.3 + 8; nodes.push(n); byId.set(n.id, n);
+    for (const it of a.items) { const m = { id: it.id, type: 'i', it, a, ai, r: 4, label: it.name.length > 34 ? `${it.name.slice(0, 33)}…` : it.name }; m.lw = m.label.length * 6.3 + 6; nodes.push(m); byId.set(m.id, m); links.push({ s: n, t: m }); }
+  });
+  for (const l of g.links) { const s = byId.get(l.from), t = byId.get(l.to); if (s && t) links.push({ s, t, cross: true, reason: l.reason }); }
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const A = nodes.filter((n) => n.type === 'a');
+  const cols = Math.max(1, Math.round(Math.sqrt(A.length * W / H))), rows = Math.ceil(A.length / cols);
+  A.forEach((n, i) => { const c = i % cols, r = Math.floor(i / cols); n.x = ((c + 0.5) / cols - 0.5) * W * 0.9 + (r % 2 ? W * 0.05 : 0); n.y = ((r + 0.5) / rows - 0.5) * H * 0.85; }); // konteynerin oranında başla
+  for (const n of nodes.filter((x) => x.type === 'i')) { const p = byId.get(n.a.id); n.x = p.x + (rnd() - 0.5) * 120; n.y = p.y + (rnd() - 0.5) * 120; }
+  const box = (n) => ({ x0: n.x - n.r - 3, x1: n.x + n.r + 6 + n.lw, y0: n.y - Math.max(n.r, 8) - 2, y1: n.y + Math.max(n.r, 8) + 2 });
+  const N = 520;
+  for (let it = 0; it < N; it++) {
+    const cool = 1 - it / N;
+    for (const n of nodes) { n.fx = 0; n.fy = 0; }
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy || 1, d = Math.sqrt(d2);
+      const k = (a.type === 'a' && b.type === 'a' ? 120000 : a.ai === b.ai ? 1500 : 9000) / d2; // alanlar birbirini iter, öğeler kendi alanında toplanır
+      a.fx -= dx / d * k; a.fy -= dy / d * k; b.fx += dx / d * k; b.fy += dy / d * k;
+    }
+    for (const l of links) { const dx = l.t.x - l.s.x, dy = l.t.y - l.s.y, d = Math.hypot(dx, dy) || 1, L = l.cross ? 260 : l.s.r + 70 + Math.min(W, H) * 0.04, f = (d - L) * (l.cross ? 0.002 : 0.07); l.s.fx += dx / d * f * (l.cross ? 1 : 0.25); l.s.fy += dy / d * f * (l.cross ? 1 : 0.25); l.t.fx -= dx / d * f; l.t.fy -= dy / d * f; }
+    for (const n of nodes) { n.fx -= n.x * 0.0015; n.fy -= n.y * 0.0025; n.x += Math.max(-10, Math.min(10, n.fx)) * cool; n.y += Math.max(-10, Math.min(10, n.fy)) * cool; }
+    if (it > N * 0.4) for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const P = box(nodes[i]), Q = box(nodes[j]);
+      const ox = Math.min(P.x1, Q.x1) - Math.max(P.x0, Q.x0), oy = Math.min(P.y1, Q.y1) - Math.max(P.y0, Q.y0);
+      if (ox > 0 && oy > 0) { const a = nodes[i], b = nodes[j]; if (oy < ox) { const s = (a.y < b.y ? -1 : 1) * oy / 2; a.y += s; b.y -= s; } else { const s = (a.x < b.x ? -1 : 1) * ox / 2; a.x += s; b.x -= s; } }
+    }
+  }
+  // Alanı doldur: konumlar konteynere göre açılır ya da sıkışır (yazı boyutu değişmez); sonra etiket çakışmaları yeniden çözülür
+  const pad = 28, bb = () => { const bs = nodes.map(box); return { x0: Math.min(...bs.map((b) => b.x0)), y0: Math.min(...bs.map((b) => b.y0)), x1: Math.max(...bs.map((b) => b.x1)), y1: Math.max(...bs.map((b) => b.y1)) }; };
+  let b = bb();
+  const sx = Math.min(4, Math.max(0.55, (W - pad * 2) / (b.x1 - b.x0))), sy = Math.min(4, Math.max(0.55, (H - pad * 2) / (b.y1 - b.y0)));
+  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+  for (const n of nodes) { n.x = cx + (n.x - cx) * sx; n.y = cy + (n.y - cy) * sy; }
+  for (let it = 0; it < 80; it++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const P = box(nodes[i]), Q = box(nodes[j]);
+      const ox = Math.min(P.x1, Q.x1) - Math.max(P.x0, Q.x0), oy = Math.min(P.y1, Q.y1) - Math.max(P.y0, Q.y0);
+      if (ox > 0 && oy > 0) { moved = true; const a = nodes[i], c = nodes[j]; if (oy < ox) { const s2 = (a.y < c.y ? -1 : 1) * (oy / 2 + 0.5); a.y += s2; c.y -= s2; } else { const s2 = (a.x < c.x ? -1 : 1) * (ox / 2 + 0.5); a.x += s2; c.x -= s2; } }
+    }
+    if (!moved) break;
+  }
+  // Görünüm konteynerin oranında: 1 birim ≈ 1 piksel, yazılar gerçek boyutunda
+  b = bb();
+  let w = b.x1 - b.x0 + pad * 2, h = b.y1 - b.y0 + pad * 2;
+  if (w / h < W / H) w = h * W / H; else h = w * H / W;
+  return { nodes, links, byId, size: `${W}x${H}`, fit: { x: (b.x0 + b.x1) / 2 - w / 2, y: (b.y0 + b.y1) / 2 - h / 2, w, h } };
+}
+async function mmEstimate() { try { mmFlow.est = await api('/api/memory/graph/estimate'); } catch { mmFlow.est = { error: true }; } const el = $('#mm-est'); if (el) el.innerHTML = mmEstHTML(); }
+const mmEstHTML = () => { const e = mmFlow.est; if (!e) return 'Counting what will be read…'; if (e.error) return ''; return `Reads ${e.notes} ${e.notes === 1 ? 'note' : 'notes'}${e.conversations ? ` and ${e.conversations} recent ${e.conversations === 1 ? 'conversation' : 'conversations'}` : ''} · about ${Math.round(e.tokens / 1000)}k tokens, once`; };
+function mmBuildCard(again) {
+  const d = state.memMap, accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
+  if (!accounts.some((a) => a.id === mmFlow.account)) { mmFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; mmFlow.model = null; }
+  if (!mmFlow.est) mmEstimate();
+  return `<section class="panel panel-pad mm-build">
+    <h2>${again ? 'Refresh your memory graph' : 'See what you have been working on'}</h2>
+    <p>Memory Graph reads your notes${d.shared ? ' and your recent conversations' : ''} and asks a model to map your work: the areas you work on, the systems they use, the decisions you made and what is still open, each with its source.</p>
+    ${d.shared ? '' : `<div class="mm-banner">${icon('layers', 'sm')}<span>Shared memory is off, so only your notes are read. Turn it on to add your past conversations.</span><button class="btn sm" type="button" data-act="mem-search">Turn on</button></div>`}
+    <p class="dim" id="mm-est">${mmEstHTML()}</p>
+    <div class="field">Built by<div class="pick-grid">${accounts.map((a) => `<button type="button" class="pick ${mmFlow.account === a.id ? 'on' : ''}" data-mmacct="${a.id}" aria-pressed="${mmFlow.account === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('') || '<div class="dim">Add a Claude or ChatGPT account first.</div>'}</div></div>
+    ${mmFlow.account ? memModelField(mmFlow, 'mm-model', () => { if ($('[data-act="graph-build"]')) render(); }) : ''}
+    <p class="hint" style="margin:0">Runs only when you press it. Secrets are masked before anything is sent. The map is kept on this Mac until you refresh or clear it.</p>
+    <div class="mm-acts">${again ? '<button class="btn ghost" type="button" data-act="graph-cancel">Cancel</button>' : ''}<button class="btn primary" type="button" data-act="graph-build" ${mmFlow.account ? '' : 'disabled'}>${icon('sparkles', 'sm')}${again ? 'Refresh the map' : 'Build my memory graph'}</button></div>
+  </section>`;
+}
+function memMapHTML() {
+  const d = state.memMap;
+  if (!d) { if (!mmLoading) loadMemMap(); return '<div class="dim">Loading…</div>'; }
+  const g = d.graph, job = d.job;
+  if (job?.running) return `<section class="panel panel-pad mm-build mm-running"><span class="spinner"></span><div><b>Building your memory graph</b><p class="dim">${esc(job.status || 'Working…')} · ${Math.round((Date.now() - job.started) / 1000)} s</p><p class="hint">You can leave this page; it keeps going.</p></div></section>`;
+  const err = job?.error ? `<div class="mm-banner bad">${icon('alert', 'sm')}<span>The last build failed: ${esc(job.error)}</span></div>` : '';
+  if (!g || mmFlow.rebuild) return err + mmBuildCard(!!g);
+  const [W, H] = mmBox();
+  if (!state.memMapLayout || state.memMapLayout.size !== `${W}x${H}`) { state.memMapLayout = mmLayout(g, W, H); mmFlow.view = null; }
+  const L = state.memMapLayout;
+  if (!mmFlow.view) mmFlow.view = { ...L.fit };
+  if (mmFlow.list === null) mmFlow.list = matchMedia('(max-width: 860px)').matches; // telefonda liste
+  const v = mmFlow.view;
+  const meta = `Built with ${esc(PROVIDERS[g.provider]?.name || g.provider)}${g.model ? ` ${esc(modelLabel(g.model))}` : ''} · ${ago(g.built_at)} · ${g.counts.notes} notes${g.counts.conversations ? ` and ${g.counts.conversations} conversations` : ''}${d.new_since ? ` · <b>${d.new_since} new ${d.new_since === 1 ? 'conversation' : 'conversations'} since</b>` : ''}`;
+  const graph = `<div class="panel mm-graph" id="mm-graph"><svg id="mm-svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" role="img" aria-label="Map of your work areas, their systems, decisions and open work">
+      <g class="mm-links">${L.links.map((l, i) => `<line data-l="${i}" class="${l.cross ? 'cross' : ''}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}" style="--pc:${mmAreaColor(l.s.ai)}"/>${l.cross ? `<line class="mm-hit" data-lh="${i}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}"/>` : ''}`).join('')}</g>
+      <g class="mm-nodes">${L.nodes.filter((n) => n.type === 'i').map((n) => `<g class="mm-n i k-${n.it.kind}" data-mm="${esc(n.id)}" tabindex="0" style="--pc:${mmAreaColor(n.ai)}">${mmShape(n.it.kind, n.x, n.y, n.r)}<text x="${n.x + n.r + 6}" y="${n.y + 4}">${esc(n.label)}</text></g>`).join('')}
+      ${L.nodes.filter((n) => n.type === 'a').map((n) => `<g class="mm-n a" data-mm="${esc(n.id)}" tabindex="0" style="--pc:${mmAreaColor(n.ai)}"><circle class="mm-ring" cx="${n.x}" cy="${n.y}" r="${n.r + 4}"/><circle class="mm-dot" cx="${n.x}" cy="${n.y}" r="${n.r}"/><text x="${n.x + n.r + 7}" y="${n.y + 4.5}">${esc(n.label)}</text></g>`).join('')}</g></svg>
+      <div class="mm-tip" id="mm-tip" hidden></div>
+      <div class="mm-legend"><span><i class="lg lg-c"></i>System</span><span><i class="lg lg-d"></i>Decision</span><span><i class="lg lg-o"></i>Open</span><span><i class="lg lg-b"></i>Built</span><span><i class="lg lg-x"></i>Related</span></div>
+      <div class="mm-ctl"><button type="button" class="btn icon sm ghost" data-mmzoom="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn icon sm ghost" data-mmzoom="out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" class="btn sm ghost" data-mmzoom="fit">Fit</button></div></div>`;
+  const list = `<div class="panel panel-pad mm-list">${g.areas.map((a, ai) => `<section class="mm-larea"><h3 data-mmsel="${esc(a.id)}"><i class="pc-dot" style="background:${mmAreaColor(ai)}"></i>${esc(a.name)} <small>${esc(a.status)}</small></h3><p>${esc(a.summary)}</p>
+    <ul>${a.items.map((it) => `<li data-mmsel="${esc(it.id)}"><b>${esc(it.name)}</b> <small>${MM_KIND[it.kind][1]}${it.date ? ` · ${esc(it.date)}` : ''}</small><br><span>${esc(it.detail)}</span></li>`).join('')}</ul></section>`).join('')}</div>`;
+  return `${err}<div class="mm-bar"><span class="dim mm-meta">${meta}</span><span class="spacer"></span>
+    <button class="btn sm ghost" type="button" data-act="graph-refresh">${icon('refresh', 'sm')}Refresh</button><button class="btn sm ghost" type="button" data-act="graph-clear">Clear</button>
+    <div class="seg" role="tablist" aria-label="Graph or list">${[['map', 'Graph'], ['list', 'List']].map(([k, l]) => `<button type="button" class="${(mmFlow.list ? 'list' : 'map') === k ? 'on' : ''}" data-mmview="${k}">${l}</button>`).join('')}</div></div>
+    <div class="mm-wrap">${mmFlow.list ? list : graph}<aside class="panel panel-pad mm-side" id="mm-side">${mmSideHTML()}</aside></div>`;
+}
+/** Grafik alanının yaklaşık boyutu (çizmeden önce): sayfa genişliğinden yan panel düşülür; yükseklik CSS'teki ile aynı */
+function mmBox() {
+  const body = $('#mem-body'), w = body ? body.clientWidth - 48 : innerWidth - 140;
+  return [Math.round(Math.max(360, innerWidth > 860 ? w - 354 : w) / 20) * 20, Math.round(Math.max(460, innerHeight - 250) / 20) * 20];
+}
+let mmResize = null;
+globalThis.addEventListener?.('resize', () => { clearTimeout(mmResize); mmResize = setTimeout(() => { if (state.route === 'memory' && state.memMode === 'map' && state.memMap?.graph && !mmFlow.list) render(); }, 250); });
+const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase()); // sonnet → Sonnet
+/** Kaynak düğmesi: not Memory Files'ta açılır; konuşma AI Office oturumuysa oturum, değilse kopyası */
+const mmSrc = (s) => s.kind === 'note'
+  ? `<button type="button" class="mm-src" data-mmnote="${esc(s.path)}" title="${esc(s.label || '')}">${icon('file', 'sm')}<span>${esc(s.label || s.path)}</span></button>`
+  : `<button type="button" class="mm-src" ${s.office_id ? `data-asksession="${esc(s.office_id)}"` : `data-memconv="${esc(s.id)}"`}>${icon('chat', 'sm')}<span>${esc(s.title || 'Conversation')}</span><small>${esc([s.tool, s.updated_at ? ago(s.updated_at) : ''].filter(Boolean).join(' · '))}</small></button>`;
+function mmLinksOf(ids) {
+  const L = state.memMapLayout, name = (id) => { const n = L.byId.get(id); return n ? n.label : id; };
+  return L.links.filter((l) => l.cross && (ids.has(l.s.id) || ids.has(l.t.id)))
+    .map((l) => `<button type="button" class="mm-row" data-mmsel="${esc(ids.has(l.s.id) ? l.t.id : l.s.id)}"><span>${esc(name(l.s.id))} ↔ ${esc(name(l.t.id))}</span><small>${esc(l.reason)}</small></button>`).join('');
+}
+function mmSideHTML() {
+  const g = state.memMap.graph, L = state.memMapLayout, n = mmFlow.sel && L?.byId.get(mmFlow.sel);
+  if (!n) {
+    return `<h2>What you have been working on</h2>
+      <div class="mm-rows">${g.areas.map((a, ai) => `<button type="button" class="mm-row" data-mmsel="${esc(a.id)}"><span><i class="pc-dot" style="background:${mmAreaColor(ai)}"></i> <b>${esc(a.name)}</b> <small class="mm-status s-${a.status}">${esc(a.status)}</small></span><small>${esc(a.summary)}</small></button>`).join('')}</div>
+      ${g.links.length ? `<div><h3>Connections</h3><div class="mm-rows">${mmLinksOf(new Set(g.areas.flatMap((a) => [a.id, ...a.items.map((i) => i.id)])))}</div></div>` : ''}`;
+  }
+  if (n.type === 'a') {
+    const a = n.a, ids = new Set([a.id, ...a.items.map((i) => i.id)]), links = mmLinksOf(ids);
+    const pid = (state.data?.projects || []).find((p) => p.name === a.project)?.id;
+    return `<h2><i class="pc-dot" style="background:${mmAreaColor(n.ai)}"></i> ${esc(a.name)}</h2>
+      <div class="mm-tags"><span class="mm-status s-${a.status}">${esc(a.status)}</span>${a.project ? `<span class="mm-proj">${icon('folder', 'sm')}${esc(a.project)}</span>` : ''}</div>
+      <p class="mm-summary">${esc(a.summary)}</p>
+      ${Object.keys(MM_KIND).map((k) => { const its = a.items.filter((i) => i.kind === k); return its.length ? `<div><h3>${MM_KIND[k][0]}</h3><div class="mm-rows">${its.map((it) => `<button type="button" class="mm-row" data-mmsel="${esc(it.id)}"><span>${esc(it.name)}${it.date ? ` <small>${esc(it.date)}</small>` : ''}</span><small>${esc(it.detail)}</small></button>`).join('')}</div></div>` : ''; }).join('')}
+      ${links ? `<div><h3>Connections</h3><div class="mm-rows">${links}</div></div>` : ''}
+      <div class="mm-acts"><button class="btn sm ask-glow" type="button" data-mmask="${esc(pid || '')}" data-mmq="${esc(a.name)}">${icon('sparkles', 'sm')}Ask about this</button></div>`;
+  }
+  const it = n.it, links = mmLinksOf(new Set([it.id]));
+  return `<h2>${esc(it.name)}</h2>
+    <div class="mm-tags"><span class="mm-kind k-${it.kind}">${MM_KIND[it.kind][1]}</span>${it.date ? `<span class="dim">${esc(it.date)}</span>` : ''}<button type="button" class="mm-chip" data-mmsel="${esc(n.a.id)}"><i class="pc-dot" style="background:${mmAreaColor(n.ai)}"></i> ${esc(n.a.name)}</button></div>
+    <p class="mm-summary">${esc(it.detail)}</p>
+    ${it.sources.length ? `<div><h3>Sources</h3><div class="mm-rows">${it.sources.map(mmSrc).join('')}</div></div>` : ''}
+    ${links ? `<div><h3>Connections</h3><div class="mm-rows">${links}</div></div>` : ''}
+    <div class="mm-acts"><button class="btn sm ask-glow" type="button" data-mmask="" data-mmq="${esc(it.name)}">${icon('sparkles', 'sm')}Ask about this</button><button class="btn sm" type="button" data-mmsearch="${esc(it.name)}">${icon('search', 'sm')}Search conversations</button></div>`;
+}
+/** Seçim ya da üzerine gelme: komşular parlak, diğerleri soluk (yeniden çizim yok) */
+function mmFocus(ids) {
+  const svg = $('#mm-svg'); if (!svg) return;
+  svg.classList.toggle('mm-focus', !!ids);
+  const L = state.memMapLayout;
+  svg.querySelectorAll('.mm-n').forEach((g) => { g.classList.toggle('on', !!ids && ids.has(g.dataset.mm)); g.classList.toggle('sel', g.dataset.mm === mmFlow.sel); });
+  svg.querySelectorAll('.mm-links line[data-l]').forEach((e) => { const l = L.links[e.dataset.l]; e.classList.toggle('on', !!ids && ids.has(l.s.id) && ids.has(l.t.id)); });
+}
+const mmNeighbors = (id) => { const L = state.memMapLayout, s = new Set([id]); const n = L.byId.get(id); if (n?.type === 'a') n.a.items.forEach((i) => s.add(i.id)); for (const l of L.links) { if (l.s.id === id) s.add(l.t.id); if (l.t.id === id) s.add(l.s.id); } return s; };
+function mmSelect(id) {
+  mmFlow.sel = id && state.memMapLayout?.byId.has(id) ? id : null;
+  const side = $('#mm-side'); if (side) { side.innerHTML = mmSideHTML(); side.scrollTop = 0; }
+  mmFocus(mmFlow.sel ? mmNeighbors(mmFlow.sel) : null);
+}
+function mmFind(q) {
+  mmFlow.q = q; const t = q.trim().toLowerCase(), L = state.memMapLayout; if (!L) return;
+  if (!t) { mmSelect(mmFlow.sel); return; }
+  const hit = new Set(L.nodes.filter((n) => n.label.toLowerCase().includes(t) || (n.it?.detail || n.a?.summary || '').toLowerCase().includes(t)).map((n) => n.id));
+  mmFocus(hit.size ? hit : new Set(['-']));
+}
+function mmSetView(v) { mmFlow.view = v; $('#mm-svg')?.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`); }
+function mmZoom(k, cx, cy) {
+  const v = mmFlow.view, f = state.memMapLayout.fit, w = Math.min(f.w * 2, Math.max(f.w / 6, v.w * k)), h = w * v.h / v.w;
+  const px = cx ?? v.x + v.w / 2, py = cy ?? v.y + v.h / 2;
+  mmSetView({ x: px - (px - v.x) * (w / v.w), y: py - (py - v.y) * (h / v.h), w, h });
+}
+const mmPoint = (svg, e) => { const r = svg.getBoundingClientRect(), v = mmFlow.view, s = Math.max(v.w / r.width, v.h / r.height); return { x: v.x + (e.clientX - r.left - (r.width - v.w / s) / 2) * s, y: v.y + (e.clientY - r.top - (r.height - v.h / s) / 2) * s }; };
+let mmDrag = null;
+globalThis.document?.addEventListener('pointerdown', (e) => { const svg = e.target.closest?.('#mm-svg'); if (!svg || e.target.closest('.mm-n')) return; mmDrag = { x: e.clientX, y: e.clientY, v: { ...mmFlow.view }, moved: false }; svg.setPointerCapture?.(e.pointerId); });
+globalThis.document?.addEventListener('pointermove', (e) => {
+  const svg = $('#mm-svg'); if (!svg) return;
+  if (mmDrag) { const r = svg.getBoundingClientRect(), s = Math.max(mmDrag.v.w / r.width, mmDrag.v.h / r.height), dx = e.clientX - mmDrag.x, dy = e.clientY - mmDrag.y; if (Math.abs(dx) + Math.abs(dy) > 3) mmDrag.moved = true; mmSetView({ ...mmDrag.v, x: mmDrag.v.x - dx * s, y: mmDrag.v.y - dy * s }); return; }
+  const tip = $('#mm-tip'), g = e.target.closest?.('#mm-svg .mm-n'), hit = e.target.closest?.('#mm-svg .mm-hit');
+  const L = state.memMapLayout;
+  let html = '';
+  if (g) {
+    const n = L.byId.get(g.dataset.mm);
+    if (!mmFlow.sel && !mmFlow.q) mmFocus(mmNeighbors(n.id));
+    html = n.type === 'a' ? `<b>${esc(n.a.name)}</b><small>${esc(n.a.status)} · ${n.a.items.length} items</small><small>${esc(n.a.summary)}</small>`
+      : `<b>${esc(n.it.name)}</b><small>${MM_KIND[n.it.kind][1]}${n.it.date ? ` · ${esc(n.it.date)}` : ''} · ${esc(n.a.name)}</small><small>${esc(n.it.detail)}</small>`;
+  } else if (hit) {
+    const l = L.links[hit.dataset.lh];
+    html = `<b>${esc(l.s.label)} ↔ ${esc(l.t.label)}</b><small>${esc(l.reason)}</small>`;
+  } else { if (tip) tip.hidden = true; if (e.target.closest?.('#mm-svg') && !mmFlow.sel && !mmFlow.q) mmFocus(null); return; }
+  const box = $('#mm-graph').getBoundingClientRect();
+  tip.innerHTML = html; tip.hidden = false; tip.style.left = `${Math.min(e.clientX - box.left + 14, box.width - 270)}px`; tip.style.top = `${e.clientY - box.top + 14}px`;
+});
+globalThis.document?.addEventListener('pointerup', (e) => {
+  if (!mmDrag) return; const moved = mmDrag.moved; mmDrag = null;
+  if (!moved && e.target.closest?.('#mm-svg') && !e.target.closest('.mm-n')) mmSelect(null);
+});
+globalThis.document?.addEventListener('wheel', (e) => { const svg = e.target.closest?.('#mm-svg'); if (!svg) return; e.preventDefault(); const p = mmPoint(svg, e); mmZoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y); }, { passive: false });
+// Grafikteki düğümler ve liste satırları düğme değil: ayrı dinleyici (ana tıklama yöneticisi sadece düğmeleri yakalar)
+globalThis.document?.addEventListener('click', (e) => {
+  const g = e.target.closest?.('#mm-svg .mm-n'); if (g) { mmSelect(g.dataset.mm === mmFlow.sel ? null : g.dataset.mm); return; }
+  const li = e.target.closest?.('.mm-list [data-mmsel]'); if (li) mmSelect(li.dataset.mmsel);
+});
+globalThis.document?.addEventListener('keydown', (e) => { const g = e.target.closest?.('#mm-svg .mm-n'); if (g && e.key === 'Enter') mmSelect(g.dataset.mm); });
 // ---------- Search from any session (MCP): Claude Code / Codex oturumları her klasörden geçmiş konuşmalarda ve notlarda arar ----------
 // Bağlamak sadece kullanıcı basınca; durum, son 7 günün kullanımı ve "dene" kutusu bu pencerede.
 state.memSearch = null;
@@ -4777,9 +5245,10 @@ const memTry = { q: '', text: '', busy: false };
 async function loadMemSearch() {
   try { state.memSearch = await api('/api/memory/search-state'); } catch (e) { toast(e.message, false); }
   document.querySelectorAll('.ms-dot').forEach((d) => d.classList.toggle('on', !!state.memSearch?.on));
+  const w = $('.mem-what'); if (w && state.memOverview) w.outerHTML = memWhatHTML();
 }
 async function openMemSearch() {
-  if (!state.memSearch) openSheet(`${sheetHead('Search from any session')}<div class="sheet-body"><div class="dim">Loading…</div></div>`);
+  if (!state.memSearch) openSheet(`${sheetHead('Shared memory')}<div class="sheet-body"><div class="dim">Loading…</div></div>`);
   await loadMemSearch();
   sheetMemSearch();
 }
@@ -4791,32 +5260,46 @@ function sheetMemSearch() {
   const last = st.last.length ? `<div class="ms-last">${st.last.map((c) => `<div><span class="dim">${ago(c.ts)}</span> ${esc(c.tool.replace('_', ' '))}${c.query ? ` · <code>${esc(c.query)}</code>` : ''} <span class="dim">· ${esc(c.client || '?')} · ~${c.tokens.toLocaleString()} tokens</span></div>`).join('')}</div>` : '';
   // İsteğe bağlı iki ayar: bağlıyken dosyalardaki durum, değilken Connect'e verilecek seçim
   const opt = (k) => (m.on ? !!m[k] : !!memOpts[k]);
-  openSheet(`${sheetHead('Search from any session', 'Claude Code and Codex find your past work and notes, whichever folder they are opened in')}
-    <div class="sheet-body">
-      <div class="ms-state ${m.on ? 'on' : ''}"><span class="ms-dot ${m.on ? 'on' : ''}"></span><b>${m.on ? 'On' : 'Off'}</b><span class="dim">${m.on ? 'Sessions use it when you mention earlier work.' : 'Sessions only know their own folder.'}</span></div>
+  // Önce fayda (kısa, örnekli); nasıl çalıştığı, neyi değiştirdiği, seçenekler ve deneme kutusu kapalı "How it works" altında
+  const moreOpen = !!$('.ms-more')?.open; // yeniden çizilince (seçenek, deneme) açık kalsın
+  const pill = `<span class="ms-pill ${m.on ? 'on' : ''}"><span class="ms-dot ${m.on ? 'on' : ''}"></span>${m.on ? (stale ? 'Needs update' : 'On') : 'Off'}</span>`;
+  openSheet(`${sheetHead(`Shared memory ${pill}`, m.on && st.calls ? `One memory for all your AI tools · used ${st.calls} ${st.calls === 1 ? 'time' : 'times'} in the last 7 days` : 'One memory for all your AI tools')}
+    <div class="sheet-body ms-body">
+      <p class="ms-lead">Claude Code and Codex remember your past work, in every folder.</p>
+      <ul class="ms-benefits">
+        <li>${icon('chat', 'sm')}<span><b>No explaining it again.</b> Say “like we did last week” and the session finds it.</span></li>
+        <li>${icon('transfer', 'sm')}<span><b>Across tools.</b> What you worked out in Claude Code, Codex can find, and the other way round.</span></li>
+        <li>${icon('archive', 'sm')}<span><b>Nothing forgotten.</b> Conversations stay searchable after Claude Code’s 30-day cleanup.</span></li>
+      </ul>
+      <div class="ms-example"><div class="ms-bubble you"><small>You, in Codex</small>Fix the login bug like we did in the admin panel.</div>
+        <div class="ms-bubble ai"><small>Codex</small>Found it: last Tuesday in Claude Code you moved the token refresh into the router guard. Doing the same here…</div></div>
+      <p class="ms-trust dim">Stays on this Mac. Read only. Secrets are masked.</p>
+      <div class="ms-opts">
+        <label class="check"><input type="checkbox" data-msopt="allow" ${opt('allow') ? 'checked' : ''}><span><b>Don't ask before each search</b><small>Claude Code asks once per tool otherwise. Adds <code>mcp__ai-office</code> to <code>~/.claude/settings.json</code>.</small></span></label>
+        <label class="check"><input type="checkbox" data-msopt="remind" ${opt('remind') ? 'checked' : ''}><span><b>Remind sessions to search</b><small>Adds a 3-line "Past work" note to <code>~/.claude/CLAUDE.md</code> and <code>~/.codex/AGENTS.md</code>, so sessions remember to look before asking you.</small></span></label>
+      </div>
+      <details class="ms-more"><summary>How it works and what it changes</summary>
       <div class="ms-rows">${m.targets.map(row).join('')}</div>
       <ul class="ms-how">
         <li>A session calls <code>search_memory</code> only when it needs earlier work; it gets 3–5 short excerpts (~2k tokens). Nothing is added to every message, and no extra process runs per session.</li>
         <li>Read only. No model runs in AI Office; the session does the thinking. Secrets are masked; only programs on this Mac can ask.</li>
         <li>Searches your notes and ${m.archive.sessions.toLocaleString()} copied conversations${m.archive.synced_at ? ` (last copy ${ago(m.archive.synced_at)})` : ''}. While on, new conversations are copied before each search and every hour, so Claude Code's 30-day cleanup loses nothing.</li>
       </ul>
-      <div class="ms-opts">
-        <label class="check"><input type="checkbox" data-msopt="allow" ${opt('allow') ? 'checked' : ''}><span><b>Don't ask before each search</b><small>Claude Code asks once per tool otherwise. Adds <code>mcp__ai-office</code> to <code>~/.claude/settings.json</code>.</small></span></label>
-        <label class="check"><input type="checkbox" data-msopt="remind" ${opt('remind') ? 'checked' : ''}><span><b>Remind sessions to search</b><small>The tool description already says when to use it. This adds a 3-line "Past work" note to <code>~/.claude/CLAUDE.md</code> and <code>~/.codex/AGENTS.md</code>; turn it on if sessions forget to search.</small></span></label>
-      </div>
-      <details class="ms-writes"><summary>What Connect changes</summary>
+      <div class="ms-writes"><b>What Connect changes</b>
         <ul><li>Adds an <code>ai-office</code> server at <code>${esc(m.url)}</code> with each tool's own <code>mcp add</code> (<code>~/.claude.json</code>, <code>~/.codex/config.toml</code>). No key is written.</li>
-        <li>The two options above, only if you tick them. The reminder text:</li></ul>
+        <li>The two options, only if you tick them. The reminder text:</li></ul>
         <pre class="ms-pre">${esc(m.rule_text)}</pre>
-        <p class="dim">Disconnect removes all of it. Files are backed up before each change. Sessions that are already open pick it up when they start again.</p></details>
+        <p class="dim">Disconnect removes all of it. Files are backed up before each change. Sessions that are already open pick it up when they start again.</p></div>
       ${m.on ? `<div class="field">Last 7 days
         <div class="ms-stats"><b>${st.calls}</b> ${st.calls === 1 ? 'call' : 'calls'} in <b>${st.sessions}</b> ${st.sessions === 1 ? 'session' : 'sessions'} · about <b>${st.tokens.toLocaleString()}</b> tokens returned</div>${last}</div>` : ''}
       <form id="mem-try" class="ms-try"><input id="mem-try-q" type="search" placeholder="Try it: a few keywords, e.g. login redirect bug" value="${esc(memTry.q)}" aria-label="Try a search"><button class="btn sm" type="submit" ${memTry.busy ? 'disabled' : ''}>${icon('search', 'sm')}${memTry.busy ? 'Searching…' : 'Search'}</button></form>
       ${memTry.text ? `<pre class="ms-pre ms-result">${esc(memTry.text)}</pre>` : ''}
+      </details>
     </div>
-    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button>${m.on ? `${stale ? `<button class="btn" type="button" data-act="mem-search-on">${icon('refresh', 'sm')}Update</button>` : ''}<button class="btn" type="button" data-act="mem-search-off">Disconnect</button>` : `<button class="btn primary" type="button" data-act="mem-search-on">Connect</button>`}</div>`);
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button>${m.on ? `${stale ? `<button class="btn" type="button" data-act="mem-search-on">${icon('refresh', 'sm')}Update</button>` : ''}<button class="btn" type="button" data-act="mem-search-off">Disconnect</button>` : `<button class="btn primary" type="button" data-act="mem-search-on">Turn on shared memory</button>`}</div>`);
+  if (moreOpen || memTry.text || memTry.busy) { const d = $('.ms-more'); if (d) d.open = true; }
 }
-const memOpts = { allow: false, remind: false };
+const memOpts = { allow: true, remind: true }; // bağlanmadan önce önerilen: ikisi de açık
 async function setMemSearch(on, btn) {
   if (btn) { btn.disabled = true; btn.textContent = on ? 'Connecting…' : 'Disconnecting…'; }
   try {
@@ -4828,7 +5311,7 @@ async function setMemSearch(on, btn) {
     await loadMemSearch();
     sheetMemSearch();
     if (bad.length) toast(`${bad.map((x) => x.label).join(', ')}: ${bad[0].error}`, false);
-    else toast(on ? 'Connected. New sessions can search your past work.' : 'Disconnected');
+    else toast(on ? 'Shared memory is on. New Claude Code and Codex sessions can find your past work.' : 'Shared memory is off');
   } catch (e) { toast(e.message, false); if (btn) btn.disabled = false; }
 }
 async function memSearchOption(k, on, el) {
@@ -4849,13 +5332,13 @@ async function memTrySearch() {
   $('#mem-try-q')?.focus();
 }
 /** Projenin hafıza durumu: son birleştirme ve sonrasında diğer klasörlerde değişen notlar */
-const syncState = (m) => (m.new_since ? `${m.new_since} ${m.new_since === 1 ? 'note' : 'notes'} in other folders ${m.synced_at ? 'changed since the last sync' : 'not synced yet'}` : m.synced_at ? `Synced ${ago(m.synced_at)}` : 'Nothing to sync yet');
+const syncState = (m) => (m.new_since ? `${m.new_since} ${m.new_since === 1 ? 'note' : 'notes'} in other folders ${m.synced_at ? 'changed since the last merge' : 'not merged yet'}` : m.synced_at ? `Merged ${ago(m.synced_at)}` : 'Nothing to merge yet');
 function memBodyHTML() {
   const o = state.memOverview;
   if (!o) return '<div class="dim">Loading…</div>';
   const needs = o.projects.filter((p) => p.home && p.new_since);
-  const needsHTML = needs.length ? `<section class="panel panel-pad mem-needs"><div class="section-title"><h2>Needs sync</h2><span class="meta">${needs.length}</span></div>
-    ${needs.map((p) => `<div class="mem-need" style="--pc:${p.color}"><button class="mo-main" type="button" data-memsel="${p.id}"><span class="pc-dot"></span><b>${esc(p.name)}</b></button><span class="mo-sees mo-due">${esc(syncState(p))}</span><button class="btn sm" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button></div>`).join('')}</section>` : '';
+  const needsHTML = needs.length ? `<section class="panel panel-pad mem-needs"><div class="section-title"><h2>Needs merge</h2><span class="meta">${needs.length}</span></div>
+    ${needs.map((p) => `<div class="mem-need" style="--pc:${p.color}"><button class="mo-main" type="button" data-memsel="${p.id}"><span class="pc-dot"></span><b>${esc(p.name)}</b></button><span class="mo-sees mo-due">${esc(syncState(p))}</span><button class="btn sm" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Merge</button></div>`).join('')}</section>` : '';
   return `<div id="mem-main">${memMainHTML()}</div>`; // Needs sync kutusu kalktı (2026-11-21): soldaki listede turuncu sayı, sağdaki panelde Sync
 }
 /** Arama varken gruplu sonuçlar, yoksa projeler + seçilenin içeriği */
@@ -4873,12 +5356,43 @@ function memMainHTML() {
   const item = (key, label, color, badge) => `<button type="button" class="mem-nav-item ${state.memSel === key ? 'on' : ''}" data-memsel="${esc(key)}" aria-pressed="${state.memSel === key}"><span class="pc-dot" style="background:${color}"></span><span class="ch-name">${esc(label)}</span>${badge}</button>`;
   const noGeneral = !o.general.some((g) => g.exists);
   const nav = item('__all', 'All', 'var(--ok)', `<span class="ch-n">${state.memAll ? state.memAll.reduce((n, g) => n + g.folders.reduce((k, f) => k + f.claude.length + f.instr.length, 0), 0) : ''}</span>`)
-    + item('__general', 'General', 'var(--text)', noGeneral ? `<span class="mem-badge warn" title="No general rules yet">${icon('alert', 'sm')}</span>` : '')
+    + item('__general', 'Shared rules', 'var(--text)', noGeneral ? `<span class="mem-badge warn" title="No shared rules yet">${icon('alert', 'sm')}</span>` : '')
     + '<div class="mem-nav-sep" role="separator"></div>'
     + projs.map((p) => item(p.id, archIds.has(p.id) ? `${p.name} (archived)` : p.name, p.color, !p.home ? `<span class="mem-badge warn" title="No main folder yet">${icon('alert', 'sm')}</span>` : p.new_since ? `<span class="mem-badge due" title="${esc(syncState(p))}">${p.new_since}</span>` : `<span class="ch-n">${p.files || ''}</span>`)).join('')
     + item('__unfiled', 'Not in a project', 'var(--dim)', `<span class="ch-n">${un ? un.length : ''}</span>`)
     + (nArch ? `<button type="button" class="mem-nav-arch" data-act="mem-arch">${icon('archive', 'sm')}${showArch ? 'Hide' : 'Show'} archived projects (${nArch})</button>` : '');
-  return `<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
+  return `${memWhatHTML()}<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
+}
+/** "What memory does": Shared memory, Merge project memory, Create shared rules; açık/kapalı tercihi cihazda (aio-mem-what) */
+function memWhatHTML() {
+  const o = state.memOverview, ms = state.memSearch;
+  const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
+  const projs = o.projects.filter((p) => !archIds.has(p.id) && p.home);
+  const due = projs.filter((p) => p.new_since).length;
+  const shared = o.general.some((g) => g.exists);
+  const card = (ic, t, sub, st, cls, btn) => `<div class="mem-what-card"><div class="mem-what-h"><span class="guide-ic">${icon(ic, 'sm')}</span><b>${t}</b></div><p>${sub}</p>
+    <div class="mem-what-f"><span class="mem-what-st ${cls}">${st}</span>${btn}</div></div>`;
+  return `<details class="mem-what" ${store.get('aio-mem-what') === '0' ? '' : 'open'}><summary><h2>What memory does</h2><span class="dim hide-mobile">Your assistants keep notes in their own files. These make them more useful.</span></summary><div class="mem-what-grid">
+    ${card('search', 'Shared memory', 'One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today.',
+    ms ? (ms.on ? 'Connected' : 'Not connected') : '', ms?.on ? 'ok' : '', `<button class="btn sm ${ms?.on ? 'ghost' : 'primary'}" type="button" data-act="mem-search">${ms?.on ? 'Settings' : 'Connect'}</button>`)}
+    ${card('layers', 'Merge project memory', 'Notes spread over a project’s folders come together in its main folder, so every session there knows them.',
+    due ? `${due} ${due === 1 ? 'project has' : 'projects have'} new notes` : projs.length ? 'Up to date' : 'No project folders yet', due ? 'due' : '', `<button class="btn sm" type="button" data-act="mem-merge-pick">Choose project</button>`)}
+    ${card('book', 'Create shared rules', 'Rules you repeat in every project go into one file that every session reads.',
+    shared ? 'Created' : 'Not created yet', shared ? 'ok' : '', `<button class="btn sm" type="button" data-act="collect">${shared ? 'Update' : 'Create'}</button>`)}
+  </div></details>`;
+}
+globalThis.document?.addEventListener('toggle', (e) => { if (e.target.classList?.contains('mem-what')) store.set('aio-mem-what', e.target.open ? '1' : '0'); }, true);
+/** Merge project memory: önce proje (yeni notu olanlar üstte); seçince bilinen birleştirme penceresi */
+function sheetMergePick() {
+  const o = state.memOverview; if (!o) return;
+  const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
+  const ps = o.projects.filter((p) => !archIds.has(p.id));
+  const withHome = ps.filter((p) => p.home).sort((a, b) => (b.new_since || 0) - (a.new_since || 0));
+  const noHome = ps.length - withHome.length;
+  openSheet(`${sheetHead('Merge project memory', 'Pick a project')}<div class="sheet-body">
+    <div class="merge-pick">${withHome.map((p) => `<div class="merge-row" style="--pc:${p.color}"><span class="pc-dot"></span><span class="merge-main"><b>${esc(p.name)}</b><small>${esc(syncState(p))}</small></span><button class="btn sm ${p.new_since ? 'primary' : 'ghost'}" type="button" data-sync="${p.id}">Merge</button></div>`).join('') || '<p class="dim">No project has a main folder yet.</p>'}</div>
+    ${noHome ? `<p class="hint" style="margin:0">${noHome} ${noHome === 1 ? 'project has' : 'projects have'} no main folder yet; give ${noHome === 1 ? 'it' : 'them'} one on the project page to merge.</p>` : ''}
+  </div><div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`);
 }
 function memDetailHTML() {
   if (libraryFilters.q.trim()) return memFindHTML();
@@ -4908,10 +5422,10 @@ function memDetailHTML() {
     const g = state.memGeneral;
     const files = g.general.map((x) => x.exists ? `<button type="button" class="mem-file ${state.memRead?.path === x.path ? 'on' : ''}" data-memfile="${esc(x.path)}" title="${esc(home(x.path))}">${icon('file', 'sm')}<span>${esc(x.tool)} · ${esc(home(x.path))}</span><small>${ago(x.mtime)}</small></button>`
       : `<button type="button" class="mem-file off" data-memcreate="${esc(x.path)}" title="Create ${esc(home(x.path))}">${icon('plus', 'sm')}<span>${esc(x.tool)} · ${esc(home(x.path))}</span><small>Create</small></button>`).join('');
-    return `<div class="mem-dhead"><div><h2>General</h2><p class="dim">Rules for all your work, whatever the project. Every session reads its own tool’s file, from AI Office, Terminal or VS Code.</p></div>
-      <span class="mem-dacts">${g.general.some((x) => x.exists) || g.home ? `<button class="btn sm ask-glow" type="button" data-askmem="general">${icon('sparkles', 'sm')}Ask</button>` : ''}<button class="btn sm ${g.general.some((x) => x.exists) ? 'ghost' : ''}" type="button" data-act="collect">${icon('refresh', 'sm')}Collect general rules</button></span></div>
-      ${g.collected_at ? `<div class="mem-status">Last collected ${ago(g.collected_at)}</div>` : ''}
-      <div class="mem-split"><div class="mem-files"><div class="mem-folder"><div class="mem-fgroup">General rules files</div>${files}</div>${g.home ? memFolderHTML(g.home, '<span class="dim mem-fnote">Notes from sessions started in your home folder: every topic</span>') : ''}</div>${memReaderHTML()}</div>`;
+    return `<div class="mem-dhead"><div><h2>Shared rules</h2><p class="dim">Rules for all your work, whatever the project. Every session reads its own tool’s file, from AI Office, Terminal or VS Code.</p></div>
+      <span class="mem-dacts">${g.general.some((x) => x.exists) || g.home ? `<button class="btn sm ask-glow" type="button" data-askmem="general">${icon('sparkles', 'sm')}Ask</button>` : ''}<button class="btn sm ${g.general.some((x) => x.exists) ? 'ghost' : ''}" type="button" data-act="collect">${icon('refresh', 'sm')}${g.general.some((x) => x.exists) ? 'Update shared rules' : 'Create shared rules'}</button></span></div>
+      ${g.collected_at ? `<div class="mem-status">Last updated ${ago(g.collected_at)}</div>` : ''}
+      <div class="mem-split"><div class="mem-files"><div class="mem-folder"><div class="mem-fgroup">Shared rules files</div>${files}</div>${g.home ? memFolderHTML(g.home, '<span class="dim mem-fnote">Notes from sessions started in your home folder: every topic</span>') : ''}</div>${memReaderHTML()}</div>`;
   }
   if (sel === '__unfiled') {
     if (!state.memUnfiled) { api('/api/memory/unfiled').then((r) => { state.memUnfiled = r; repaint(); const n = document.querySelector('[data-memsel="__unfiled"] .ch-n'); if (n) n.textContent = r.length; }).catch((e) => toast(e.message, false)); return '<div class="dim">Loading…</div>'; }
@@ -4923,7 +5437,7 @@ function memDetailHTML() {
   const p = state.memOverview?.projects.find((x) => x.id === sel); if (!p) return '';
   const m = projMemFor(sel, repaint);
   const head = `<div class="mem-dhead" style="--pc:${p.color}"><div><h2><span class="pc-dot"></span>${esc(p.name)}</h2>${p.home ? `<p class="mono dim">${esc(home(p.home))}</p>` : ''}</div>
-    <span class="mem-dacts">${p.files ? `<button class="btn sm ask-glow" type="button" data-askmem="${p.id}">${icon('sparkles', 'sm')}Ask</button>` : ''}${p.home ? `<button class="btn sm ${p.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Sync</button>` : ''}<a class="btn sm ghost" href="#warroom" data-openproject="${p.id}">${icon('radar', 'sm')}Open in War Room</a></span></div>`;
+    <span class="mem-dacts">${p.files ? `<button class="btn sm ask-glow" type="button" data-askmem="${p.id}">${icon('sparkles', 'sm')}Ask</button>` : ''}${p.home ? `<button class="btn sm ${p.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Merge</button>` : ''}<a class="btn sm ghost" href="#warroom" data-openproject="${p.id}">${icon('radar', 'sm')}Open in War Room</a></span></div>`;
   if (!p.home) return `${head}<div class="mem-nohome home-ask">${homeAsk(project(p.id) || p, m?.suggest || (p.suggest ? [p.suggest] : []))}</div>`;
   if (!m) return `${head}<div class="dim">Loading…</div>`;
   const missing = m.main_exists === false ? `<div class="mem-due">${icon('folder', 'sm')}<span><code>${esc(home(m.main))}</code> is this project’s folder (Projects folder + name) but it does not exist yet. It is created with the first session there, or now.</span><button class="btn sm" type="button" data-createfolder="${p.id}">Create…</button></div>` : '';
@@ -4939,7 +5453,7 @@ function memFolderHTML(f, extra) {
 /** Seçilen dosya aynı yerde okunur (pencere açılmaz) */
 function memReaderHTML() {
   const r = state.memRead;
-  if (!r) return `<div class="mem-reader empty dim">${state.memSel === '__general' && !state.memGeneral?.general.some((x) => x.exists) ? 'No general rules yet. Collect general rules gathers the rules scattered in your folders’ notes into these files, in a session you watch.' : 'Pick a file to read it here.'}</div>`;
+  if (!r) return `<div class="mem-reader empty dim">${state.memSel === '__general' && !state.memGeneral?.general.some((x) => x.exists) ? 'No shared rules yet. Create shared rules gathers the rules scattered in your folders’ notes into these files, in a session you watch.' : 'Pick a file to read it here.'}</div>`;
   if (state.memEdit) return `<div class="mem-reader editing" id="mem-reader"><div class="mem-rhead"><b>${esc(r.name)}</b><small class="mono">${esc(home(r.path))}</small></div>
     <textarea class="input mem-editor" id="mem-edit-text" spellcheck="false" aria-label="Edit ${esc(r.name)}">${esc(state.memDraft ?? r.content)}</textarea>
     <div class="mem-edit-foot"><span class="dim">${r.mtime ? 'Saved only when you press Save. The previous version is kept for Undo.' : 'Creates this file when you press Save.'}</span><button class="btn sm ghost" type="button" data-act="mem-cancel">Cancel</button><button class="btn sm primary" type="button" data-act="mem-save">${icon('check', 'sm')}${r.mtime ? 'Save' : 'Create'}</button></div></div>`;
@@ -5001,7 +5515,7 @@ function memFindHTML() {
   const none = !f.notes.length && !f.convs.length;
   return `<div id="mem-find" class="mem-split"><div class="mem-files">
     ${f.busy ? '<div class="dim">Searching…</div>' : ''}
-    ${none && !f.busy ? `<div class="dim">Nothing found for “${esc(f.q)}”. Try other words or the other language.${state.memSearch?.on ? '' : ' Conversations are searched once Session search is connected.'}</div>` : ''}
+    ${none && !f.busy ? `<div class="dim">Nothing found for “${esc(f.q)}”. Try other words or the other language.${state.memSearch?.on ? '' : ' Past conversations are searched once shared memory is on.'}</div>` : ''}
     ${f.notes.length ? `<div class="mem-cap">Notes · ${f.notes.length}</div>${notes}` : ''}
     ${f.convs.length ? `<div class="mem-cap">Conversations · ${f.convs.length}</div>${convs}` : ''}
   </div>${memReaderHTML()}</div>`;
@@ -5009,7 +5523,7 @@ function memFindHTML() {
 async function loadMemoryOverview() {
   try { state.memOverview = await api('/api/memory/overview'); } catch { return; }
   state.memAll = null; state.memFolders = null; state.memGeneral = null; state.memUnfiled = null;
-  const el = $('#mem-body'); if (el && state.route === 'memory' && libraryView === 'files') { const y = $('.mem-files')?.scrollTop || 0; el.innerHTML = memBodyHTML(); const f = $('.mem-files'); if (f) f.scrollTop = y; }
+  const el = $('#mem-body'); if (el && state.route === 'memory' && libraryView === 'files' && state.memMode !== 'map') { const y = $('.mem-files')?.scrollTop || 0; el.innerHTML = memBodyHTML(); const f = $('.mem-files'); if (f) f.scrollTop = y; }
 }
 /** Tarama durumu (aramanın yanında; model kullanılmaz) */
 function libraryStatusHTML(){
@@ -5018,9 +5532,9 @@ function libraryStatusHTML(){
  return j.running?'<span>checking files…</span>':`<span title="AI Office checks memory files every 10 minutes; no model is used">checked ${data.refreshed_at?ago(data.refreshed_at):'never'}</span> <button class="link-btn" type="button" data-act="library-refresh">Rescan</button>${j.errors?.length?` · <span class="lib-warning">${j.errors.length} issues</span>`:''}`;
 }
 /** Dosyanın projesi etiket olarak (bulunduğu klasörden; elle seçilmez) */
-const libraryScopeName = (scope) => (scope === 'general' ? 'General' : scope === 'unassigned' ? 'Not in a project' : state.library?.projects?.find((p) => p.id === scope)?.name || 'Not in a project');
+const libraryScopeName = (scope) => (scope === 'general' ? 'Shared rules' : scope === 'unassigned' ? 'Not in a project' : state.library?.projects?.find((p) => p.id === scope)?.name || 'Not in a project');
 function paintLibrary(){
- if(state.route!=='memory'||libraryView!=='files'||!state.memOverview)return;
+ if(state.route!=='memory'||libraryView!=='files'||state.memMode==='map'||!state.memOverview)return;
  const el=$('#mem-main');if(el&&(libraryFilters.q.trim()||!$('#mem-detail')))el.innerHTML=memMainHTML();
 }
 async function loadLibrary(){const request=++libraryRequest;try{const data=await api(`/api/library?${new URLSearchParams(libraryFilters)}`);if(request!==libraryRequest)return;state.library=data;state.libraryError=null;state.libraryUnavailable=false;paintLibrary();if(data.job.running)watchLibrary();}catch(e){if(request!==libraryRequest)return;state.libraryUnavailable=e.status===404;state.libraryError=e.status===404?'The running server needs a restart: run ai-office restart, then reload this page. Restarting closes running sessions but preserves their records.':e.message;paintLibrary();}}
@@ -5033,7 +5547,10 @@ function renderLibraryReader(raw,line=0){if(!libraryOpened)return;const body=$('
 function downloadLibraryText(name,content){const url=URL.createObjectURL(new Blob([content],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 // ---------- Başlat ----------
+// Uygulama en son bakılan sayfayla açılır; Settings ve Guide açılış sayfası olmaz (Home açılır)
+const START_ROUTES = ['home', 'warroom', 'grid', 'memory', 'skills', 'todo'];
 async function start() {
+  sessionStorage.removeItem('aio-out');
   $('#login').hidden = true; $('#app').hidden = false;
   const h = location.hash.slice(1);
   const em = EMBED && h.match(/^session-([\w-]+)$/);
@@ -5045,8 +5562,9 @@ async function start() {
   if (m) go('session', { session: m[1], replace: true });
   else if (cm) go('compare', { compare: cm[1], replace: true });
   else if (pm) go('project', { project: pm[1], replace: true });
-  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : store.get('aio-route')) || 'office', { replace: true }); // telefonda uygulama War Room ile açılır
+  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : START_ROUTES.includes(store.get('aio-route')) && store.get('aio-route')) || 'home', { replace: true }); // telefonda uygulama War Room ile açılır
   boardStream();
+  if (!state.data?.settings?.welcomed) sheetWelcome();
   // Model listelerini önceden al: yeni oturum penceresi beklemeden açılsın
   for (const a of state.data?.accounts || []) if (a.enabled) getModels(a.id);
 }
@@ -5055,14 +5573,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
 // Sekmeye dönünce açık olan oturum görülmüş olur (arka plandayken gelen cevaplar o ana kadar "New reply" kalır)
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; const id = state.route === 'session' ? state.sessionId : state.wrOpen; if (id) markSeen(id); });
 
-// QR ile bağlanma (Settings → Hosts & Devices): adres #pair=<kod> ile açıldıysa kod bu cihaza ait bir anahtarla değişir.
-// Sekme zaten açıkken link açılırsa sayfa yenilenmez, sadece adresin # kısmı değişir: onu da yakala.
+// Cihaz bağlama (Settings → Hosts & Devices → Connect a device): adres #pair=<kod> ile açıldıysa ya da kod giriş ekranında yazıldıysa
+// kod bu cihaza ait bir anahtarla değişir. Sekme zaten açıkken link açılırsa sayfa yenilenmez, sadece adresin # kısmı değişir: onu da yakala.
 const pairCode = () => (EMBED ? null : location.hash.match(/^#pair=([\w-]+)$/)?.[1]);
 async function pairDevice(code) {
   history.replaceState(null, '', location.pathname + location.search); // kod adres çubuğunda ve geçmişte kalmasın
   const had = !!state.data;
   try {
-    const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, touch: navigator.maxTouchPoints > 1 }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.token) throw new Error(d.error || 'Could not connect this device.');
     state.token = d.token; store.set('aio-token', d.token);
@@ -5072,14 +5590,15 @@ async function pairDevice(code) {
   } catch (e) {
     // Zaten giriş yapılmışsa eski anahtarla devam; değilse giriş ekranında nedeni
     if (state.token) { if (!had) api('/api/ping').then(start).catch(() => logout()); toast(e.message, false); return; }
-    logout();
+    logout({ manual: true }); // bu Mac'te kendiliğinden girip hatayı gizlemesin
+    sessionStorage.removeItem('aio-out');
     const er = $('#login-error'); er.textContent = e.message; er.hidden = false;
   }
 }
 window.addEventListener('hashchange', () => { const c = pairCode(); if (c) pairDevice(c); });
 if (pairCode()) pairDevice(pairCode());
 else if (state.token) api('/api/ping').then(start).catch(() => logout());
-else logout();
+else logout(); // bu Mac'teyse anahtar sormadan girer (signInHere)
 
 // ---------- Ana ekran uygulamasında (iOS, tarayıcı çubuğu yok) uygulamanın kendi adresindeki bağlantılar ----------
 // Uygulamanın içinde açılınca geri dönülemiyordu (taslak PNG'ler, oturum dosyaları, önizlemeler): üstünde Kapat olan görüntüleyicide açılır.

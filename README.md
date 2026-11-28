@@ -11,7 +11,7 @@ Requirements: a Mac (Apple Silicon or Intel) with Node.js 22.13 or newer. Tailsc
 - Projects, pins, archive and full-text search across every session
 - Move a session's context to another model or account
 - Approve Claude Code actions from your phone; continue any session in Terminal and back
-- **Memory:** shows what the assistants keep in their own files (Claude Code's per-folder memory, `CLAUDE.md`, `AGENTS.md`), per project and searchable. AI Office keeps no memory of its own and adds nothing to sessions. *Sync project memory* merges a project's folders into its main folder in a session you watch. Conversation search is a separate, opt-in view.
+- **Memory:** shows what the assistants keep in their own files (Claude Code's per-folder memory, `CLAUDE.md`, `AGENTS.md`), per project and searchable. AI Office keeps no memory of its own and adds nothing to sessions. Memory → *What memory does* explains its three tools: *Shared memory* (one memory for all your AI tools: Claude Code and Codex search your earlier work from any folder; the welcome window turns it on unless you untick it, and `ai-office uninstall` removes it), *Merge project memory* (a project's folders' notes come together in its main folder, in a session you watch) and *Create shared rules* (rules for all your work in one file every session reads). *Memory Graph* (next to Memory Files) maps your work into areas, systems, decisions and open work with their sources; a model builds it only when you press Build, from your notes and, with shared memory on, recent conversations (secrets masked), and the result stays on this Mac until you refresh or clear it. Conversation search is a separate, opt-in view.
 - **Previews:** open a local dev server (Vite, Next…) on your phone, or stop it
 - **Background:** see what runs on your Mac (tasks Claude Code left running, other Claude Code / Codex windows, scheduled jobs, services) and stop it
 - Open files a session wrote (HTML, images, PDF) and open a project folder in VS Code or Terminal
@@ -81,7 +81,7 @@ Check: the command ends without `ERR!` lines and a `node_modules` folder exists.
 Check: it prints `AI Office is running at http://localhost:4320`. It installs a login service that starts AI Office when the Mac starts and restarts it if it stops. Logs go to `~/.ai-office/server.log` (`ai-office logs`).
 `ai-office` finds a suitable Node.js on its own (nvm's newest or Homebrew's node@22), so it works even if your terminal's default `node` is older.
 
-Open **http://localhost:4320** and paste the sign-in key:
+Open **http://localhost:4320**. On this Mac it opens without a key. Other devices connect with a code (step 6); the sign-in key is for recovery and scripts:
 
 ```bash
 ai-office token
@@ -99,7 +99,7 @@ ai-office status            # running? if it is down, shows why (the last lines 
 ai-office restart           # bring it back after it went down
 ai-office update            # get the latest version (see Updating)
 ai-office doctor            # check what is missing
-ai-office uninstall         # remove the service (data is kept)
+ai-office uninstall         # remove the service and shared memory from Claude Code / Codex (data is kept)
 ```
 
 If port 4320 is taken: `PORT=4321 ai-office start`. Restarting ends the sessions that are running at that moment; they can be continued afterwards.
@@ -145,7 +145,7 @@ Tailscale puts your Mac and phone on a private network. AI Office only listens o
    /Applications/Tailscale.app/Contents/MacOS/Tailscale status      # the phone appears in the list
    ```
 4. **Restart AI Office** (`ai-office restart`). The log now also shows `ai-office: http://100.x.y.z:4320`. (If Tailscale started after AI Office, it is picked up within 30 seconds anyway.)
-5. **On the phone,** open `http://100.x.y.z:4320` (your Mac's Tailscale address) and paste the sign-in key. With MagicDNS on, `http://<mac-name>:4320` works too.
+5. **In AI Office,** open **Settings → Hosts & Devices → Connect a device**. On the phone, scan the QR code with the camera and tap the link. On a tablet or another computer, open `http://100.x.y.z:4320` (your Mac's Tailscale address; with MagicDNS on, `http://<mac-name>:4320` works too) and type the 8-character code.
 6. **iPhone:** Share → **Add to Home Screen** to use it like an app. Android: browser menu → **Add to Home screen**.
 
 If the phone cannot connect:
@@ -154,11 +154,11 @@ If the phone cannot connect:
 - Use the IP address, not the name, unless MagicDNS is on (Tailscale admin → DNS) and "Use Tailscale DNS" is on in the phone app.
 - "via DERP" in `tailscale status` is fine; it is a relay and only a little slower.
 
-**Easier on the phone:** in the app, **Settings → Hosts & Devices → Connect a phone** shows a QR code; scan it with the phone's camera instead of typing the key.
+**When the Mac is not with you:** a device that is already connected can connect another one: open **Connect a device** on your phone and type its code on the new computer. With no connected device at hand, sign in with the key (*Sign in with the key instead*); keep a copy in a password manager. Settings shows which device added which.
 
 **Do not** expose AI Office to the internet (no Tailscale Funnel, no public tunnel, no port forwarding). Anyone with the sign-in key could run commands on the Mac through Claude Code.
 
-**Shared tailnet (a team):** everyone on the same tailnet can reach your Mac's address; only the sign-in key keeps them out. Ask your Tailscale admin to limit port 4320 to each person's own devices, for example with an ACL rule using `autogroup:self`.
+**Shared tailnet (a team):** everyone on the same tailnet can reach your Mac's address; only device keys and the sign-in key keep them out. Ask your Tailscale admin to limit port 4320 to each person's own devices, for example with an ACL rule using `autogroup:self`.
 
 ### 7. Done
 
@@ -225,6 +225,7 @@ The service restarts on its own after a crash. It stays down when it cannot star
 | `PORT` | `4320` | Port for the web app |
 | `AI_OFFICE_HOME` | `~/.ai-office` | Database, sign-in key, logs and extra account folders |
 | `TAILSCALE_IP` | detected | Set it if the Tailscale address is not found automatically |
+| `AI_OFFICE_TELEMETRY` | on | `0` turns off anonymous usage stats (`DO_NOT_TRACK=1` does too); see *Usage statistics* |
 
 In the app, **Settings** can set an optional projects folder: new projects get a folder inside it, and sessions started there are sorted into the matching project. Each project can also have its own folder and more places (folders or repositories, optionally a branch prefix).
 
@@ -232,16 +233,29 @@ AI Office also lists Claude Code and Codex sessions you started elsewhere (Termi
 
 ## Security notes
 
-- Every API call needs the sign-in key. Keep `~/.ai-office/token` private. **Settings → Security → Change sign-in key** makes a new one: connected phones and open file links stop working, this browser stays signed in. A connected phone not used for 30 days is signed out.
+- Every API call needs the sign-in key or a device key. Keep `~/.ai-office/token` private. **Settings → Security** shows it on this Mac (hidden until *Show*; *Copy*); connected devices cannot see it (`GET /api/token` refuses device keys). **Change sign-in key** makes a new one: connected devices and open file links stop working, this browser stays signed in. A connected device not used for 30 days is signed out.
+- **On this Mac** the browser gets the sign-in key by itself (`POST /api/local-key`), only when the request comes from this Mac (localhost or the Mac's own address), from AI Office's own page (`Origin`), without proxy headers (a local tunnel or Tailscale Serve would be refused), and from a program owned by the macOS user running AI Office (checked with `lsof`; other users on a shared Mac get the sign-in screen). **Sign out** stops it in that tab.
+- **Device codes** are 8 characters (no 0/O or 1/I), work once and expire after 2 minutes; wrong codes are limited to 20 a minute per address.
 - Your conversations are stored in plain text in `~/.ai-office` (database and backups). The folder is only readable by you, but it is included in Time Machine and cloud backups of your home folder.
 - Claude Code sessions ask before risky actions unless you pick a more permissive mode. ChatGPT (Codex) Code sessions use the selected sandbox and show Approve / Deny cards for requested exceptions. Approvals apply only to the displayed request (additional permission grants last for the current turn); unknown request types are rejected. Chat sessions remain read-only without approvals.
-- **Places** and **Memory** on a project page only read instruction and memory files. AI Office never writes them; *Sync* opens a visible session in the project's main folder where the assistant merges the notes (sources are only read, nothing is committed). *Move context* can add the old model's notes for that folder to the handover message; no file changes.
+- **Places** and **Memory** on a project page only read instruction and memory files. AI Office never writes them; *Merge* opens a visible session in the project's main folder where the assistant merges the notes (sources are only read, nothing is committed). *Move context* can add the old model's notes for that folder to the handover message; no file changes.
 - **Previews** open a small proxy on your Tailscale address only, protected by a secret in the link, for 4 hours or until the dev server stops. Anyone with the link can use the whole dev server during that time; share it only with your own devices.
 - **Memory → Rescan files** discovers Markdown memory files in known project folders, both Claude configuration directories, Codex memory folders and custom account folders. It reads external session metadata only to find working directories; it does not analyze conversations and uses no model. Add a folder or individual Markdown file under *Sources*. Files are canonicalized so symlinked account directories do not duplicate the same file. Open a file to read its last-scan snapshot, view raw Markdown or download it; missing sources keep a labeled cached copy.
 - **Search conversations** is separate. Choose *Refresh conversations* explicitly to index local transcripts; no background conversation scan or analysis runs. Cloud-only Claude chats require importing `conversations.json`.
 - **Background** can stop only tasks Claude Code started and the app's own `com.ocsbase.*` services; it never touches the Claude apps or system processes.
 - **Open** links for session files are signed and expire after 2 hours. They reach the session's folder, or for a file elsewhere its own folder (a file directly in your home folder opens alone); never hidden files or `~/Library`. Everything except images and PDFs opens in a sandbox, so a file cannot reach the app or its sign-in key.
 - Sessions continued in Terminal, VS Code or the desktop app are read back from the provider's own history files; AI Office never writes to them.
+
+## Usage statistics
+
+AI Office sends simple anonymous usage numbers so we can see what is useful and what to improve. It counts what is done, never what is written.
+
+- **Sent:** app version, macOS version and chip; that the app was used that day; which pages and features are used, how often and for how many minutes; which kinds of AI accounts are connected (for example a Claude subscription) and how many; provider, mode and model name of new sessions (unknown model names become `other`); error codes; whether a phone is connected.
+- **Never sent:** messages and replies, file and folder paths, project and repository names, email addresses, account names, API keys, device names.
+- Counts are kept on this Mac (`usage_counts` in the database) and sent about once an hour to PostHog (EU cloud), tied only to a random ID for this install. IP addresses are not used for location.
+- The welcome window (first start) says so. Turn it off in **Settings → Security & privacy**, with `ai-office telemetry off`, or with `AI_OFFICE_TELEMETRY=0` / `DO_NOT_TRACK=1`. Turning it off deletes counts not sent yet. **Show data sent** (or `ai-office telemetry show`) shows exactly what went out; **New ID** starts a new random ID.
+- Off while running from a git checkout, so development use is not counted. `AI_OFFICE_TELEMETRY=1` turns it on there; those events carry `internal: true` so they can be filtered out.
+- Code: `server/telemetry.js` (only listed page, feature, provider and model names are counted).
 
 ## Project layout
 

@@ -13,7 +13,7 @@ const { projectsRepo } = await import('../server/db.js');
 const { saveArchiveRecord } = await import('../server/archive.js');
 const { identifyMessages } = await import('../server/archive-sources.js');
 const { redact, ftsQuery, searchConversations, searchNotes, handleRpc, callTool, mcpStats, mcpGuard, clientOf } = await import('../server/memory-mcp.js');
-const { withRule, hasMemoryRule, MEMORY_RULE } = await import('../server/memory-connect.js');
+const { withRule, hasMemoryRule, MEMORY_RULE, staleConnection } = await import('../server/memory-connect.js');
 
 const proj = projectsRepo.insert({ id: 'p-data', name: 'Data Migration', color: '#000', folder: '/work/data' });
 const rec = (sid, cwd, texts, ts = Date.now() - 3_600_000) => saveArchiveRecord(
@@ -108,4 +108,15 @@ test('client name from the User-Agent', () => {
   assert.equal(clientOf('claude-code/2.1.302 (sdk-ts)'), 'Claude Code');
   assert.equal(clientOf('codex_cli_rs/0.163.0'), 'Codex');
   assert.equal(clientOf(''), null);
+});
+
+test('a connection pointing at an old port is updated with the options already in the files', () => {
+  const t = (tool, on, current, allowed = null) => ({ tool, on, current, allowed });
+  const st = (on, targets, rules = [{ on: false }]) => ({ on, targets, rules });
+  assert.equal(staleConnection(st(false, [t('claude', true, false)])), null, 'not connected: leave it alone');
+  assert.equal(staleConnection(st(true, [t('claude', true, true), t('codex', true, true)])), null, 'up to date');
+  assert.equal(staleConnection(st(true, [t('claude', false, false)])), null, 'removed by hand: not added back');
+  assert.deepEqual(staleConnection(st(true, [t('claude', true, false, true), t('codex', true, true)], [{ on: true, current: false }])), { allow: true, remind: true },
+    'old reminder text still counts as on');
+  assert.deepEqual(staleConnection(st(true, [t('codex', true, false)])), { allow: false, remind: false });
 });

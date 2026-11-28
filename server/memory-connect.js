@@ -134,6 +134,15 @@ export async function setMemoryConnection(on, { port, write, allow = false, remi
   return results;
 }
 
+/**
+ * Bağlıyken adres eskidiyse (port değişti) yeniden bağlanmak için seçenekler, gerek yoksa null. Açılışta çağrılır (git kopyasında değil).
+ * Seçenekler dosyalardan okunur; hatırlatma metni eski sürümdeyse de "açık" sayılır (kapatılmasın).
+ */
+export function staleConnection(st) {
+  if (!st.on || !st.targets.some((t) => t.on && !t.current)) return null;
+  return { allow: st.targets.some((t) => t.tool === 'claude' && t.allowed), remind: st.rules.some((r) => r.on) };
+}
+
 export function memoryConnectionState({ port }) {
   const url = mcpUrl(port);
   const targets = memoryTargets().map((t) => targetState(t, url));

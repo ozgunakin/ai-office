@@ -94,8 +94,9 @@ cmd_start() {
   answering "$p" || { why_down; die "AI Office did not answer yet. Check again with: ai-office status"; }
   echo "AI Office is running at http://localhost:$p"
   local cmd="ai-office"; [ "$BREW" = 1 ] || cmd="$(command -v ai-office || echo "$APP_DIR/bin/ai-office")"
-  echo "Sign in with the key in $DATA_DIR/token (print it with: $cmd token)"
-  echo "On a phone: Settings → Hosts & Devices → Connect a phone"
+  echo "On this Mac it opens without a key: $cmd open"
+  echo "Phone, tablet or another computer: Settings → Hosts & Devices → Connect a device"
+  echo "The sign-in key (recovery, scripts) is in $DATA_DIR/token; print it with: $cmd token"
 }
 
 cmd_stop() {
@@ -219,11 +220,46 @@ cmd_link() {
 }
 
 cmd_uninstall() {
+  # Shared memory: Claude Code ve Codex'teki ai-office kaydını kaldır (yoksa her açılışta bağlanamadı uyarısı verirler). Servis kapanmadan, kendi API'siyle.
+  local p; p="$(port)"
+  if answering "$p" && [ -f "$DATA_DIR/token" ]; then
+    curl -sf -X POST -H "Authorization: Bearer $(cat "$DATA_DIR/token")" -H 'Content-Type: application/json' -d '{"on": false}' \
+      "http://127.0.0.1:$p/api/memory/search-connect" >/dev/null && echo "Shared memory removed from Claude Code and Codex."
+  elif grep -q "127.0.0.1:$p/mcp" "$HOME/.claude.json" "$HOME/.codex/config.toml" 2>/dev/null; then
+    echo "AI Office is not running, so shared memory is still set up in Claude Code / Codex. Remove it with:"
+    echo "  claude mcp remove --scope user ai-office; codex mcp remove ai-office"
+  fi
   launchctl bootout "gui/$UID_/$LABEL" 2>/dev/null || true
   rm -f "$PLIST"
   echo "AI Office service removed. Your data is still in $DATA_DIR."
   [ "$BREW" = 1 ] && echo "To remove the app as well: brew uninstall ai-office"
   return 0
+}
+
+# Anonim kullanım istatistiği (Settings → Security & privacy ile aynı): on | off | status | show
+cmd_telemetry() {
+  local p; p="$(port)"
+  answering "$p" || die "AI Office is not running. Start it with: ai-office start"
+  [ -f "$DATA_DIR/token" ] || die "No sign-in key yet. Start AI Office once: ai-office start"
+  local auth="Authorization: Bearer $(cat "$DATA_DIR/token")" base="http://127.0.0.1:$p/api"
+  case "${1:-status}" in
+    on|off)
+      curl -sf -X PATCH -H "$auth" -H 'Content-Type: application/json' -d "{\"telemetry\": $([ "$1" = on ] && echo true || echo false)}" "$base/settings" >/dev/null || die "Could not change it"
+      [ "$1" = on ] && echo "Anonymous usage stats are on. Thanks!" || echo "Anonymous usage stats are off. Nothing more is sent." ;;
+    status|show)
+      local json; json="$(curl -sf -H "$auth" "$base/telemetry")" || die "Could not read it (is this the AI Office on port $p?)"
+      printf '%s' "$json" | "$(node_bin)" -e '
+        let s = ""; process.stdin.on("data", (c) => s += c).on("end", () => {
+          const t = JSON.parse(s);
+          const why = { env: "off (AI_OFFICE_TELEMETRY=0 or DO_NOT_TRACK on this Mac)", dev: "off (running from a git checkout)", no_token: "off (not set up in this build)", off: "off" };
+          console.log(`Anonymous usage stats: ${t.active ? "on" : why[t.reason] || "off"}`);
+          console.log(`Install ID: ${t.id}`);
+          console.log(`Last sent: ${t.last ? new Date(t.last.at).toLocaleString() : "never"}`);
+          if (process.argv[1] === "show") console.log(JSON.stringify({ last_sent: t.last?.events || [], waiting_to_be_sent: t.pending }, null, 2));
+          else console.log("See exactly what is sent: ai-office telemetry show · Turn off: ai-office telemetry off");
+        });' "${1:-status}" ;;
+    *) die "Usage: ai-office telemetry [on|off|status|show]" ;;
+  esac
 }
 
 cmd_version() { "$(node_bin)" -p "require('$APP_DIR/package.json').version"; }
@@ -243,6 +279,7 @@ ai-office: AI Office on this Mac
   ai-office doctor      check what AI Office needs
   ai-office uninstall   remove the service (your data is kept)
   ai-office link        put ai-office on your PATH (~/.local/bin)
+  ai-office telemetry [on|off|status|show]   anonymous usage stats (also in Settings → Security & privacy)
   ai-office version
 EOF
 }
@@ -259,6 +296,7 @@ case "${1:-help}" in
   doctor) cmd_doctor ;;
   uninstall) cmd_uninstall ;;
   link) cmd_link ;;
+  telemetry) shift; cmd_telemetry "$@" ;;
   version|--version|-v) cmd_version ;;
   help|--help|-h) cmd_help ;;
   *) echo "Unknown command: $1" >&2; cmd_help >&2; exit 1 ;;

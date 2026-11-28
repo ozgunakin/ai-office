@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { readCodexLimits, PROVIDERS } from './accounts.js';
 import { accountsRepo, db, json, now, projectsRepo, sessionsRepo } from './db.js';
 import { broadcastBoard, live } from './live.js';
+import { trackFeature } from './telemetry.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS schedules (
   id               TEXT PRIMARY KEY,
@@ -321,6 +322,7 @@ export async function runSchedule(id, deps, { manual = false, t = now() } = {}) 
       account_id: a.id, mode: sc.mode, cwd: sc.cwd, permission: permissionFor(a.provider, sc.perm), text: sc.prompt,
       project_id: sc.project_id, model: sc.model, title: `${sc.name} · ${fmtDay(t)}`,
     }, { schedule_id: sc.id });
+    trackFeature('schedule_run', { manual });
     schedulesRepo.set(id, { last_run_at: t, last_session_id: r.id, last_status: 'running', last_note: manual ? 'Run by hand' : null, hold_until: null, hold_reason: null });
     changed();
     watch(id, r.id);
@@ -385,6 +387,7 @@ export function scheduleRoutes(app, { wrap, fail, createSession }) {
   app.post('/api/schedules', wrap(async (req, res) => {
     const s = req.body?.restore ? restoreSchedule(req.body.restore) : createSchedule(req.body || {});
     if (!s) throw fail(400, 'Could not restore it');
+    if (!req.body?.restore) trackFeature('schedule_created');
     changed();
     res.json(publicSchedule(s));
   }));

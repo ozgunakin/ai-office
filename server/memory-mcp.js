@@ -73,12 +73,12 @@ function projectByName(v) {
   return all.find((p) => p.id === v) || all.find((p) => foldText(p.name) === f) || all.find((p) => foldText(p.name).includes(f)) || null;
 }
 /** Arşiv kaydının projesi: AI Office oturumuysa onun projesi, değilse klasör kurallarından (oturumlarla aynı kural) */
-function projectOfRecord(r, ctx) {
+export function projectOfRecord(r, ctx) {
   if (r.office_id) { const s = sessionsRepo.get(r.office_id); if (s) return s.project_id || null; }
   return matchPath(r.cwd, null, ctx) || r.project_id || null;
 }
 const projName = (id) => (id ? projectsRepo.get(id)?.name || null : null);
-const sourceLabel = (r) => { try { return JSON.parse(r.sources).map((s) => s.label.split(' · ')[0]).filter((x, i, a) => a.indexOf(x) === i).join(', '); } catch { return r.provider; } };
+export const sourceLabel = (r) => { try { return JSON.parse(r.sources).map((s) => s.label.split(' · ')[0]).filter((x, i, a) => a.indexOf(x) === i).join(', '); } catch { return r.provider; } };
 
 // ---------- Konuşmalar ----------
 /** Mesaj: arşiv kaydının mesaj listesinden id ile (tek kayıt açılır) */

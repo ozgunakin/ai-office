@@ -10,7 +10,7 @@ process.env.HOME = path.join(root, 'home');
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 fs.mkdirSync(process.env.HOME, { recursive: true });
 const { db } = await import('../server/db.js');
-const { askMemory, askPrompt, notesText } = await import('../server/ask-memory.js');
+const { askMemory, askPrompt, notesText, parseSearches, sharedPrompt } = await import('../server/ask-memory.js');
 test.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
 
 const write = (name, text) => { const f = path.join(process.env.HOME, name); fs.writeFileSync(f, text); return f; };
@@ -39,4 +39,21 @@ test('askPrompt: scope, notes, then the question last', () => {
 
 test('askMemory: other providers are refused before any call', async () => {
   await assert.rejects(askMemory({ account: { provider: 'gemini' }, prompt: 'x', onDelta: () => {} }), /Claude and ChatGPT/);
+});
+
+test('shared memory: search words come one per line, cleaned; the question is used when the model gives nothing', () => {
+  assert.deepEqual(parseSearches('1. login redirect\n- "token refresh"\n\nlogin redirect\n', 'q'), ['login redirect', 'token refresh']);
+  assert.deepEqual(parseSearches('', 'what about login?'), ['what about login?']);
+  assert.equal(parseSearches(Array.from({ length: 10 }, (_, i) => `word${i}`).join('\n'), 'q').length, 6);
+});
+
+test('shared memory: the prompt carries what was searched, note and conversation excerpts with their sources, then the question', () => {
+  const p = sharedPrompt({ scopeName: 'the project "Shop"', notes: '', searches: ['login', 'giriş'], question: 'How did we fix login?',
+    notesFiles: [{ path: `${process.env.HOME}/shop/CLAUDE.md`, line: 4, mtime: Date.UTC(2026, 10, 2), snip: 'Token refresh lives in the router guard' }],
+    convs: [{ title: 'Fix login', tool: 'Claude Code', ts: Date.UTC(2026, 10, 12), cwd: `${process.env.HOME}/shop`, text: 'moved refresh into the guard' }] });
+  assert.match(p, /Searched for: login · giriş/);
+  assert.match(p, /### ~\/shop\/CLAUDE.md:4 \(modified 2026-11-02\)/);
+  assert.match(p, /### "Fix login" · Claude Code · 2026-11-12 · ~\/shop/);
+  assert.ok(p.trim().endsWith('Question: How did we fix login?'));
+  assert.match(sharedPrompt({ scopeName: 'x', notes: '', notesFiles: [], convs: [], searches: ['a'], question: 'q' }), /\(nothing found\)/);
 });

@@ -45,6 +45,7 @@ async function main() {
     { name: 'memory', hash: 'memory' },
     { name: 'skills', hash: 'skills' },
     { name: 'settings', hash: 'settings' },
+    { name: 'settings · security', hash: 'connections', after: "document.querySelector('[data-ctab=security]').click()" },
     { name: 'guide', hash: 'guide' },
     // En son 6 oturum (kimin kurulumu olursa olsun çalışır)
     ...sessions.filter((x) => !x.archived).slice(0, 6).map((x) => ({ name: x.title.slice(0, 30), hash: `session-${x.id}` })),

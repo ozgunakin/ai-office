@@ -11,16 +11,17 @@ test('memory page: search in the header, sync shown on the project (no separate 
  assert.match(run('viewMemory()'),/Loading/);
  ctx.state.memOverview=overview();
  const html=run('viewMemory()');
- assert.match(html,/id="library-q"/);assert.match(html,/library-conversations/);assert.ok(!html.includes('library-tab-decisions'));assert.ok(!html.includes('library-extract'));
- assert.ok(!html.includes('mem-needs'));assert.match(html,/data-sync="p"/);assert.match(html,/3 notes in other folders not synced yet/);
+ assert.match(html,/id="library-q"/);assert.ok(!html.includes('library-conversations'),'conversations open from the Shared memory window, not the header');assert.ok(!html.includes('library-tab-decisions'));assert.ok(!html.includes('library-extract'));
+ assert.ok(!html.includes('mem-needs'));assert.match(html,/data-sync="p"/);assert.match(html,/3 notes in other folders not merged yet/);
+ assert.match(html,/What memory does/);assert.match(html,/data-act="mem-merge-pick"/);assert.match(html,/1 project has new notes/);assert.match(html,/Not created yet/);
  assert.match(html,/data-memsel="p"/);assert.match(html,/data-memsel="__unfiled"/);assert.match(html,/Not in a project/);
- assert.match(html,/data-memsel="__all"/);assert.match(html,/data-memsel="__general"[^>]*>.*No general rules yet/s);assert.ok(!/brief/i.test(html));
+ assert.match(html,/data-memsel="__all"/);assert.match(html,/data-memsel="__general"[^>]*>.*No shared rules yet/s);assert.ok(!/brief/i.test(html));
 });
-test('General shows the general rules files, offers to collect them, and says when none exist',()=>{
+test('Shared rules shows the shared rules files, offers to create them, and says when none exist',()=>{
  ctx.state.memOverview=overview();ctx.state.memSel='__general';ctx.state.memRead=null;
  ctx.state.memGeneral={general:[{tool:'Claude',path:'/Users/x/.claude/CLAUDE.md',exists:false},{tool:'Codex',path:'/Users/x/.codex/AGENTS.md',exists:true,mtime:1}],home:null,collected_at:null};
  const html=run('memDetailHTML()');assert.match(html,/data-act="collect"/);assert.match(html,/data-memcreate=/);assert.match(html,/data-memfile="\/Users\/x\/.codex\/AGENTS.md"/);
- ctx.state.memGeneral.general[1].exists=false;assert.match(run('memDetailHTML()'),/No general rules yet/);
+ ctx.state.memGeneral.general[1].exists=false;assert.match(run('memDetailHTML()'),/No shared rules yet/);
 });
 test('a project without a main folder offers to pick one instead of Sync',()=>{
  ctx.state.memOverview=overview();ctx.state.memSel='q';

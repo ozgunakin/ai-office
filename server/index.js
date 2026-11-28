@@ -21,18 +21,19 @@ import { activeRuns, runRoutes } from './run.js';
 import { fileLinks, VIEWABLE } from './files.js';
 import { cleanupUploads, dropUpload, getUpload, MAX_UPLOAD, saveUpload, takeUploads } from './attachments.js';
 import { chooseOnMac, isLocalRequest, listFolders, makeFolder } from './folders.js';
-import { completePairing, deviceFor, devicesRepo, pairingState, startPairing } from './devices.js';
+import { completePairing, deviceFor, devicesRepo, localSignInGuard, pairingState, samePeerUser, startPairing } from './devices.js';
 import { tokenUsage } from './tokens.js';
 import { isSkillFile, registerSkillRoutes } from './skills.js';
 import { discoverExternal, mergedEvents } from './external.js';
 import { listServices, scanBackground, serviceControl, stopDevServer, stopTask } from './background.js';
 import { libraryList, libraryDetail, librarySources, libraryJob, startLibraryRefresh, stopLibraryRefresh, addLibrarySource, removeLibrarySource } from './library.js';
 import { archiveOverview, archiveDetail, archiveJob, startArchiveJob, importArchive, stopArchiveJob, assignArchiveProject, archiveHistory, quickSync } from './archive.js';
-import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, startMemorySync } from './memory-mcp.js';
-import { memoryConnectionState, setMemoryConnection, setMemoryOptions } from './memory-connect.js';
+import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, memoryOn, projectOfRecord, redact, searchConversations, searchNotes, sourceLabel, startMemorySync } from './memory-mcp.js';
+import { GRAPH_SYSTEM, cleanGraph, convParts, extractJson, graphInput } from './memory-graph.js';
+import { memoryConnectionState, setMemoryConnection, setMemoryOptions, staleConnection } from './memory-connect.js';
 import { applyProjects, suggestProjects, undoProjects } from './organize.js';
 import { detectSetup, setupPrompt } from './setup.js';
-import { ASK_PROVIDERS, askMemory, askPrompt, notesText } from './ask-memory.js';
+import { ASK_PROVIDERS, KEYWORDS_SYSTEM, SHARED_SYSTEM, askMemory, askPrompt, notesText, parseSearches, sharedPrompt } from './ask-memory.js';
 import { annotateRunning, assignProjects, canAutoPlace, dismissPlace, instructionHealth, placeOf, placesRepo, matchPath, ruleSuggestion, rulesContext, scanSessions, scanState, slug, unsortedPlaces, folderSuggestions } from './places.js';
 import { hasWork, repoRoot, repoState } from './gitstate.js';
 import { registerChanges } from './changes.js';
@@ -41,6 +42,7 @@ import { DONE_DAYS, todosRepo } from './todos.js';
 import { queueInfo, queueRoutes, queueStopped } from './queue.js';
 import { backgroundSchedules, scheduleRoutes } from './schedules.js';
 import { mountCompare } from './compare.js';
+import { markWelcomed, resetInstallId, setTelemetry, startTelemetry, telemetryInfo, telemetryState, trackError, trackFeature, trackPage, trackSession } from './telemetry.js';
 import { parseLater, addLater, removeLater, hasRule, ruleCurrent, addRule, removeRule, LATER_RULE } from './later.js';
 import { allMemory, carryFor, folderMemory, collectPrompt, isMemoryFile, projectMemory, syncPrompt, unfiledMemory } from './project-memory.js';
 import { CHAT_DIR, CLAUDE_MODES, ClaudeLive, claudeModels, importClaudeHistory, listClaudeCodeSessions } from './runners/claude.js';
@@ -49,6 +51,8 @@ import { GEMINI_MODES, GeminiLive, geminiModels } from './runners/gemini.js';
 import { KIMI_MODES, KimiLive, kimiModels } from './runners/kimi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Git kopyasından çalışıyor (geliştirme): Claude Code / Codex'teki shared memory bağlantısına kendiliğinden dokunulmaz (asıl AI Office'in bağlantısı bozulmasın)
+const FROM_GIT = fs.existsSync(path.join(__dirname, '..', '.git'));
 const PORT = Number(process.env.PORT || 4320);
 const execFileP = promisify(execFile);
 /** Bu Mac'in sahibinin görünen adı (macOS tam adı; yoksa kullanıcı adı) — menünün altında gösterilir */
@@ -104,7 +108,15 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 const files = fileLinks(() => crypto.createHmac('sha256', TOKEN).update('aio-files-v1').digest());
 app.get('/files/:token/*', files.serve((id) => sessionsRepo.get(id)));
 
-// Telefonu bağlama: QR'daki tek kullanımlık kod cihaza ait bir anahtarla değişir (giriş gerektirmez; kod 2 dakika geçerli, bir kez kullanılır)
+// Bu Mac'te açılan tarayıcı anahtar sormadan girer: ana anahtarı buradan alır. Şartlar localSignInGuard ve samePeerUser'da (devices.js).
+app.post('/api/local-key', async (req, res) => {
+  const bad = localSignInGuard({ local: isLocalRequest(req), host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'], headers: req.headers });
+  if (bad) return res.status(bad[0]).json({ error: bad[1] });
+  if (!(await samePeerUser(req.socket?.remoteAddress, req.socket?.remotePort))) return res.status(403).json({ error: 'Only for the Mac user running AI Office' });
+  res.json({ token: TOKEN });
+});
+
+// Cihaz bağlama: QR'daki ya da elle yazılan tek kullanımlık kod cihaza ait bir anahtarla değişir (giriş gerektirmez; kod 2 dakika geçerli, bir kez kullanılır)
 // Hatalı deneme sınırı adres başına (tek sayaç olsaydı ağdaki biri herkesin eşleştirmesini kilitleyebilirdi)
 const pairFails = new Map();
 app.post('/api/pair', (req, res) => {
@@ -112,8 +124,9 @@ app.post('/api/pair', (req, res) => {
   let f = pairFails.get(ip);
   if (!f || Date.now() - f.since > 60_000) { f = { n: 0, since: Date.now() }; pairFails.set(ip, f); }
   if (f.n >= 20) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
-  const r = completePairing(req.body?.code, req.headers['user-agent']);
-  if (!r) { f.n++; return res.status(400).json({ error: 'This code has expired or was already used. Show a new QR code on your Mac.' }); }
+  const r = completePairing(req.body?.code, req.headers['user-agent'], { touch: req.body?.touch === true });
+  if (!r) { f.n++; return res.status(400).json({ error: 'That code did not work. It may be mistyped, expired (2 minutes) or already used. Make a new one under Connect a device.' }); }
+  trackFeature('phone_paired');
   res.json({ token: r.token });
 });
 
@@ -131,6 +144,12 @@ app.use('/api', (req, res, next) => {
 });
 // Giriş anahtarını değiştir: eski anahtar, bağlı telefonlar ve dosya linkleri geçersiz olur; bu tarayıcı yeni anahtarla devam eder.
 // Sadece ana anahtarla (telefon anahtarıyla değil).
+// Ana anahtarı göster (Settings → Security): sadece ana anahtarla gelen tarayıcıya (bu Mac). Bağlı cihaz göremez;
+// görebilseydi cihazı kaldırmak yetmezdi, anahtar da değiştirilmeliydi.
+app.get('/api/token', (req, res) => {
+  if (req.device) return res.status(403).json({ error: 'The sign-in key is shown only on your Mac.' });
+  res.json({ token: TOKEN });
+});
 app.post('/api/token/rotate', (req, res) => {
   if (req.device) return res.status(403).json({ error: 'Change the key from your Mac, not from a connected phone.' });
   const next = crypto.randomBytes(24).toString('base64url');
@@ -142,6 +161,7 @@ app.post('/api/token/rotate', (req, res) => {
 
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
   console.error(e);
+  trackError(e);
   res.status(e.status || 500).json({ error: String(e?.message || e) });
 });
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -289,11 +309,13 @@ app.get('/api/ping', (req, res) => res.json({ ok: true, host: os.hostname() }));
 // ---------- Cihazlar (Settings → Devices) ----------
 app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!TS_IP }));
 app.post('/api/devices/pair', wrap(async (req, res) => {
-  if (!TS_IP) throw fail(409, 'Tailscale is not connected on this Mac, so your phone cannot reach it. Turn Tailscale on and try again.');
-  const { code, expires } = startPairing();
+  if (!TS_IP) throw fail(409, 'Tailscale is not connected on this Mac, so other devices cannot reach it. Turn Tailscale on and try again.');
+  // Kim ekledi (Settings → Devices'ta görünür): bağlı bir cihaz, bu Mac ya da ana anahtarla giren bir tarayıcı
+  const by = req.device ? devicesRepo.get(req.device)?.name || 'device' : isLocalRequest(req) ? 'mac' : 'key';
+  const { code, expires } = startPairing({ by });
   const url = `http://${TS_IP}:${PORT}/#pair=${code}`;
   const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#0f172a', light: '#ffffff' } });
-  res.json({ code, url, expires, svg });
+  res.json({ code, url, address: `http://${TS_IP}:${PORT}`, expires, svg });
 }));
 app.get('/api/devices/pair/:code', (req, res) => res.json(pairingState(req.params.code)));
 app.delete('/api/devices/:id', (req, res) => {
@@ -426,13 +448,24 @@ app.get('/api/accounts/:id/login', wrap(async (req, res) => {
 // Ayarlar
 function publicSettings() {
   const st = settingsRepo.all();
-  return { work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null };
+  return {
+    work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null, telemetry: telemetryState(),
+    // Hoş geldin penceresi bir kez (telemetri notlu eski pencereyi görenler de görmüş sayılır)
+    welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1',
+    from_git: FROM_GIT,
+  };
 }
 app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));
 app.patch('/api/settings', wrap(async (req, res) => {
   if ('work_dir' in (req.body || {})) { settingsRepo.set('work_dir', expandPath(req.body.work_dir, 'Projects folder')); reassign(); }
+  if ('telemetry' in (req.body || {})) setTelemetry(!!req.body.telemetry);
+  if (req.body?.telemetry_welcomed || req.body?.welcomed) { settingsRepo.set('welcomed', '1'); markWelcomed(); }
   res.json(publicSettings());
 }));
+// Anonim kullanım istatistiği (bkz. telemetry.js): Settings → Security & privacy ve arayüzün sayfa sayacı
+app.get('/api/telemetry', (req, res) => res.json(telemetryInfo()));
+app.post('/api/telemetry/reset-id', (req, res) => { resetInstallId(); res.json(telemetryInfo()); });
+app.post('/api/usage', (req, res) => { trackPage(String(req.body?.page || ''), { minute: !!req.body?.minute, phone: !!req.device }); res.status(204).end(); });
 
 // Mesaja eklenen dosyalar (resim, PDF): önce yüklenir, mesajla id'leri gelir; bkz. attachments.js
 app.post('/api/uploads', express.raw({ type: () => true, limit: MAX_UPLOAD }), wrap(async (req, res) => {
@@ -726,6 +759,61 @@ app.get('/api/memory/overview', wrap(async (req, res) => {
   });
   res.json({ general, projects });
 }));
+// Memory Graph (bkz. memory-graph.js): kullanıcı Build / Refresh'e basınca tek model çağrısı; arka planda görev olarak sürer (sayfadan ayrılınca kesilmez).
+// Sonuç settings'te saklanır (memory_graph); Clear siler. Girdi: not dosyaları her zaman, konuşmalar sadece Shared memory açıkken.
+const graphJob = { running: false, status: '', started: null, error: null };
+function graphSources() {
+  const home = os.homedir(), projects = projectsRepo.list().filter((p) => !p.archived_at), seen = new Set(), notes = [];
+  const read = (f, project, label) => {
+    if (!f?.path || seen.has(f.path)) return; seen.add(f.path);
+    let text = ''; try { text = fs.readFileSync(f.path, 'utf8').slice(0, 20_000); } catch { return; }
+    if (text.trim()) notes.push({ path: f.path, label: label || f.path.replace(home, '~'), text, mtime: f.mtime || null, project });
+  };
+  for (const g of GENERAL_NOTES()) { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } if (st) read({ path: g.path, mtime: Math.round(st.mtimeMs) }, null, `${g.path.replace(home, '~')} (shared rules)`); }
+  for (const p of projects) for (const f of memView(p).folders) for (const x of [...f.instr, ...f.claude]) read(x, p.name);
+  for (const f of unfiled()) for (const x of [...f.instr, ...f.claude]) read(x, null);
+  notes.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  let convs = [];
+  if (memoryOn()) {
+    const ctx = rulesContext();
+    convs = db.prepare('SELECT id, provider, title, cwd, project_id, office_id, sources, messages, updated_at FROM archive_sessions ORDER BY updated_at DESC LIMIT 200').all()
+      .map((r) => ({ id: r.id, office_id: r.office_id, title: r.title, tool: sourceLabel(r).split(', ')[0], cwd: r.cwd, updated_at: r.updated_at, project: projectsRepo.get(projectOfRecord(r, ctx))?.name || null, ...convParts(r.messages) }));
+  }
+  return graphInput({ notes, convs, projects: projects.map((p) => p.name), redact, home });
+}
+const storedGraph = () => { try { return JSON.parse(settingsRepo.all().memory_graph || 'null'); } catch { return null; } };
+app.get('/api/memory/graph', wrap(async (req, res) => {
+  const g = storedGraph();
+  const archive = db.prepare('SELECT count(*) n FROM archive_sessions WHERE updated_at > ?').get(g?.built_at || 0).n;
+  res.json({ graph: g, shared: memoryOn(), new_since: g && memoryOn() ? archive : 0, job: graphJob });
+}));
+// Kurmadan önce: ne okunacağı ve yaklaşık boyut (model çağrılmaz)
+app.get('/api/memory/graph/estimate', wrap(async (req, res) => { const { counts } = graphSources(); res.json({ ...counts, tokens: Math.round(counts.chars / 3.5) + 2500 }); }));
+app.post('/api/memory/graph/build', wrap(async (req, res) => {
+  if (graphJob.running) throw fail(409, 'The map is already being built');
+  const a = accountsRepo.get(req.body?.account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  if (!ASK_PROVIDERS.includes(a.provider)) throw fail(400, 'Memory Graph works with Claude and ChatGPT accounts for now');
+  const model = pickedModel(req.body?.model);
+  Object.assign(graphJob, { running: true, status: 'Reading your notes and conversations…', started: Date.now(), error: null });
+  res.json(graphJob);
+  (async () => {
+    try {
+      const input = graphSources();
+      if (!input.counts.notes && !input.counts.conversations) throw new Error('There is nothing to map yet: no notes, and shared memory is off');
+      // Hesabın adı değil model adı ("Adin.ai" gibi bir hesap adı şirkete soruluyormuş gibi okunur)
+      const who = `${{ claude: 'Claude', openai: 'ChatGPT' }[a.provider] || a.provider}${model ? ` ${model.replace(/^claude-/, '').replace(/^\w/, (c) => c.toUpperCase())}` : ''}`;
+      graphJob.status = `Asking ${who} to map ${input.counts.notes} notes${input.counts.conversations ? ` and ${input.counts.conversations} conversations` : ''}…`;
+      const r = await askMemory({ account: a, model, prompt: input.prompt, system: GRAPH_SYSTEM });
+      graphJob.status = 'Checking the map…';
+      const graph = cleanGraph(extractJson(r.text), input.sources, projectsRepo.list().map((p) => p.name));
+      settingsRepo.set('memory_graph', JSON.stringify({ ...graph, built_at: Date.now(), account: a.label, provider: a.provider, model: model || null, counts: input.counts, cost: r.cost || 0 }));
+      trackFeature('memory_graph', { provider: a.provider });
+    } catch (e) { console.error('memory graph:', e.message); graphJob.error = String(e?.message || e); }
+    graphJob.running = false; graphJob.status = '';
+  })();
+}));
+app.delete('/api/memory/graph', wrap(async (req, res) => { settingsRepo.set('memory_graph', ''); res.json({ ok: true }); }));
 // Hiçbir projeye bağlı olmayan, hafızası olan klasörler (Memory → Not in a project). Sadece okuma.
 const unfiled = () => { const ctx = rulesContext(); return unfiledMemory((dir) => !!matchPath(dir, null, ctx)); };
 app.get('/api/memory/unfiled', wrap(async (req, res) => res.json(unfiled())));
@@ -790,8 +878,10 @@ function askScope(scope) {
   return { name, files: files.filter((f) => f?.path && !seen.has(f.path) && seen.add(f.path)) };
 }
 /**
- * "Ask memory": seçilen kapsamın not dosyalarına soru; oturum açılmaz, dosya yazılmaz. Cevap satır başına bir JSON olarak akar:
- * {t:'start', files} · {t:'delta', text} · {t:'done', cost} · {t:'error', error}. İstemci bağlantıyı kapatırsa model çağrısı kesilir.
+ * "Ask memory": hafızaya soru; oturum açılmaz, dosya yazılmaz. Cevap satır başına bir JSON olarak akar:
+ * {t:'start', mode, files} · {t:'status', text} · {t:'sources', items} · {t:'delta', text} · {t:'done', cost} · {t:'error', error}.
+ * mode 'notes': Shared memory kapalı, kapsamın notlarının tamamı modele. mode 'shared': açık (konuşmalar kopyalanıyor), önce arama (bkz. askShared).
+ * İstemci bağlantıyı kapatırsa model çağrısı kesilir.
  */
 app.post('/api/memory/ask', wrap(async (req, res) => {
   const question = String(req.body?.question || '').trim().slice(0, 4000);
@@ -799,23 +889,59 @@ app.post('/api/memory/ask', wrap(async (req, res) => {
   const a = accountsRepo.get(req.body?.account_id);
   if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
   if (!ASK_PROVIDERS.includes(a.provider)) throw fail(400, 'Ask memory works with Claude and ChatGPT accounts for now');
-  const { name, files } = askScope(String(req.body?.scope || 'all'));
+  const scope = String(req.body?.scope || 'all');
+  const { name, files } = askScope(scope);
   const notes = notesText(files);
-  if (!notes.count) throw fail(400, 'No notes here yet');
+  const shared = memoryOn();
+  if (!shared && !notes.count) throw fail(400, 'No notes here yet');
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   const out = (o) => { if (!res.writableEnded) res.write(`${JSON.stringify(o)}\n`); };
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableFinished) ac.abort(); });
-  out({ t: 'start', files: notes.count });
+  out({ t: 'start', mode: shared ? 'shared' : 'notes', files: notes.count });
   try {
-    const r = await askMemory({ account: a, model: pickedModel(req.body?.model), prompt: askPrompt(name, notes.text, question), onDelta: (text) => out({ t: 'delta', text }), signal: ac.signal });
-    out({ t: 'done', cost: r.cost });
+    const model = pickedModel(req.body?.model);
+    const asked = shared ? await askShared({ a, model, scope, name, notes, question, out, signal: ac.signal }) : { prompt: askPrompt(name, notes.text, question), cost: 0 };
+    const r = await askMemory({ account: a, model, prompt: asked.prompt, system: shared ? SHARED_SYSTEM : undefined, onDelta: (text) => out({ t: 'delta', text }), signal: ac.signal });
+    out({ t: 'done', cost: r.cost + asked.cost });
+    trackFeature('ask_memory', { provider: a.provider });
   } catch (e) {
     if (!ac.signal.aborted) { console.error(e); out({ t: 'error', error: String(e?.message || e) }); }
   }
   res.end();
 }));
+/**
+ * Shared memory yolu: sorudan arama kelimeleri (küçük çağrı), sonra MCP'nin search_memory'siyle aynı arama (notlar + konuşmalar),
+ * konuşmalarda isabetin çevresi okunur. Kapsam küçükse (tek proje / General) onun notları da tam verilir. Kaynaklar istemciye ayrıca gider.
+ */
+const ASK_FULL_NOTES = 60_000, ASK_CONV_CHARS = 4000;
+async function askShared({ a, model, scope, name, notes, question, out, signal }) {
+  out({ t: 'status', text: 'Picking search words…' });
+  const kw = await askMemory({ account: a, model, prompt: question, system: KEYWORDS_SYSTEM, signal });
+  const searches = parseSearches(kw.text, question);
+  out({ t: 'status', text: `Searching notes and past conversations: ${searches.join(' · ')}` });
+  await Promise.race([quickSync(), new Promise((r) => setTimeout(r, 1500))]); // yeni konuşmalar da girsin (en çok 1,5 sn beklenir)
+  const pid = projectsRepo.get(scope) ? scope : null;
+  const noteHits = new Map(), convHits = new Map();
+  for (const q of searches) {
+    for (const n of searchNotes({ query: q, files: memDeps.noteFiles(pid) })) { const k = `${n.path}:${n.line}`; if (!noteHits.has(k)) noteHits.set(k, n); }
+    for (const c of searchConversations({ query: q, project: pid })) if (!convHits.has(c.id)) convHits.set(c.id, c);
+  }
+  const noteList = [...noteHits.values()].slice(0, 8);
+  const convList = [...convHits.values()].slice(0, 6).map((c) => ({ ...c, text: '' }));
+  for (const c of convList) { // isabetin çevresi (read_session ile aynı; sırlar maskeli)
+    const t = await callTool('read_session', { id: c.id, ...(c.msg ? { around: c.msg } : {}), count: 6 }, memDeps, { client: 'Ask memory' });
+    c.text = t.length > ASK_CONV_CHARS ? `${t.slice(0, ASK_CONV_CHARS)}…` : t;
+  }
+  out({ t: 'sources', items: [
+    ...noteList.map((n) => ({ kind: 'note', path: n.path, line: n.line, project: n.project || null, mtime: n.mtime })),
+    ...convList.map((c) => ({ kind: 'conv', id: c.id, msg: c.msg, office_id: c.office_id, title: c.title, tool: c.tool, project: c.project, updated_at: c.updated_at })),
+  ] });
+  const full = scope !== 'all' && notes.text.length <= ASK_FULL_NOTES ? notes.text : '';
+  const prompt = sharedPrompt({ scopeName: name, notes: full, notesFiles: noteList, convs: convList, searches, question });
+  return { prompt, cost: kw.cost || 0 };
+}
 // Bir hafıza/not dosyasını oku: genel notlar, projelerin yerlerindeki talimat dosyaları ya da projelerin hafıza dosyaları (rastgele yol okunamaz)
 /** Okunabilir/düzenlenebilir dosya mı: genel kural dosyaları, projelerin yerlerindeki talimat dosyaları, projelerin ya da projesiz klasörlerin hafıza dosyaları */
 function knownFile(file) {
@@ -868,13 +994,23 @@ const memDeps = {
   noteFiles: memoryNoteFiles,
   projects: () => projectsRepo.list().map((p) => ({ id: p.id, name: p.name, folder: memView(p).main })),
 };
-app.get('/api/memory/find', wrap(async (req, res) => res.json(await findMemory(req.query.q, memDeps))));
+app.get('/api/memory/find', wrap(async (req, res) => { trackFeature('memory_search'); res.json(await findMemory(req.query.q, memDeps)); }));
+// Shared memory → Search conversations: oturumların kullandığı konuşma aramasının aynısı (model yok). Shared memory açıksa önce yeni konuşmalar kopyalanır (en çok 1 sn).
+app.get('/api/memory/conversations', wrap(async (req, res) => {
+  const total = db.prepare('SELECT count(*) n FROM archive_sessions').get().n;
+  const q = String(req.query.q || '').trim().slice(0, 300);
+  if (!q) return res.json({ items: [], total });
+  if (memoryOn()) await Promise.race([quickSync(), new Promise((r) => setTimeout(r, 1000))]);
+  trackFeature('memory_search');
+  res.json({ items: searchConversations({ query: q, limit: 30 }), total });
+}));
 // Claude Code ve Codex doğrudan buraya bağlanır (HTTP MCP, süreç açılmaz). Anahtarsız: şartlar mcpGuard'da (sadece bu Mac, doğru Host, Origin yok, JSON).
 // Cevap tek JSON (akış yok); istemcinin açmaya çalıştığı GET akışına ve DELETE'e 405.
 app.post('/mcp', async (req, res) => {
   const bad = mcpGuard({ remote: req.socket?.remoteAddress, host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'] }, PORT);
   if (bad) return res.status(bad[0]).json({ error: bad[1] });
   const ctx = { client: clientOf(req.headers['user-agent']) };
+  for (const m of [].concat(req.body || [])) if (m?.method === 'tools/call') trackFeature('memory_tool', { tool: m.params?.name });
   try {
     const body = req.body;
     if (Array.isArray(body)) {
@@ -967,6 +1103,7 @@ app.get('/api/todos', (req, res) => res.json({ items: todosRepo.list(), done_day
 app.post('/api/todos', wrap(async (req, res) => {
   const row = req.body?.restore ? todosRepo.restore(req.body.restore) : todosRepo.add(req.body?.text, req.body?.important);
   if (!row) throw fail(400, req.body?.restore ? 'Could not bring it back' : 'Write something to do');
+  if (!req.body?.restore) trackFeature('todo_created');
   res.json(row);
 }));
 app.patch('/api/todos/:id', wrap(async (req, res) => {
@@ -1148,6 +1285,7 @@ async function createSession(body, { after = null, quiet = false, schedule_id = 
   const l = await ensureLive(s);
   const seq = l.send(msg, atts);
   if (!quiet) broadcastBoard({ type: 'new', id: s.id });
+  trackSession({ provider: a.provider, mode, model, via: schedule_id ? 'schedule' : after ? 'compare' : 'manual' });
   return { id: s.id, seq };
 }
 mountCompare(app, { wrap, fail, createSession, publicSession, ensureLive, takeUploads, live, broadcastBoard, accountsRepo, titleFrom });
@@ -1397,6 +1535,14 @@ else {
 console.log(`Sign-in key: ${TOKEN_FILE}`);
 setTimeout(runScan, 3000); // dışarıda açılmış oturumlar (değişmeyen kayıtlar okunmaz)
 startMemorySync(); // hafıza araması bağlıysa: açılışta ve saatte bir konuşma kopyası (model yok)
+// Shared memory bağlıyken port değiştiyse Claude Code / Codex'teki adresi güncelle (eskiden Memory'de Update'e basmak gerekiyordu)
+if (!FROM_GIT) {
+  const opts = staleConnection(memoryConnectionState(memConn()));
+  if (opts) setMemoryConnection(true, { ...memConn(), write: writeBacked, ...opts })
+    .then((r) => console.log(`shared memory: address updated to port ${PORT}${r.some((x) => !x.ok) ? ` (failed: ${r.filter((x) => !x.ok).map((x) => x.label).join(', ')})` : ''}`))
+    .catch((e) => console.error('shared memory update:', e.message));
+}
+startTelemetry(); // anonim kullanım sayıları: biten günler saatte bir kontrolde gider (kapatılabilir)
 
 const shutdown = () => { for (const l of live.values()) l.close(); process.exit(0); };
 process.on('SIGINT', shutdown);

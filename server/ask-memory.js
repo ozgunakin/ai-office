@@ -1,5 +1,7 @@
-// "Ask memory": hafıza/not dosyalarına soru. Yalnızca kullanıcı sorunca, tek model çağrısı; oturum açılmaz, hiçbir dosya yazılmaz.
-// Dosyaların içeriği soruyla birlikte modele verilir (araç yok); cevap parça parça akar.
+// "Ask memory": hafızaya soru. Yalnızca kullanıcı sorunca; oturum açılmaz, hiçbir dosya yazılmaz, cevap parça parça akar.
+// Shared memory kapalıyken: seçilen kapsamın not dosyaları soruyla birlikte modele verilir (tek çağrı, araç yok).
+// Açıkken (konuşmalar kopyalanıyor): sorudan arama kelimeleri çıkarılır (küçük çağrı), Shared memory'nin aynı aramasıyla notlar ve konuşmalar
+// taranır, bulunanlar (kapsam küçükse onun notlarıyla) modele verilir. Arama kodu memory-mcp.js'te; burada sadece istemler.
 import fs from 'node:fs';
 import os from 'node:os';
 
@@ -21,6 +23,33 @@ You get the notes, each under its file path, then the question.
 - When notes disagree, say so and prefer the one that looks newer (dates in the text, or the file's modified date).
 - Never repeat secrets (passwords, tokens, API keys), even if a note contains one.
 - Be short and direct. Answer in the language of the question. Do not use tools.`;
+
+// Shared memory yolu: önce arama kelimeleri, sonra bulunanlardan cevap
+export const KEYWORDS_SYSTEM = `You turn a question into searches for a keyword search engine over a person's notes and past AI conversations.
+- Write 2 to 4 searches, one per line, each 1 to 4 distinctive words: names, systems, files, commands, error text. No filler words.
+- If the question is not in English, write each search in the question's language and also in English.
+- Output only the searches: no numbering, quotes or other text.`;
+export const SHARED_SYSTEM = `You answer questions about a person's past work, from search results: excerpts of their notes and of their past AI conversations (Claude Code, Codex, Claude Desktop, AI Office), and sometimes the full notes of one project.
+- Answer only from these. If they do not answer the question, say so plainly and name what was searched; do not guess or fill in from general knowledge.
+- After each fact, name its source in parentheses: a note as its path (for example ~/.claude/CLAUDE.md), a conversation as its title, tool and date.
+- When sources disagree, say so and prefer the newer one.
+- Never repeat secrets (passwords, tokens, API keys), even if an excerpt contains one.
+- Be short and direct. Answer in the language of the question. Do not use tools.`;
+/** Kelime cevabından aramalar: satır başına bir, en çok 6; boşsa sorunun kendisi */
+export function parseSearches(text, question) {
+  const out = [...new Set(String(text || '').split('\n').map((l) => l.replace(/^[\s\-*\d.)"'`]+|["'`]+$/g, '').trim()).filter((l) => l.length >= 2 && l.length <= 80))].slice(0, 6);
+  return out.length ? out : [String(question).slice(0, 200)];
+}
+/** Bulunanlardan modele gidecek metin; kapsamın notları (küçükse) başta */
+export function sharedPrompt({ scopeName, notes, notesFiles, convs, searches, question }) {
+  const parts = [`Searched for: ${searches.join(' · ')}`];
+  if (notes) parts.push('', `Full notes for ${scopeName}:`, '', notes);
+  if (notesFiles.length) parts.push('', 'Note excerpts found:', '', ...notesFiles.map((n) => `### ${home(n.path)}:${n.line}${n.mtime ? ` (modified ${new Date(n.mtime).toISOString().slice(0, 10)})` : ''}\n${n.snip}`));
+  if (convs.length) parts.push('', 'Conversation excerpts found:', '', ...convs.map((c) => `### "${c.title}" · ${c.tool} · ${new Date(c.ts || c.updated_at).toISOString().slice(0, 10)}${c.cwd ? ` · ${home(c.cwd)}` : ''}\n${c.text}`));
+  if (!notes && !notesFiles.length && !convs.length) parts.push('', '(nothing found)');
+  parts.push('', '---', '', `Question: ${question}`);
+  return parts.join('\n');
+}
 
 /** Modele gidecek metin: her dosya yolu ve değişme tarihiyle; çok uzunsa kesilir (kesildiği yazılır) */
 export function notesText(files) {
@@ -44,20 +73,20 @@ export function askPrompt(scopeName, notes, question) {
  * Soruyu sor; metin parçaları `onDelta` ile gelir. `signal` iptal eder (kullanıcı pencereyi kapatınca).
  * Dönen: { text, cost } (cost sadece Claude'da, API hesabında anlamlı).
  */
-export async function askMemory({ account, model, prompt, onDelta, signal }) {
+export async function askMemory({ account, model, prompt, onDelta = () => {}, signal, system = SYSTEM }) {
   if (!ASK_PROVIDERS.includes(account.provider)) throw new Error('Ask memory works with Claude and ChatGPT accounts for now');
   const env = await envFor(account);
-  return account.provider === 'claude' ? askClaude({ env, model, prompt, onDelta, signal }) : askCodex({ env, model, prompt, onDelta, signal });
+  return account.provider === 'claude' ? askClaude({ env, model, prompt, onDelta, signal, system }) : askCodex({ env, model, prompt, onDelta, signal, system });
 }
 
-async function askClaude({ env, model, prompt, onDelta, signal }) {
+async function askClaude({ env, model, prompt, onDelta, signal, system }) {
   const abortController = new AbortController();
   signal?.addEventListener('abort', () => abortController.abort(), { once: true });
   const q = query({
     prompt,
     options: {
       cwd: CHAT_DIR, env, ...(model ? { model } : {}), tools: [], settingSources: [], maxTurns: 1, persistSession: false,
-      systemPrompt: SYSTEM, includePartialMessages: true, abortController,
+      systemPrompt: system, includePartialMessages: true, abortController,
     },
   });
   let text = '', cost = 0;
@@ -74,7 +103,7 @@ async function askClaude({ env, model, prompt, onDelta, signal }) {
 }
 
 // Codex: geçici (ephemeral) iş parçacığı, Codex geçmişinde iz bırakmaz; salt okunur, onay istemez, istekler reddedilir
-async function askCodex({ env, model, prompt, onDelta, signal }) {
+async function askCodex({ env, model, prompt, onDelta, signal, system }) {
   let text = '', done, failed;
   const finished = new Promise((resolve, reject) => { done = resolve; failed = reject; });
   finished.catch(() => {}); // erken hata (initialize) olursa beklenmeyen ret süreci düşürmesin
@@ -96,7 +125,7 @@ async function askCodex({ env, model, prompt, onDelta, signal }) {
     await rpc.request('initialize', { clientInfo: { name: 'ai_office', title: 'AI Office', version: '0.1.0' } });
     rpc.write({ method: 'initialized', params: {} });
     const t = await rpc.request('thread/start', {
-      cwd: CHAT_DIR, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, developerInstructions: SYSTEM, ...(model ? { model } : {}),
+      cwd: CHAT_DIR, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, developerInstructions: system, ...(model ? { model } : {}),
     });
     await rpc.request('turn/start', { threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }], model: model || null });
     await finished;
