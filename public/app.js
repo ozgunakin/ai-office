@@ -331,8 +331,10 @@ function backToMockup() {
 const NAV = [
   { id: 'home', label: 'Home', icon: 'home' }, // Office kaldırıldı (2026-10-25); Home = eski Overview
   { id: 'warroom', label: 'War Room', icon: 'radar' },
+  { id: 'session', label: 'Chat', icon: 'session' }, // oturum ekranı: en son açılan (yoksa en son hareket eden) oturum (kullanıcı isteği 2026-11-30)
   { id: 'grid', label: 'Grid', icon: 'panes' },
   { id: 'memory', label: 'Memory', icon: 'layers' },
+  { id: 'artifacts', label: 'Artifacts', icon: 'artifact' }, // oturumların ürettiği sayfalar: claude.ai'de yayınlananlar ve yerel HTML (2026-12-01)
   { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
   { sep: 'Manage' },
   { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
@@ -344,11 +346,11 @@ function waitingCount() {
 function renderNav() {
   document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
   syncNavRail();
-  const cur = state.route === 'session' || state.route === 'project' ? 'office' : state.route;
+  const cur = state.route === 'project' ? 'office' : state.route;
   const w = waitingCount();
   $('#nav-items').innerHTML = NAV.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
-    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}" href="#${n.id}" data-go="${n.id}" aria-label="${esc(n.label)}">${icon(n.icon)}<span class="nav-t">${n.label}</span>${n.id === 'office' && w ? `<span class="count">${w}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}">${icon(n.icon)}<span class="nav-t">${n.label}</span>${n.id === 'office' && w ? `<span class="count">${w}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
   // Telefon: War Room · Home · + · To-do · More (Settings More'da) (Search More'da; War Room'un kendi araması var). Bekleyen sayısı War Room'da.
   const tabs = [
     { id: 'warroom', label: 'War Room', icon: 'radar', badge: w, on: cur === 'warroom' },
@@ -363,8 +365,10 @@ function renderNav() {
 }
 
 // ---------- Yönlendirme ----------
-const ROUTES = ['home', 'project', 'grid', 'warroom', 'todo', 'memory', 'skills', 'connections', 'guide', 'session', 'compare'];
+const ROUTES = ['home', 'project', 'grid', 'warroom', 'todo', 'memory', 'artifacts', 'skills', 'connections', 'guide', 'session', 'compare'];
 function go(route, opts = {}) {
+  if (state.route === 'home' && route !== 'home') hmLeft(); // "Since you left" için
+  if (route !== 'memory') mmFlow.full = false;
   // Eski adresler (#sessions, #projects) Office'in iki görünümü; #project-<id> proje sayfası
   if (route === 'sessions') { state.wrProj = 'list'; store.set('aio-wr-sel', 'list'); route = 'warroom'; } // eski adres: War Room → All sessions
   if (route === 'projects') { state.officeView = 'project'; route = 'office'; }
@@ -418,7 +422,7 @@ function render() {
   const act = document.activeElement;
   const focusId = act && v.contains(act) && act.id ? act.id : null;
   const sel = focusId && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
-  v.innerHTML = ({ home: viewOverview, todo: viewTodo, project: viewProject, grid: viewGrid, warroom: viewWarRoom, connections: viewConnections, guide: viewGuide, memory: viewMemory, skills: viewSkills, compare: viewCompare }[state.route] || viewOverview)();
+  v.innerHTML = ({ home: viewOverview, todo: viewTodo, project: viewProject, grid: viewGrid, warroom: viewWarRoom, connections: viewConnections, guide: viewGuide, artifacts: viewArtifacts, memory: viewMemory, skills: viewSkills, compare: viewCompare }[state.route] || viewOverview)();
   syncPills(v);
   if (state.route === 'office' && state.officeView === 'session') afterSessions();
   if (state.route === 'connections' || state.route === 'office') loadStatuses();
@@ -948,6 +952,22 @@ function renderSessionPreviews() {
   el.innerHTML = sessionPreviews(state.current).map((p) => (p.url
     ? `<a class="tool-pill pv-pill on" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open ${esc(p.name)} (:${p.port})">${icon('globe', 'sm')}Preview · ${esc(p.name)}</a>`
     : `<button class="tool-pill pv-pill" type="button" data-pv-open="${p.port}" title="Share ${esc(p.name)} (:${p.port}) with your devices for 4 hours">${icon('globe', 'sm')}Share preview · ${esc(p.name)}</button>`)).join('');
+  previewGroup();
+}
+/**
+ * Önizlemeler tek yerde: oturumun yazdığı sayfa (#s-preview) ve klasördeki dev sunucuları (#s-previews). Toplam birden fazlaysa
+ * "Previews · N" açılır listesi; tekse bugünkü düğme. pvPaintPill ve renderSessionPreviews sonunda çağrılır.
+ */
+function previewGroup() {
+  const pg = $('#s-preview'), el = $('#s-previews'); if (!pg || !el || !state.current) return;
+  const page = pv.sid === state.current.id && pv.files.length ? (pv.open && pv.file) || pv.files[0] : null;
+  const servers = sessionPreviews(state.current);
+  if ((page ? 1 : 0) + servers.length < 2) { pg.hidden = !page; return; }
+  pg.hidden = true;
+  el.innerHTML = `<details class="tb-menu"><summary class="tool-pill pv-pill${pv.open ? ' on' : ''}">${icon('globe', 'sm')}Previews · ${(page ? 1 : 0) + servers.length}${icon('down', 'sm')}</summary><div class="tb-list">
+    ${page ? `<button type="button" data-pg="open">${icon('file', 'sm')}${esc(base(page))}<small>page this session wrote</small></button>` : ''}
+    ${servers.map((p) => (p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${icon('globe', 'sm')}${esc(p.name)}<small>:${p.port} · shared</small></a>`
+    : `<button type="button" data-pv-open="${p.port}">${icon('globe', 'sm')}${esc(p.name)}<small>:${p.port} · share with your devices</small></button>`)).join('')}</div></details>`;
 }
 
 async function loadStatuses() {
@@ -1074,14 +1094,30 @@ function railState(s) {
   if (isUnread(s)) return ['unread', 'New reply'];
   return ['', ago(s.updated_at)];
 }
+/** Listenin üstü (bir kez çizilir; yazarken liste yenilense de kutu kaybolmaz): New session ve arama (oturum ya da proje adı) */
+function railTop() {
+  return `<button class="btn sm rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
+    <label class="rail-find">${icon('search', 'sm')}<input id="rail-q" type="search" placeholder="Search sessions or projects" value="${esc(state.railQ || '')}" aria-label="Search sessions or projects" autocomplete="off"></label>
+    <div id="rail-list"></div>`;
+}
+function railRow(s) {
+  const [cls, label] = railState(s);
+  const p = project(s.project_id);
+  return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--dim)'}">
+      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}${esc(label)}${p ? ` · ${esc(p.name)}` : ''}</small></span></button>`;
+}
 function railBody() {
   // Ctrl+1…9 kısayolları çalışmaya devam eder; numaralar rafta yazmaz (kullanıcı kararı 2026-10-27)
-  return `<button class="btn sm rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>` + railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map((s) => {
-    const [cls, label] = railState(s);
-    const p = project(s.project_id);
-    return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--dim)'}">
-      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}${esc(label)}${p ? ` · ${esc(p.name)}` : ''}</small></span></button>`;
-  }).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
+  // Arama: bütün (arşivlenmemiş) oturumlarda, oturum ya da proje adında; tek liste
+  const fold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
+  const q = fold((state.railQ || '').trim());
+  if (q) {
+    const hits = (state.data?.sessions || []).filter((s) => !s.archived && fold(`${s.title} ${project(s.project_id)?.name || ''}`).includes(q))
+      .sort((a, b) => b.updated_at - a.updated_at);
+    return hits.length ? `<div class="rail-group"><div class="rail-title">${hits.length} ${hits.length === 1 ? 'session' : 'sessions'}</div>${hits.slice(0, 60).map(railRow).join('')}</div>`
+      : '<p class="rail-empty">No session matches.</p>';
+  }
+  return railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map(railRow).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
 }
 /** Telefon ve dar ekran: başlığın altında yatay şerit (sadece en az iki oturum varsa) */
 function stripBody() {
@@ -1091,7 +1127,7 @@ function stripBody() {
 }
 function paintRail() {
   if (state.route !== 'session') return;
-  const r = $('#rail'); if (r) { const y = r.scrollTop; r.innerHTML = railBody(); r.scrollTop = y; }
+  const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
   const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
 }
 function switchSession(id) {
@@ -1487,7 +1523,7 @@ function wrProjSide(pid) {
       ? `<button class="btn sm" type="button" data-createfolder="${pid}">${icon('plus', 'sm')}Create</button>`
       : `<span class="wr-ps-open"><button class="btn sm icon ghost" type="button" data-openin="vscode" data-path="${esc(main)}" title="Open in VS Code" aria-label="Open in VS Code">${icon('code', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="terminal" data-path="${esc(main)}" title="Open in Terminal" aria-label="Open in Terminal">${icon('terminal', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="finder" data-path="${esc(main)}" title="Show in Finder" aria-label="Show in Finder">${icon('folder', 'sm')}</button></span>`}</div>
       ${missing ? '<div class="dim" style="font-size:12px">Not created yet: it is made with the first session there, or now.</div>' : ''}`;
-  return `<div id="wr-runbox">${runBox(pid)}</div>${laterBox(pid)}<section class="panel panel-pad proj-box wr-ps">
+  return `<div id="wr-runbox">${runBox(pid)}</div>${laterBox(pid)}${artBox(pid)}<section class="panel panel-pad proj-box wr-ps">
       <div class="section-title"><h2>Project folder</h2></div>
       ${rootBox}
       <div id="wr-gitwarn">${gitWarn(pid)}</div>
@@ -1635,6 +1671,7 @@ function paintTodos() {
     const nav = $('#wr-nav'); if (nav) { const y = nav.firstElementChild?.scrollTop || 0; nav.innerHTML = wrNav(); if (nav.firstElementChild) nav.firstElementChild.scrollTop = y; }
   }
   for (const l of document.querySelectorAll('.todo-listbox')) l.innerHTML = todoList();
+  if (state.route === 'guide') paintGuide(); // kurulum adımlarındaki "Add a to-do"
   const ot = $('#ov-todos'); if (ot) { const f = document.activeElement?.id === 'ov-todo-new'; ot.innerHTML = ovTodos(); if (f) $('#ov-todo-new')?.focus(); }
   const b = $('.ov-todo-btn'); if (b) b.innerHTML = ovTodoBtn();
   const sub = $('#todo-pg-sub'); if (sub) sub.textContent = todoSub();
@@ -2100,34 +2137,166 @@ function viewOverview() {
   if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
   const ss = d.sessions.filter((s) => !s.archived && isCurrent(s));
   const needs = ss.filter((s) => ['need', 'error'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
-  const working = ss.filter((s) => wrState(s) === 'working').length;
+  const running = ss.filter((s) => wrState(s) === 'working').sort((a, b) => b.updated_at - a.updated_at);
   const h = new Date().getHours();
   const name = (d.owner || '').split(/\s+/)[0];
-  const tidyN = ovTidyCount();
-  const line = [needs.length ? `${needs.length} ${needs.length === 1 ? 'session needs' : 'sessions need'} you` : 'Nothing needs you',
-    working ? `${working} working` : '', tidyN ? `${tidyN} to tidy up` : ''].filter(Boolean).join(' · ');
-  return `<div class="wr navy ov ov2">
-    <div class="ov-page">
-      <div class="ov2-head">
-        <div class="ov-hello"><h1>${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}${name ? `, ${esc(name)}` : ''}</h1><p id="ov-line">${esc(line)}</p></div>
-        <span class="spacer"></span>
-        <div class="ov-quick"><button class="btn ov-ask ask-glow" type="button" data-askmem="all" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn primary" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button></div>
+  loadUsage(); loadLater(); loadTodos();
+  return `<div class="wr navy ov hm">
+    <div class="ov-page hm-page">
+      <div class="hm-head">
+        <div class="hm-hello"><h1>${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}${name ? `, ${esc(name)}` : ''}</h1><div class="hm-since" id="hm-since">${hmSinceHTML(ss)}</div></div>
+        <div class="hm-tools"><div class="hm-tools-row"><button class="btn ov-ask ask-glow" type="button" data-askmem="all" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared Memory</button>
+          <button class="hm-search" type="button" data-act="search">${icon('search', 'sm')}<span>Search sessions…</span><kbd>⌘K</kbd></button></div>
+          <div class="hm-limit" id="hm-limit">${hmLimitWarn()}</div></div>
       </div>
-      <section class="panel ov2-sec ov2-need${needs.length ? ' hot' : ''}" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('hand')}<h2>Needs you</h2>${needs.length ? `<span class="ov2-n warn">${needs.length}</span>` : ''}<button class="linkish ov2-more" type="button" data-go="warroom">Open War Room ›</button></div>
-        ${needs.length ? `<div class="ov2-rows">${needs.slice(0, 6).map((s) => ovRow(s, true)).join('')}</div>` : '<p class="ov2-empty">Nothing is waiting for you.</p>'}</section>
-      <div class="ov2-pair">
-        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('chat')}<h2>Pick up where you left off</h2><button class="linkish ov2-more" type="button" data-act="search">All sessions ›</button></div>
-          <div class="ov2-rows">${ss.filter((s) => !needs.includes(s)).sort((a, b) => b.updated_at - a.updated_at).slice(0, 5).map((s) => ovRow(s)).join('') || '<p class="ov2-empty">No sessions yet.</p>'}</div></section>
-        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('todo')}<h2>To-do</h2><button class="linkish ov2-more" type="button" data-go="todo">All ›</button></div>
-          <div id="ov-todos">${ovTodos()}</div><div id="ov-later">${ovLater()}</div></section>
+      ${hmComposerHTML()}
+      ${needs.length ? `<section class="panel hm-sec hm-needs"><div class="hm-sh"><h2>Needs you</h2><span class="hm-n warn">${needs.length}</span><span class="spacer"></span><span class="hm-hint hide-mobile">Press <kbd>N</kbd> for the next one</span><button class="linkish hm-more" type="button" data-go="warroom">Open War Room ›</button></div>
+        <div class="hm-rows">${needs.slice(0, 5).map(hmNeedRow).join('')}</div></section>` : ''}
+      ${running.length ? `<section class="panel hm-sec"><div class="hm-sh"><span class="hm-live"></span><h2>Running now</h2><span class="hm-cnt">· ${running.length}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="grid">Open in Grid ›</button></div>
+        <div class="hm-run">${running.slice(0, 4).map(hmRunCard).join('')}</div></section>` : ''}
+      ${(d.projects || []).length ? `<section class="panel hm-sec"><div class="hm-sh"><h2>Projects</h2><span class="hm-cnt">· ${d.projects.length}</span><span class="spacer"></span>
+          <label class="hm-pfind">${icon('search', 'sm')}<input id="hm-pq" type="search" placeholder="Find a project" value="${esc(state.hmProjQ || '')}" aria-label="Find a project" autocomplete="off"></label>
+          <button class="linkish hm-more" type="button" data-go="warroom">War Room ›</button></div>
+        <div id="hm-projs">${hmProjects(ss)}</div></section>` : ''}
+      <div class="hm-two">
+        <section class="panel hm-sec" id="hm-continue">${hmContinueHTML(ss)}</section>
+        <div class="hm-col">
+          <section class="panel hm-sec"><div class="hm-sh"><h2>For you</h2><span class="hm-cnt" id="hm-todo-n"></span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="todo">All ›</button></div><small class="hm-sub">Your own to-dos</small>
+            <div id="ov-todos">${ovTodos()}</div></section>
+          <section class="panel hm-sec"><div class="hm-sh"><h2>For agents</h2><span class="hm-cnt">${laterItems().length ? `· ${laterItems().length}` : ''}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="open-later">All ›</button></div><small class="hm-sub">Later items in your projects. Start hands one to a new session.</small>
+            <div id="ov-later">${hmLaterHTML()}</div></section>
+        </div>
       </div>
-      <section class="panel ov2-sec ov-projects" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('folder')}<h2>Projects</h2><span class="ov2-n">${(d.projects || []).length}</span>${orgBtn(ss.filter((s) => !s.project_id).length)}<button class="linkish ov2-more" type="button" data-act="new-project">New project ›</button></div>${officeByProject(ss, { places: false, head: false })}</section>
-      <div class="ov2-pair">
-        <section class="panel ov2-sec" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('branch')}<h2>Tidy up</h2></div><div id="ov-tidy">${ovTidy()}</div></section>
-        <section class="panel ov2-sec ov-limits" style="--ac:var(--sea)"><div class="ov-ph">${ovIc('meters')}<h2>Limits</h2><span class="sub" title="Subscription work counted at API prices">Usage value today <b>$${Object.values(d.stats?.costTodayByAccount || {}).reduce((x, y) => x + y, 0).toFixed(2)}</b></span><button class="btn icon sm ghost ov-ph-set" type="button" data-go="connections" title="Settings" aria-label="Manage model accounts">${icon('gear', 'sm')}</button></div><div id="ov-limits">${ovLimitsHtml()}</div></section>
+      <div class="hm-two">
+        <section class="panel hm-sec"><div class="hm-sh"><h2>Tidy up</h2><span class="hm-cnt">${ovTidyCount() ? `· ${ovTidyCount()}` : ''}</span></div><div id="ov-tidy">${ovTidy()}</div></section>
+        <section class="panel hm-sec"><div class="hm-sh"><h2>Limits</h2><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="connections">Accounts ›</button></div><div id="ov-limits">${ovLimitsHtml()}</div></section>
       </div>
     </div>
   </div>`;
+}
+// ---------- Home parçaları ----------
+/** Son ziyaretten beri: biten, yeni cevap, hata. Son ziyaret zamanı cihazda (Home'dan çıkınca ya da sekme gizlenince yazılır). */
+state.homeSince = null;
+function hmSinceHTML(ss) {
+  const since = (state.homeSince ??= Number(store.get('aio-home-left')) || 0);
+  if (!since || Date.now() - since < 60_000) return ''; // ilk ziyaret ya da az önce buradaydı
+  const after = ss.filter((s) => s.updated_at > since);
+  const done = after.filter((s) => ['idle', 'unread'].includes(wrState(s))).length;
+  const unread = ss.filter((s) => wrState(s) === 'unread').length;
+  const err = after.filter((s) => wrState(s) === 'error').length;
+  const chip = (n, l, cls) => (n ? `<button type="button" class="hm-chip ${cls}" data-go="warroom">${n} ${l}</button>` : '');
+  const chips = chip(done, 'finished', 'ok') + chip(unread, unread === 1 ? 'new reply' : 'new replies', 'new') + chip(err, err === 1 ? 'error' : 'errors', 'bad');
+  const when = ago(since);
+  return `<span>Since you left <b>${esc(/ ago$/.test(when) ? when : `on ${when}`)}</b>${chips ? ':' : ', nothing new.'}</span>${chips}`;
+}
+function hmLeft() { if (state.route === 'home') { store.set('aio-home-left', Date.now()); } state.homeSince = null; }
+globalThis.document?.addEventListener('visibilitychange', () => { if (document.hidden) hmLeft(); });
+/** Haftalık limit %80'i geçen abonelik: başlığın altında tek satır uyarı */
+function hmLimitWarn() {
+  let worst = null;
+  for (const a of (state.data?.accounts || []).filter((x) => x.enabled && x.auth !== 'api')) {
+    const r = ovLimitRows(a).find((x) => x.l === 'Weekly');
+    if (r?.p != null && r.p >= 80 && (!worst || r.p > worst.r.p)) worst = { a, r };
+  }
+  return worst ? `${icon('gauge', 'sm')}${esc(PROVIDERS[worst.a.provider]?.name || '')} weekly limit ${worst.r.p}%${worst.r.foot ? ` · ${esc(worst.r.foot)}` : ''}` : '';
+}
+/** Bekleyen satırı: onay ise komut ve Allow / Always / Deny; hata ise neden ve Switch account (limit) / Open */
+function hmNeedRow(s) {
+  const st = wrState(s), p = project(s.project_id), limited = effStatus(s) === 'limited';
+  const tag = st === 'need' ? '<span class="hm-tag approve">Approve</span>' : `<span class="hm-tag bad">${limited ? 'Limit' : 'Error'}</span>`;
+  const cmd = st === 'need' && s.act && s.act !== 'Needs approval' ? `<code class="hm-cmd">${esc(s.act.replace(/^Needs approval:?\s*/, ''))}</code>` : `<small>${esc(wrLine(s, st))}</small>`;
+  const acts = st === 'need' ? (s.ask && !s.ask.choice ? `<span class="hm-ask">${wrAsk(s)}</span>` : '<button class="btn sm" type="button" data-session="' + s.id + '">Answer</button>')
+    : `${limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>` : ''}<button class="btn sm ghost" type="button" data-session="${s.id}">Open</button>`;
+  return `<div class="hm-row hm-need" data-session="${s.id}">${tag}<span class="hm-main"><b>${esc(s.title || 'Untitled')}</b>${p ? `<span class="hm-pn">${esc(p.name)}</span>` : ''}${cmd}</span><span class="hm-acts">${acts}</span></div>`;
+}
+/** Çalışan oturum kartı: ne yaptığı, proje, son hareket; Stop / Open */
+function hmRunCard(s) {
+  const p = project(s.project_id);
+  return `<div class="hm-card"><div class="hm-ct"><b>${esc(s.title || 'Untitled')}</b><small>${p ? `${esc(p.name)} · ` : ''}<b>${esc(ago(s.updated_at).replace(/ ago$/, ''))}</b></small></div>
+    <div class="hm-cb"><code>› ${esc(humanAct(s.act) || 'Working…')}</code><button class="btn sm danger-ghost" type="button" data-hmstop="${s.id}">Stop</button><button class="btn sm" type="button" data-session="${s.id}">Open</button></div></div>`;
+}
+/** Proje kartları: en son hareket edenler; çalışan ve bekleyen sayısı */
+function hmProjects(ss) {
+  const by = new Map();
+  for (const s of ss) if (s.project_id) { const x = by.get(s.project_id) || { last: 0, run: 0, need: 0 }; x.last = Math.max(x.last, s.updated_at); if (wrState(s) === 'working') x.run++; if (['need', 'error'].includes(wrState(s))) x.need++; by.set(s.project_id, x); }
+  const q = (state.hmProjQ || '').trim().toLocaleLowerCase('tr').replace(/ı/g, 'i');
+  const all = (state.data.projects || []).filter((p) => !state.data.archivedProjects?.some((a) => a.id === p.id)).sort((a, b) => (by.get(b.id)?.last || 0) - (by.get(a.id)?.last || 0));
+  const hits = q ? all.filter((p) => p.name.toLocaleLowerCase('tr').replace(/ı/g, 'i').includes(q)) : all;
+  const SHOW = 6, open = state.hmProjOpen || q;
+  const ps = open ? hits : hits.slice(0, SHOW);
+  if (!hits.length) return `<p class="ov2-empty">No project matches “${esc(state.hmProjQ)}”.</p>`;
+  const more = !q && all.length > SHOW ? `<button class="hm-pmore${state.hmProjOpen ? ' open' : ''}" type="button" data-hmprojopen>${state.hmProjOpen ? 'Show less' : `Show all ${all.length} projects`}${icon('down', 'sm')}</button>` : '';
+  return `<div class="hm-projs">${ps.map((p) => { const x = by.get(p.id) || {}; return `<button type="button" class="hm-proj${x.need ? ' hot' : ''}" data-openproject="${p.id}"><span><i class="pc-dot" style="background:${p.color}"></i> <b>${esc(p.name)}</b></span>
+    <small>${x.last ? esc(Date.now() - x.last < 60_000 ? 'now' : ago(x.last).replace(/ ago$/, '')) : 'no sessions'}${x.need ? ` <em class="warn">${x.need} needs you</em>` : ''}${x.run ? ' <em class="ok">running</em>' : ''}</small></button>`; }).join('')}</div>${more}`;
+}
+function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
+/** Continue: son oturumlar, projeye göre süzgeç (state.hmProj); altta son 14 gündeki diğerleri */
+state.hmProj = 'all';
+function hmContinueHTML(ss) {
+  const list = ss.filter((s) => !['need', 'error', 'working'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
+  const counts = new Map(); for (const s of list.slice(0, 40)) if (s.project_id) counts.set(s.project_id, (counts.get(s.project_id) || 0) + 1);
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => project(id)).filter(Boolean);
+  if (state.hmProj !== 'all' && !top.some((p) => p.id === state.hmProj)) state.hmProj = 'all';
+  const shown = (state.hmProj === 'all' ? list : list.filter((s) => s.project_id === state.hmProj)).slice(0, 8);
+  const recent = list.filter((s) => Date.now() - s.updated_at < 14 * 86400_000).length;
+  const chip = (id, label, n, color) => `<button type="button" class="hm-fchip ${state.hmProj === id ? 'on' : ''}" data-hmproj="${id}">${color ? `<i class="pc-dot" style="background:${color}"></i>` : ''}${esc(label)} <em>${n}</em></button>`;
+  const row = (s) => { const st = wrState(s), p = project(s.project_id); return `<div class="hm-row hm-cont" role="button" tabindex="0" data-session="${s.id}"><span class="hm-dot ${st === 'unread' ? 'new' : ''}"></span>
+    <span class="hm-main"><b>${esc(s.title || 'Untitled')}</b><small>${st === 'unread' ? 'New reply · ' : ''}${esc(ovLine(s, st))}</small></span>
+    ${p ? `<span class="hm-ptag"><i class="pc-dot" style="background:${p.color}"></i>${esc(p.name)}</span>` : ''}<span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></div>`; };
+  return `<div class="hm-sh"><h2>Continue</h2><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="search">All sessions ›</button></div>
+    <div class="hm-fchips">${chip('all', 'All', Math.min(list.length, 8))}${top.map((p) => chip(p.id, p.name, counts.get(p.id), p.color)).join('')}<button type="button" class="hm-fchip" data-act="search">${icon('search', 'sm')}${recent > 8 ? `${recent - 8} more` : 'Search'}</button></div>
+    <div class="hm-rows">${shown.map(row).join('') || '<p class="ov2-empty">No sessions yet.</p>'}</div>
+    ${recent > 8 ? `<div class="hm-foot"><span>${recent - 8} more sessions in the last 14 days</span><button class="linkish hm-more" type="button" data-act="search">Show more ›</button></div>` : ''}`;
+}
+/** For agents: Later maddeleri, projesiyle ve Start düğmesiyle */
+function hmLaterHTML() {
+  const items = laterItems();
+  if (!items.length) return '<p class="ov2-empty">Nothing left for later. Agents add items here when they keep a “## Later” list.</p>';
+  return `<div class="hm-rows">${items.slice(0, 3).map((it) => `<div class="hm-row hm-later"><span class="hm-main"><b title="${esc(it.text)}">${esc(it.text)}</b><small>${esc(project(it.project_id)?.name || home(it.file))}</small></span>
+    <button class="btn sm" type="button" data-laterstart="${laterItems().indexOf(it)}">Start</button></div>`).join('')}</div>${items.length > 3 ? `<div class="hm-foot"><span>${items.length - 3} more</span><button class="linkish hm-more" type="button" data-act="open-later">Show more ›</button></div>` : ''}`;
+}
+// ---------- Home'daki görev kutusu: yeni oturum penceresinin taslağıyla (draft) aynı, pencere açmadan ----------
+function hmComposerHTML() {
+  const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (!accounts.length) return `<section class="panel hm-new hm-new-empty"><p>Add a model account to start working.</p><button class="btn primary" type="button" data-go="connections">Add account</button></section>`;
+  if (draft.accts.length !== 1 || !accounts.some((a) => a.id === draft.accts[0])) draft.accts = [(accounts.find((a) => a.is_default) || accounts[0]).id];
+  const a = acct(draft.accts[0]), p = a.provider, agent = draft.mode === 'agent';
+  const models = state.models?.[a.id];
+  if (!models) getModels(a.id).then(() => hmPaintComposer());
+  // Proje seçiliyse projenin klasörü; "No project"ta varsayılan klasör (Settings → Folders'taki projeler klasörü, yoksa ev klasörü)
+  if (agent && !draft.cwdTouched) draft.cwd = home(draft.project ? suggestedFolder(draft.project).path : workDir() || '~');
+  const pr = project(draft.project);
+  return `<section class="panel hm-new" id="home-new">
+    <div class="hn-where">
+      <div class="seg hn-mode" role="group" aria-label="Mode"><button type="button" class="${agent ? 'on' : ''}" data-hnmode="agent" title="Works in a folder">Code</button><button type="button" class="${agent ? '' : 'on'}" data-hnmode="chat" title="Just talks; no folder">Chat</button></div>
+      ${(state.data?.projects || []).length ? `<label class="hn-pill" title="Project">${pr ? `<i class="pc-dot" style="background:${pr.color}"></i>` : ''}<select id="hn-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+      ${agent ? `<button type="button" class="hn-pill hn-cwd" data-browse="hn-cwd" title="${esc(draft.cwd)} · choose another folder">${icon('folder', 'sm')}<span>${esc(draft.cwd === '~' ? 'Home (~)' : base(draft.cwd) || draft.cwd || 'Choose a folder')}</span>${icon('down', 'sm')}</button><input type="hidden" id="hn-cwd" value="${esc(draft.cwd)}">` : ''}
+    </div>
+    <textarea id="hn-text" rows="2" placeholder="What should we work on? Describe a task or ask a question…" aria-label="What should be done?">${esc(draft.text)}</textarea>
+    ${uplList('new')}
+    <div class="hn-bar">
+      <label class="hn-pill" title="Who works on it">${provMark(p)}<b>${esc(PROVIDERS[p].name)}</b><select id="hn-acct" aria-label="Account">${accounts.map((x) => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${esc(PROVIDERS[x.provider].name)}${x.auth === 'api' ? ' API' : ''}${nsAcctSub(x) ? ` · ${esc(nsAcctSub(x))}` : ''}</option>`).join('')}</select>${nsAcctSub(a) ? `<small>${esc(nsAcctSub(a))}</small>` : ''}</label>
+      ${models ? `<label class="hn-pill" title="Model"><select id="hn-model" aria-label="Model">${modelOptions(models, draft.models[p])}</select></label>` : ''}
+      ${uplButton('new', 'btn icon sm ghost hn-attach')}
+      <span class="spacer"></span>
+      <button class="btn primary sm" type="button" data-act="hn-start" id="hn-go" title="Start (⌘↵)">Start<span class="hn-kb hide-mobile">⌘↵</span></button>
+    </div>
+    <p class="error" id="hn-error" hidden></p>
+  </section>`;
+}
+function hmPaintComposer() { const el = $('#home-new'); if (!el || state.route !== 'home') return; const f = document.activeElement?.id === 'hn-text'; el.outerHTML = hmComposerHTML(); if (f) { const t = $('#hn-text'); t?.focus(); t?.setSelectionRange(t.value.length, t.value.length); } syncPills?.($('#home-new')); }
+async function hmStart() {
+  const err = $('#hn-error'), go_ = $('#hn-go'), a = acct(draft.accts[0]);
+  if (!a) return;
+  if (!draft.text.trim() && !uploads.get('new')?.length) { err.textContent = 'Write what should be done.'; err.hidden = false; $('#hn-text')?.focus(); return; }
+  err.hidden = true; go_.disabled = true;
+  try {
+    const attachments = await readyUploads('new');
+    const r = await api('/api/sessions', { method: 'POST', body: { account_id: a.id, mode: draft.mode, cwd: draft.mode === 'agent' ? draft.cwd : '', permission: { claude: draft.claudePerm, openai: draft.codexSandbox, gemini: draft.geminiMode, kimi: draft.kimiMode }[a.provider], text: draft.text, title: null, attachments, project_id: draft.project || null, model: draft.models[a.provider] || null } });
+    draft.text = ''; store.del('aio-new-text'); clearUploads('new');
+    await refresh(); askNotify();
+    go('session', { session: r.id });
+  } catch (e) { err.textContent = e.message; err.hidden = false; go_.disabled = false; }
 }
 const ovIc = (n) => `<span class="ov2-ic">${icon(n, 'sm')}</span>`;
 /**
@@ -2207,7 +2376,7 @@ function ovTidy() {
 function paintOvTidy() {
   if (state.route !== 'home') return;
   const t = $('#ov-tidy'); if (t) { t.innerHTML = ovTidy(); syncPills(t); }
-  const l = $('#ov-later'); if (l) l.innerHTML = ovLater();
+  const l = $('#ov-later'); if (l) l.innerHTML = hmLaterHTML();
 }
 /** Grafikler: tek seri, ince çubuk (≤22px, 4px yuvarlak uç), ızgarasız, sadece en yüksek ve bugün etiketli; üstüne gelince değer */
 function ovCharts() {
@@ -2339,7 +2508,14 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- Session ----------
+/** Menüdeki Sessions: en son açılan oturum (cihazda), o yoksa ya da arşivlendiyse en son hareket eden */
+function lastSessionId() {
+  const ss = (state.data?.sessions || []).filter((s) => !s.archived);
+  const last = store.get('aio-last-session');
+  return (ss.find((s) => s.id === last) || [...ss].sort((a, b) => b.updated_at - a.updated_at)[0])?.id || null;
+}
 async function openSession(id) {
+  if (!EMBED) store.set('aio-last-session', id);
   stopStream();
   state.tools.clear(); state.perms.clear();
   const v = $('#view');
@@ -2420,22 +2596,24 @@ function sessionShell(s) {
         </div>
         <div class="strip" id="strip" role="toolbar" aria-label="Switch session" hidden></div>
         <div class="sh-tools" role="toolbar" aria-label="Session settings">
-          <button class="tool-pill chg-pill" id="s-changes" type="button" data-chg="open" hidden title="What this session changed in its folder"></button>
-          <button class="tool-pill pg-pill" id="s-preview" type="button" data-pg="open" hidden title="Show the page this session wrote, next to the chat"></button>
-          <span class="s-run" id="s-run"></span>
-          <span class="s-previews" id="s-previews"></span>
-          ${EMBED ? '' : versionPill(s, 'id="s-version"')}
-          ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}Compact</button>` : ''}
-          ${s.mode === 'agent' && s.cwd && s.provider_sid && s.provider !== 'gemini' ? `<button class="tool-pill" type="button" data-act="resume-terminal" title="Continue this session in Terminal on your Mac with ${PROVIDERS[s.provider].agent}">${icon('terminal', 'sm')}Terminal</button>` : ''}
-          ${s.mode === 'agent' && s.cwd ? `<button class="tool-pill" type="button" data-openin="vscode" data-path="${esc(s.cwd)}" title="Open this session's folder in VS Code">${icon('code', 'sm')}VS Code</button>` : ''}
-          <label class="tool-pill" title="Model for the next messages">${icon('spark', 'sm')}<span class="pill-text"></span><select id="s-model" aria-label="Model">${modelOptions(state.models?.[s.account_id], s.model)}</select></label>
-          ${s.mode === 'agent' && s.provider === 'openai' ? `<span class="tool-pill static" title="Codex sandbox">${icon('shield', 'sm')}${esc(CODEX_SANDBOX[s.permission] || s.permission || '')}</span>` : ''}
           <label class="tool-pill" title="Project">${icon('folder', 'sm')}<span class="pill-text"></span><select id="s-project" aria-label="Project">
             <option value="">No project</option>
             ${(state.data?.projects || []).map((p) => `<option value="${p.id}" ${s.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
             <option value="__new">+ New project…</option>
           </select></label>
+          ${s.mode === 'agent' && s.cwd ? `<details class="tb-menu"><summary class="tool-pill" title="Open this session's folder">${icon('ext', 'sm')}Open In</summary><div class="tb-list">
+            <button type="button" data-openin="vscode" data-path="${esc(s.cwd)}">${icon('code', 'sm')}VS Code</button>
+            <button type="button" data-openin="finder" data-path="${esc(s.cwd)}">${icon('folder', 'sm')}Finder</button>
+            ${s.provider_sid && s.provider !== 'gemini' ? `<button type="button" data-act="resume-terminal" title="Continue this session in Terminal with ${PROVIDERS[s.provider].agent}">${icon('terminal', 'sm')}Terminal<small>continue this session</small></button>` : `<button type="button" data-openin="terminal" data-path="${esc(s.cwd)}">${icon('terminal', 'sm')}Terminal</button>`}
+          </div></details>` : ''}
+          <button class="tool-pill chg-pill" id="s-changes" type="button" data-chg="open" hidden title="What this session changed in its folder"></button>
+          <span class="s-run" id="s-run"></span>
+          <button class="tool-pill pg-pill" id="s-preview" type="button" data-pg="open" hidden title="Show the page this session wrote, next to the chat"></button>
+          <span class="s-previews" id="s-previews"></span>
+          <span class="spacer"></span>
+          ${EMBED ? '' : versionPill(s, 'id="s-version"')}
           <button class="tool-pill" type="button" data-act="transfer" title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}New version</button>
+          ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}Compact</button>` : ''}
           <button class="tool-pill" type="button" data-act="archive" title="${s.archived ? 'Move back to the lists' : 'Hide from the lists; still searchable'}">${icon('archive', 'sm')}${s.archived ? 'Unarchive' : 'Archive'}</button>
         </div>
       </div>
@@ -2454,6 +2632,8 @@ function sessionShell(s) {
             <label class="tool-pill acct-pill" title="Account for the next messages">${provMark(s.provider)}<span class="pill-text"></span><select id="switch-acct" aria-label="Account">
               ${sameProv.map((x) => `<option value="${x.id}" ${x.id === s.account_id ? 'selected' : ''}>${esc(x.label)}${x.auth === 'api' ? ' (API)' : ''}</option>`).join('')}
             </select></label>
+            <label class="tool-pill model-pill" title="Model for the next messages">${icon('spark', 'sm')}<span class="pill-text"></span><select id="s-model" aria-label="Model">${modelOptions(state.models?.[s.account_id], s.model)}</select></label>
+            ${s.mode === 'agent' && s.provider === 'openai' ? `<span class="tool-pill static" title="Codex sandbox">${icon('shield', 'sm')}${esc(CODEX_SANDBOX[s.permission] || s.permission || '')}</span>` : ''}
             ${s.mode === 'agent' && PERM_MODES[s.provider] ? `<label class="tool-pill mode-pill" title="What ${PROVIDERS[s.provider].agent} may do without asking">${icon('hand', 'sm')}<span class="pill-text"></span><select id="s-mode" aria-label="Permission mode">${Object.entries(PERM_MODES[s.provider]).map(([k, l]) => `<option value="${k}" ${s.permission === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
             <span class="spacer"></span>
             <span class="q-hint" id="q-hint" hidden>↵ queue · ⌘↵ stop and send now</span>
@@ -2942,7 +3122,7 @@ const UPL_ACCEPT = 'image/*,application/pdf';
 const uploads = new Map(); // anahtar -> [{ lid, name, mime, size, id?, err?, busy?, url?, job? }]
 let uplSeq = 0;
 const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-const uplKeyOf = (el) => (el?.closest('#new-form') ? 'new' : el?.closest('#composer') ? state.current?.id : null);
+const uplKeyOf = (el) => (el?.closest('#new-form, #home-new') ? 'new' : el?.closest('#composer') ? state.current?.id : null);
 
 /** Mesaj kutusundaki ataç düğmesi ve gizli dosya alanı */
 const uplButton = (key, cls = 'tool-pill') => `<button class="${cls} upl-btn" type="button" data-upl="${esc(key)}" title="Attach images or PDFs (or paste / drop them here)" aria-label="Attach files">${icon('clip', 'sm')}</button><input type="file" hidden multiple accept="${UPL_ACCEPT}" data-uplinput="${esc(key)}">`;
@@ -3066,14 +3246,14 @@ document.addEventListener('change', (e) => {
   t.value = '';
 });
 document.addEventListener('paste', (e) => {
-  const key = ['composer-text', 'new-text'].includes(e.target.id) && uplKeyOf(e.target);
+  const key = ['composer-text', 'new-text', 'hn-text'].includes(e.target.id) && uplKeyOf(e.target);
   const files = [...(e.clipboardData?.files || [])];
   if (!key || !files.length) return;
   e.preventDefault();
   addUploads(key, files);
 });
 // Sürükle-bırak: mesaj kutusuna ya da yeni oturum penceresine
-const uplDropTarget = (e) => (e.dataTransfer?.types?.includes('Files') ? e.target.closest?.('#composer, #new-form') : null);
+const uplDropTarget = (e) => (e.dataTransfer?.types?.includes('Files') ? e.target.closest?.('#composer, #new-form, #home-new') : null);
 document.addEventListener('dragover', (e) => { const f = uplDropTarget(e); if (!f) return; e.preventDefault(); f.classList.add('upl-drop'); });
 document.addEventListener('dragleave', (e) => { const f = uplDropTarget(e); if (f && !f.contains(e.relatedTarget)) f.classList.remove('upl-drop'); });
 document.addEventListener('drop', (e) => {
@@ -3291,12 +3471,19 @@ async function sheetWelcome() {
       <li><b>Start a session.</b> Press <b>+ New session</b>. Code works in a folder (Claude Code, Codex…); Chat just talks. Pick a project so it is easy to find later.</li>
       <li><b>Follow it in War Room.</b> Every session on one board: orange needs you, green is working. Answer from your phone too.</li>
     </ol>
+    <div class="welcome-mem welcome-wd" id="welcome-wd">${wdRowHTML()}</div>
     ${memOn ? `<div class="welcome-mem">${icon('layers')}<div><b>Shared memory is on</b><small>Claude Code and Codex share one memory of your past work. Manage it in Memory.</small></div></div>`
     : `<label class="welcome-mem">${icon('layers')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-mem" ${dev ? '' : 'checked'}> <b>Turn on shared memory</b> <span class="dim">(recommended)</span></span>
       <small>One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today. Sets it up in Claude Code and Codex: an <code>ai-office</code> entry, searching without asking each time, and a 3-line reminder in your <code>CLAUDE.md</code> / <code>AGENTS.md</code>. Turn it off anytime in Memory.</small>
       ${dev ? `<small><b>Unticked here:</b> this AI Office runs from a git checkout. Ticking it moves Claude Code and Codex from your main AI Office to this one (port ${esc(location.port)}).</small>` : ''}</span></label>`}
     ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Security & privacy</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
   </div><div class="sheet-foot"><button class="btn ghost" type="button" data-act="welcome-guide">Open the guide</button><button class="btn primary" type="button" data-act="welcome-done">Get started</button></div>`);
+}
+/** Proje klasörü (Settings → Folders'taki "Projects folder"): hoş geldin penceresinde ve Guide'da; "Choose a folder" penceresiyle seçilir */
+function wdRowHTML() {
+  const wd = workDir();
+  return `${icon('folder')}<div><b>Projects folder</b><small>${wd ? `New projects get a folder inside <code>${esc(home(wd))}</code>.` : 'Where you keep your work, e.g. <code>~/projects</code>. New projects get a folder inside it. Optional.'}</small></div>
+    <button class="btn sm" type="button" data-browse="wd-pick">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="wd-pick" value="${esc(home(wd || ''))}">`;
 }
 /** Hoş geldin kapanırken: Shared memory işaretliyse bağla (Get started ya da Open the guide; × ile kapatmak bağlamaz) */
 async function welcomeDone() {
@@ -3463,55 +3650,171 @@ async function saveWorkDir(value) {
 }
 
 // ---------- Guide: her ekran tek kart, en çok üç satır ----------
-const GUIDE = [
-  { icon: 'plug', t: 'Start in 3 steps', go: 'connections', btn: 'Settings', lines: [
-    '<b>1. Add a model account</b> under Settings: Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key. Not sure how? Press <b>Set up</b> next to the model.',
-    '<b>2. Start a session</b> with <b>+ New session</b>. <b>Code</b> works in a folder (Claude Code, Codex…); <b>Chat</b> just talks. Pick a project so it is easy to find later.',
-    '<b>3. Follow it in War Room.</b> Answer, approve or stop it there, on your Mac or your phone.',
-  ] },
-  { icon: 'radar', t: 'War Room', go: 'warroom', btn: 'Open War Room', lines: [
-    'Every session on one board. <b>Orange</b> means it needs you, <b>green</b> is working, a blue dot is a new reply.',
-    'Click a card to answer it in place. <kbd>N</kbd> opens the next one waiting for you.',
-    'Projects are on the left; the pencil renames, sorts and deletes them. <b>Later</b> lists what you left for later in each project.',
-  ] },
-  { icon: 'chat', t: 'In a session', lines: [
-    'Approve or deny tool requests on the card; <b>Stop</b> sits next to Send.',
-    'Attach images or PDFs with the clip, paste or drag and drop.',
-    'Long session? <b>New version</b> continues in a fresh one; pick <b>Copy</b> there to branch off and keep this one going. <b>Open in…</b> opens VS Code, Terminal, or the same session in Terminal.',
-  ] },
-  { icon: 'home', t: 'Home', go: 'home', btn: 'Open Home', lines: [
-    'Account limits, sessions per day and your projects at a glance.',
-    'Background and Previews show dev servers and jobs left running; share a preview to your phone or stop it.',
-    '<b>To-do</b> on Home is your own task list (press <kbd>T</kbd> anywhere to add one). Star the important ones to keep them on top.',
-  ] },
-  { icon: 'layers', t: 'Memory', go: 'memory', btn: 'Open Memory', lines: [
-    'Claude and Codex keep their own notes in your folders. AI Office shows them and never adds anything to your sessions.',
-    '<b>Shared memory</b>: one memory for all your AI tools. Claude Code and Codex find your earlier work and notes from any folder.',
-    '<b>Merge project memory</b>: notes spread over a project\'s folders come together in its main folder.',
-    '<b>Create shared rules</b>: rules you repeat in every project go into one file every session reads.',
-    'The <b>Shared memory</b> button (Home and Memory) answers your questions from your notes, and from your past conversations once shared memory is on, naming the source of each fact.',
-  ] },
-  { icon: 'panes', t: 'Grid', go: 'grid', btn: 'Open Grid', lines: [
-    'Watch and drive several sessions side by side.',
-  ] },
-  { icon: 'globe', t: 'On your phone', act: 'open-devices', btn: 'Connect a device', lines: [
-    'Turn on Tailscale, then open <b>Settings → Hosts & Devices → Connect a device</b>: scan the QR code with the phone\'s camera, or type the short code on a tablet or another computer. No key to type.',
-    'Add it to the Home Screen to use it like an app.',
-  ] },
-  { icon: 'bolt', t: 'Shortcuts', lines: [
-    '<kbd>⌘K</kbd> search all sessions · <kbd>T</kbd> add a to-do · <kbd>N</kbd> next waiting · <kbd>/</kbd> search the board · <kbd>Esc</kbd> close',
-  ] },
+// ---------- Guide (2026-11-30): canlı başlangıç adımları, "How do I…?" (Show me ile ilgili ekrana), çizimli ekran kartları, What's new, kısayollar; arama hepsini süzer ----------
+const GUIDE_HOW = [
+  { q: 'Start something without opening a window', a: 'Type the task in the box on <b>Home</b>, pick the model and folder, press <kbd>⌘</kbd><kbd>↵</kbd>.', go: 'home', k: 'new task home start composer' },
+  { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Hosts & Devices → Connect a device</b>). <b>War Room</b> shows Allow / Deny on every card that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
+  { q: 'Find something I worked on before', a: 'Press <b>Shared memory</b>: ask in plain words, or switch to <b>Search conversations</b>. <kbd>⌘K</kbd> searches session titles.', askmem: 'all', k: 'find search past earlier memory ask conversation' },
+  { q: 'Let Claude Code and Codex remember my past work', a: 'Turn on <b>Shared memory</b>. Sessions anywhere on this Mac can then search your notes and past conversations.', act: 'mem-search', btn: 'Shared memory', k: 'shared memory mcp remember codex claude code' },
+  { q: 'See what I have been working on', a: '<b>Memory → Memory Graph</b> maps your work into areas, systems, decisions and open work, each with its source.', act: 'guide-graph', k: 'graph map knowledge memory overview' },
+  { q: 'See and undo what a session changed', a: '<b>Changes</b> in the session toolbar shows the diff; each turn has <b>Review</b> and <b>Rewind</b>.', act: 'guide-chat', k: 'changes diff review rewind undo git' },
+  { q: 'Continue a session in Terminal or VS Code', a: 'In the session, <b>Open In</b> → <b>Terminal</b> continues the same conversation there; VS Code and Finder open its folder.', act: 'guide-chat', k: 'terminal vscode finder open continue' },
+  { q: 'Give the same task to two models', a: 'In <b>New session</b>, turn on <b>Compare</b> and pick the models; their answers sit side by side.', act: 'new-task', btn: 'New session', k: 'compare two models side by side' },
+  { q: 'Run a task on a schedule', a: '<b>War Room → Scheduled</b>: pick a session or write a prompt and set when it runs.', act: 'guide-sched', k: 'schedule cron daily recurring timer' },
+  { q: 'Keep a long session fast', a: 'When a session grows, <b>New version</b> continues in a fresh one with a handover note; <b>Compact</b> shrinks it in place.', act: 'guide-chat', k: 'long slow tokens context compact new version' },
+  { q: 'Leave work for later', a: 'Agents keep a “Later” list in each project; you find it on Home under <b>For agents</b> and start any item with <b>Start</b>.', go: 'home', k: 'later todo for agents backlog' },
+  { q: 'Preview a page or dev server on my phone', a: 'A session that writes a page shows <b>Preview</b>; a running dev server shows <b>Share preview</b> for your devices.', act: 'guide-chat', k: 'preview dev server vite share phone' },
 ];
+const GUIDE_SCREENS = [
+  { icon: 'home', t: 'Home', go: 'home', art: 'home', d: 'What needs you, what is running, your projects and to-dos, and a box to start the next task.' },
+  { icon: 'radar', t: 'War Room', go: 'warroom', art: 'warroom', d: 'Every session on one board. Orange needs you, green is working, blue is a new reply. <kbd>N</kbd> jumps to the next one waiting.' },
+  { icon: 'session', t: 'Chat', go: 'session', art: 'chat', d: 'One session: messages, approvals, changes, previews and the tools around it.' },
+  { icon: 'panes', t: 'Grid', go: 'grid', art: 'grid', d: 'Watch and drive up to four sessions side by side.' },
+  { icon: 'layers', t: 'Memory', go: 'memory', art: 'memory', d: 'Your assistants’ notes per project (Memory Files) and a map of your work (Memory Graph).' },
+  { icon: 'bolt', t: 'Skills', go: 'skills', art: 'skills', d: 'The skills Claude and Codex can use, read from their own folders.' },
+];
+const GUIDE_NEW = [
+  ['Memory Graph', 'A map of your work, built on request from your notes and conversations.'],
+  ['Shared memory', 'One memory for Claude Code and Codex; ask it or search your past conversations.'],
+  ['Home', 'Start a task right from Home; see what changed since you left.'],
+  ['Chat in the menu', 'Opens the session you were last in.'],
+  ['Sign-in', 'This Mac opens without a key; other devices connect with a short code.'],
+];
+const GUIDE_KEYS = [[['⌘', 'K'], 'Search sessions'], [['T'], 'Add a to-do'], [['N'], 'Next session that needs you'], [['/'], 'Search the board'], [['⌘', '↵'], 'Start or send'], [['Esc'], 'Close']];
+/** Ekranın küçük şematik çizimi (sadece kutular; renkler temadan) */
+function guideArt(k) {
+  const b = (x, y, w, h, c = '') => `<i class="ga-b ${c}" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%"></i>`;
+  const arts = {
+    home: b(6, 10, 40, 8, 'ga-t') + b(6, 24, 88, 18, 'ga-s') + b(6, 48, 27, 16) + b(37, 48, 27, 16) + b(68, 48, 26, 16) + b(6, 70, 43, 22) + b(52, 70, 42, 22),
+    warroom: b(5, 10, 18, 82) + b(27, 10, 22, 26, 'ga-w') + b(53, 10, 22, 26, 'ga-o') + b(79, 10, 16, 26) + b(27, 40, 22, 26, 'ga-o') + b(53, 40, 22, 26) + b(79, 40, 16, 26, 'ga-n') + b(27, 70, 22, 22) + b(53, 70, 22, 22, 'ga-w'),
+    chat: b(6, 8, 60, 8, 'ga-t') + b(40, 24, 50, 10, 'ga-s') + b(6, 40, 70, 8) + b(6, 52, 60, 8) + b(6, 64, 76, 12, 'ga-o') + b(6, 82, 88, 10),
+    grid: b(5, 8, 43, 40) + b(52, 8, 43, 40, 'ga-w') + b(5, 52, 43, 40, 'ga-o') + b(52, 52, 43, 40),
+    memory: `<svg viewBox="0 0 100 60" preserveAspectRatio="none" class="ga-svg"><path d="M20 20L45 30L75 15M45 30L60 48M20 20L25 45M75 15L80 40"/><circle cx="20" cy="20" r="4" class="c1"/><circle cx="45" cy="30" r="5" class="c2"/><circle cx="75" cy="15" r="4" class="c3"/><circle cx="60" cy="48" r="3" class="c1"/><circle cx="25" cy="45" r="3" class="c2"/><circle cx="80" cy="40" r="3" class="c3"/></svg>`,
+    skills: b(5, 10, 22, 82) + b(31, 10, 64, 10, 'ga-t') + b(31, 26, 30, 14) + b(65, 26, 30, 14) + b(31, 46, 30, 14) + b(65, 46, 30, 14, 'ga-s') + b(31, 66, 30, 14) + b(65, 66, 30, 14),
+  };
+  return `<div class="ga">${arts[k] || ''}</div>`;
+}
+/** Başlangıç adımları: durum canlı (hesap, ilk oturum, Shared memory, telefon) */
+function guideSteps() {
+  if (!state.memSearch && !memSearchLoading) { memSearchLoading = true; loadMemSearch().finally(() => { memSearchLoading = false; if (state.route === 'guide') paintGuide(); }); }
+  if (!state.devices) loadDevices().then(() => { if (state.route === 'guide') paintGuide(); });
+  loadTodos();
+  const acc = (state.data?.accounts || []).some((a) => a.enabled), ses = (state.data?.sessions || []).length > 0;
+  const steps = [
+    { done: acc, t: 'Add a model account', d: 'Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key.', btn: `<button class="btn sm primary" type="button" data-go="connections">Add account</button>` },
+    { done: !!workDir(), t: 'Set your projects folder', d: workDir() ? `New projects go in ${esc(home(workDir()))}.` : 'Where you keep your work; new projects get a folder inside it.', btn: `<button class="btn sm" type="button" data-browse="wd-pick">Choose…</button><input type="hidden" id="wd-pick" value="">` },
+    { done: ses, t: 'Start a session', d: 'Code works in a folder; Chat just talks.', btn: `<button class="btn sm${acc ? ' primary' : ''}" type="button" data-act="new-task">New session</button>` },
+    { done: (state.todos || []).length > 0, t: 'Add a to-do', d: 'Your own task list. Press <kbd>T</kbd> anywhere to add one.', btn: `<button class="btn sm" type="button" data-act="todo-quick">Add a to-do</button>`, wait: !state.todos },
+    { done: !!state.memSearch?.on, t: 'Turn on shared memory', d: 'Claude Code and Codex find your past work.', btn: `<button class="btn sm" type="button" data-act="mem-search">Turn on</button>`, wait: !state.memSearch },
+    { done: !!(state.devices?.devices?.length || state.devices?.current), t: 'Connect your phone', d: 'Follow and approve from anywhere.', btn: `<button class="btn sm" type="button" data-act="device-pair">Connect</button>`, wait: !state.devices },
+  ];
+  const n = steps.filter((x) => x.done).length;
+  return `<section class="panel gd-start"><div class="gd-start-h"><div><h2>${n === steps.length ? 'You’re all set' : 'Get set up'}</h2><p>${n} of ${steps.length} done</p></div><div class="gd-bar"><i style="width:${n / steps.length * 100}%"></i></div></div>
+    <div class="gd-steps">${steps.map((x, i) => `<div class="gd-step${x.done ? ' done' : ''}"><span class="gd-n">${x.done ? icon('check', 'sm') : i + 1}</span><div><b>${x.t}</b><small>${x.d}</small></div>${x.done || x.wait ? '' : x.btn}</div>`).join('')}</div></section>`;
+}
+const guideHit = (q, ...parts) => !q || parts.join(' ').toLowerCase().replace(/<[^>]+>/g, '').includes(q);
+function guideBody() {
+  const q = (state.guideQ || '').trim().toLowerCase();
+  const how = GUIDE_HOW.filter((h) => guideHit(q, h.q, h.a, h.k));
+  const scr = GUIDE_SCREENS.filter((g) => guideHit(q, g.t, g.d));
+  const nw = GUIDE_NEW.filter(([t, d]) => guideHit(q, t, d));
+  const keys = GUIDE_KEYS.filter(([k, d]) => guideHit(q, k.join(' '), d));
+  const show = (h) => h.go ? `data-go="${h.go}"` : h.askmem ? `data-askmem="${h.askmem}"` : `data-act="${h.act}"`;
+  if (!how.length && !scr.length && !nw.length && !keys.length) return `<p class="gd-empty">Nothing matches “${esc(state.guideQ)}”.</p>`;
+  return `${q ? '' : guideSteps()}
+    ${scr.length ? `<section class="gd-sec"><h2>The screens</h2><div class="gd-screens">${scr.map((g) => `<button type="button" class="gd-scr" data-go="${g.go}">${guideArt(g.art)}<span class="gd-st">${icon(g.icon, 'sm')}<b>${g.t}</b></span><small>${g.d}</small></button>`).join('')}</div></section>` : ''}
+    ${how.length ? `<section class="gd-sec"><h2>How do I…?</h2><div class="gd-how">${how.map((h) => `<div class="gd-q"><b>${h.q}</b><p>${h.a}</p><button class="btn sm ghost" type="button" ${show(h)}>${h.btn || 'Show me'} ›</button></div>`).join('')}</div></section>` : ''}
+    <div class="gd-two">
+      ${nw.length ? `<section class="gd-sec"><h2>What’s new</h2><div class="panel gd-list">${nw.map(([t, d]) => `<div><span class="gd-dot"></span><b>${t}</b><small>${d}</small></div>`).join('')}</div></section>` : ''}
+      ${keys.length ? `<section class="gd-sec"><h2>Shortcuts</h2><div class="panel gd-keys">${keys.map(([k, d]) => `<div><span>${k.map((x) => `<kbd>${x}</kbd>`).join('')}</span><small>${d}</small></div>`).join('')}</div></section>` : ''}
+    </div>`;
+}
+function paintGuide() { const el = $('#guide-body'); if (el) el.innerHTML = guideBody(); }
 function viewGuide() {
-  return `<div class="page">
-    <div class="page-head"><div><h1>Guide</h1><p>How AI Office works and what each screen is for. One minute, then you are set.</p></div><span class="spacer"></span><button class="btn ghost" type="button" data-act="welcome-again">Show the welcome again</button></div>
-    <div class="guide-grid">${GUIDE.map((g) => `<section class="panel panel-pad guide-card">
-      <div class="section-title"><span class="guide-ic">${icon(g.icon)}</span><h2>${g.t}</h2>${g.go || g.act ? `<span class="spacer"></span><button class="btn sm ghost" type="button" ${g.act ? `data-act="${g.act}"` : `data-go="${g.go}"`}>${g.btn}</button>` : ''}</div>
-      <ul>${g.lines.map((l) => `<li>${l}</li>`).join('')}</ul>
-    </section>`).join('')}</div>
+  return `<div class="page gd">
+    <div class="page-head"><div><h1>Guide</h1><p>How AI Office works, and how to get things done.</p></div><span class="spacer"></span>
+      <label class="gd-find">${icon('search', 'sm')}<input id="guide-q" type="search" placeholder="Search the guide…" value="${esc(state.guideQ || '')}" aria-label="Search the guide" autocomplete="off"></label>
+      <button class="btn ghost" type="button" data-act="welcome-again">Show the welcome again</button></div>
+    <div id="guide-body" class="gd-body">${guideBody()}</div>
   </div>`;
 }
 
+// ---------- Artifacts (server: /api/artifacts, artifacts.js): claude.ai'de yayınlananlar ve Preview'ın sakladığı yerel sayfalar; model yok ----------
+state.artQ = ''; state.artProj = '';
+let artLoading = false;
+async function loadArtifacts(force = false) {
+  if (artLoading || (!force && state.artifacts && Date.now() - state.artifactsAt < 30_000)) return;
+  artLoading = true;
+  try { state.artifacts = await api('/api/artifacts'); state.artifactsAt = Date.now(); } catch (e) { state.artifacts = state.artifacts || { items: [], error: e.message }; }
+  artLoading = false;
+  if (state.route === 'artifacts') paintArtifacts();
+  else if (state.route === 'warroom' && project(state.wrProj)) { const el = $('#wr-artbox'); if (el) el.outerHTML = artBox(state.wrProj); }
+}
+const artWhen = (t) => (t ? ago(t) : '');
+function artCard(a, compact = false) {
+  const p = project(a.session?.project), local = a.local;
+  const kind = a.kind === 'claude' ? `<span class="art-kind claude">claude.ai</span>` : `<span class="art-kind local">Local page</span>`;
+  const acts = [
+    a.url ? `<a class="btn sm${compact ? ' ghost' : ' primary'}" href="${esc(a.url)}" target="_blank" rel="noopener">${icon('ext', 'sm')}Open</a>` : '',
+    local ? `<button class="btn sm${a.url || compact ? ' ghost' : ' primary'}" type="button" data-artpv="${esc(local.sid)}" data-vid="${esc(local.vid)}" data-title="${esc(a.title)}">${icon('globe', 'sm')}Preview</button>` : '',
+    a.session?.office_id ? `<button class="btn sm ghost" type="button" data-session="${esc(a.session.office_id)}">Session</button>` : a.session?.id ? `<button class="btn sm ghost" type="button" data-memconv="${esc(a.session.id)}">Conversation</button>` : '',
+  ].join('');
+  if (compact) return `<div class="art-row"><span class="art-ic">${icon(a.kind === 'claude' ? 'artifact' : 'file', 'sm')}</span><span class="art-main"><b title="${esc(a.title)}">${esc(a.title)}</b><small>${a.kind === 'claude' ? 'claude.ai' : 'Local page'} · ${esc(artWhen(a.at))}</small></span><span class="art-acts">${acts}</span></div>`;
+  return `<article class="art-card">
+    <div class="art-top">${kind}${p ? `<span class="art-proj"><i class="pc-dot" style="background:${p.color}"></i>${esc(p.name)}</span>` : ''}<span class="spacer"></span><small>${esc(artWhen(a.at))}</small></div>
+    <h3 title="${esc(a.title)}">${esc(a.title)}</h3>
+    ${a.description ? `<p>${esc(a.description)}</p>` : ''}
+    <div class="art-meta">${a.session?.title ? `<span title="${esc(a.session.title)}">${icon('chat', 'sm')}${esc(a.session.title)}</span>` : ''}${a.file ? `<span class="mono" title="${esc(a.file)}">${esc(base(a.file))}</span>` : ''}${a.versions > 1 ? `<span>${a.versions} versions</span>` : ''}</div>
+    <div class="art-acts">${acts}</div>
+  </article>`;
+}
+function artFiltered() {
+  const d = state.artifacts; if (!d) return null;
+  const q = (state.artQ || '').trim().toLocaleLowerCase('tr').replace(/ı/g, 'i');
+  return d.items.filter((a) => (!state.artProj || (state.artProj === '__none' ? !project(a.session?.project) : a.session?.project === state.artProj))
+    && (!q || `${a.title} ${a.description || ''} ${a.file || ''} ${a.session?.title || ''} ${project(a.session?.project)?.name || ''}`.toLocaleLowerCase('tr').replace(/ı/g, 'i').includes(q)));
+}
+function artBodyHTML() {
+  const d = state.artifacts;
+  if (!d) { loadArtifacts(); return '<div class="dim">Loading…</div>'; }
+  const list = artFiltered();
+  const note = d.shared ? '' : `<div class="mm-banner">${icon('layers', 'sm')}<span>Showing artifacts from AI Office sessions. Turn on shared memory to include the ones made in Terminal, VS Code and the desktop app.</span><button class="btn sm" type="button" data-act="mem-search">Turn on</button></div>`;
+  if (!d.items.length) return `${note}<div class="panel panel-pad art-empty"><h3>No artifacts yet</h3><p class="dim">When Claude publishes a page to claude.ai (an artifact), or a session writes an HTML page in your folders, it shows up here with its project and session.</p></div>`;
+  return `${note}<div class="art-count dim">${list.length === d.items.length ? `${d.items.length} ${d.items.length === 1 ? 'artifact' : 'artifacts'}` : `${list.length} of ${d.items.length}`}</div>
+    ${list.length ? `<div class="art-grid">${list.map((a) => artCard(a)).join('')}</div>` : '<p class="dim">Nothing matches this filter.</p>'}`;
+}
+function paintArtifacts() { const el = $('#art-body'); if (el) el.innerHTML = artBodyHTML(); }
+function viewArtifacts() {
+  loadArtifacts();
+  const ps = (state.data?.projects || []).filter((p) => !state.data.archivedProjects?.some((a) => a.id === p.id));
+  return `<div class="wr navy wr-mempage wr-artpage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('artifact')}</span><div><h1>Artifacts</h1><small class="hide-mobile">Pages your assistants made: published to claude.ai, or written as HTML in your folders.</small></div></div>
+    <label class="mem-search art-search">${icon('search', 'sm')}<input id="art-q" type="search" placeholder="Search artifacts…" value="${esc(state.artQ)}" aria-label="Search artifacts" autocomplete="off"></label>
+    <label class="art-psel"><select id="art-proj" aria-label="Project"><option value="">All projects</option>${ps.map((p) => `<option value="${p.id}" ${state.artProj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__none" ${state.artProj === '__none' ? 'selected' : ''}>Not in a project</option></select></label>
+    <span class="wr-acts"><button class="btn ghost sm" type="button" data-act="art-refresh">${icon('refresh', 'sm')}Refresh</button></span></header>
+    <div class="art-page" id="art-body">${artBodyHTML()}</div></div>`;
+}
+/** War Room'da seçili projenin panelinde: o projenin son artifact'leri (yoksa bölüm yok) */
+function artBox(pid) {
+  if (!state.artifacts) loadArtifacts();
+  const items = (state.artifacts?.items || []).filter((a) => a.session?.project === pid);
+  const body = !state.artifacts ? '<div class="dim" style="font-size:13px">Loading…</div>'
+    : items.length ? `<div class="art-rows">${items.slice(0, 5).map((a) => artCard(a, true)).join('')}</div>`
+    : `<p class="dim art-none">No artifacts in this project yet. Pages Claude publishes to claude.ai, or HTML pages a session writes, show up here.${state.artifacts.shared ? '' : ' Turn on shared memory to include sessions from Terminal and VS Code.'}</p>`;
+  return `<section class="panel panel-pad proj-box wr-ps" id="wr-artbox"><div class="section-title"><h2>Artifacts</h2>${items.length ? `<span class="dim">${items.length}</span>` : ''}<span class="spacer"></span><button class="linkish" type="button" data-artall="${esc(pid)}">All ›</button></div>
+    ${body}</section>`;
+}
+/** Yerel sayfanın önizlemesi: kayıtlı son sürüm, yalıtılmış çerçevede (Preview paneliyle aynı) */
+async function artPreview(sid, vid, title) {
+  openSheet(`${sheetHead(esc(title || 'Preview'))}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot"><button class="btn ghost" type="button" data-session="${esc(sid)}">Go to session</button><span class="spacer"></span><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
+  try {
+    const v = await api(`/api/sessions/${sid}/page-versions/${vid}`);
+    const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
+    const html = /<head[^>]*>/i.test(v.html) ? v.html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + v.html;
+    const box = $('.art-pv'); if (!box) return;
+    box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
+    box.querySelector('iframe').srcdoc = html;
+  } catch (e) { const box = $('.art-pv'); if (box) box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
+}
 
 // ---------- Pencereler ----------
 function openSheet(inner, { wide = false } = {}) {
@@ -4265,7 +4568,7 @@ async function copyText(el) {
 function hrefFor(el) {
   if (!el) return null;
   const d = el.dataset;
-  return d.session ? `#session-${d.session}` : d.rail ? `#session-${d.rail}` : d.openproject && d.openproject !== '__none' ? `#project-${d.openproject}` : d.go ? `#${d.go}` : null;
+  return d.session ? `#session-${d.session}` : d.rail ? `#session-${d.rail}` : d.openproject && d.openproject !== '__none' ? `#project-${d.openproject}` : d.go === 'session' ? (lastSessionId() ? `#session-${lastSessionId()}` : null) : d.go ? `#${d.go}` : null;
 }
 const NEW_TAB_SEL = '[data-session], [data-rail], [data-openproject], [data-go]';
 // Orta tık: bağlantı olmayan satırları da yeni sekmede aç
@@ -4283,7 +4586,8 @@ document.addEventListener('click', async (e) => {
     if (href) { e.preventDefault(); window.open(`${location.pathname}${href}`, '_blank'); return; }
   }
   if (link) e.preventDefault(); // düz tık: uygulama içinde gezin
-  const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session]');
+  if (e.target.closest('[data-wrask]')) return; // satır içi onay düğmeleri: kendi dinleyicisi cevaplar, satır açılmasın
+  const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session], .hm-row[data-session]');
   if (!t) return;
   if (t.dataset.copyid) {
     e.preventDefault(); e.stopPropagation();
@@ -4328,10 +4632,19 @@ document.addEventListener('click', async (e) => {
   if (d.collecttarget) { collectFlow[d.collecttarget] = !collectFlow[d.collecttarget]; sheetCollect(); return; }
   if (d.askacct) { if (askFlow.account !== d.askacct) askFlow.model = null; askFlow.account = d.askacct; sheetAsk(); return; }
   if (d.askmem) { sheetAsk(d.askmem); return; }
+  if (d.artpv) { artPreview(d.artpv, d.vid, d.title); return; }
+  if (d.artall) { state.artProj = d.artall; state.artQ = ''; go('artifacts'); return; }
+  // Home
+  if (d.hnmode) { draft.mode = d.hnmode; hmPaintComposer(); return; }
+  if ('hmprojopen' in d) { state.hmProjOpen = !state.hmProjOpen; hmPaintProjects(); return; }
+  if (d.hmproj) { state.hmProj = d.hmproj; const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); return; }
+  if (d.hmstop) { t.disabled = true; try { await api(`/api/sessions/${d.hmstop}/interrupt`, { method: 'POST' }); toast('Stopping…'); refreshSoon(); } catch (er) { toast(er.message, false); t.disabled = false; } return; }
+  if (d.hmswitch) { go('session', { session: d.hmswitch }); for (let i = 0; i < 30 && state.current?.id !== d.hmswitch; i++) await new Promise((r) => setTimeout(r, 100)); if (state.current?.id === d.hmswitch) openTransfer(); return; }
   // Memory → Memory Files | Memory Graph
   if (d.memtab) { state.memMode = d.memtab; store.set('aio-mem-mode', d.memtab); render(); return; }
   if (d.mmsel) { mmSelect(d.mmsel); return; }
   if (d.mmview) { mmFlow.list = d.mmview === 'list'; render(); return; }
+  if (d.mmzoom === 'full') { mmFull(!mmFlow.full); return; }
   if (d.mmzoom) { if (d.mmzoom === 'fit') mmSetView({ ...state.memMapLayout.fit }); else mmZoom(d.mmzoom === 'in' ? 1 / 1.3 : 1.3); return; }
   if (d.mmnote) { state.memMode = 'files'; store.set('aio-mem-mode', 'files'); render(); memOpenFile(d.mmnote); return; }
   if (d.mmacct) { mmFlow.account = d.mmacct; mmFlow.model = null; render(); return; }
@@ -4366,6 +4679,7 @@ document.addEventListener('click', async (e) => {
     if (v && v.trim()) { await api(`/api/sessions/${cur.id}/rename`, { method: 'POST', body: { title: v.trim() } }); cur.title = v.trim(); t.textContent = cur.title; refreshSoon(); }
     return;
   }
+  if (d.go === 'session' && !d.session) { closeSheet(); const id = lastSessionId(); if (id) go('session', { session: id }); else { draft.cwdTouched = false; sheetNew(); } return; } // menüdeki Sessions
   if (d.go) { closeSheet(); go(d.go, d.session ? {session:d.session} : {}); return; }
   if (d.session) { go('session', { session: d.session }); return; }
   if (d.openproject) { go('project', { project: d.openproject }); return; }
@@ -4548,6 +4862,11 @@ document.addEventListener('click', async (e) => {
     case 'welcome-done': welcomeDone(); break;
     case 'welcome-guide': welcomeDone(); go('guide'); break;
     case 'welcome-again': sheetWelcome(); break;
+    case 'art-refresh': state.artifactsAt = 0; loadArtifacts(true); break;
+    case 'guide-graph': state.memMode = 'map'; store.set('aio-mem-mode', 'map'); go('memory'); break;
+    case 'guide-chat': { const id = lastSessionId(); if (id) go('session', { session: id }); else sheetNew(); break; }
+    case 'guide-sched': state.wrProj = 'scheduled'; store.set('aio-wr-sel', 'scheduled'); go('warroom'); break;
+    case 'hn-start': hmStart(); break;
     case 'graph-build': {
       t.disabled = true;
       try { state.memMap.job = await api('/api/memory/graph/build', { method: 'POST', body: { account_id: mmFlow.account, model: mmFlow.model || null } }); mmFlow.rebuild = false; render(); loadMemMap(); }
@@ -4561,6 +4880,7 @@ document.addEventListener('click', async (e) => {
       try { await api('/api/memory/graph', { method: 'DELETE' }); state.memMap.graph = null; state.memMapLayout = null; mmFlow.view = null; mmFlow.sel = null; render(); toast('Memory graph cleared'); } catch (er) { toast(er.message, false); }
       break;
     case 'mem-merge-pick': sheetMergePick(); break;
+    case 'mem-what': sheetMemWhat(); break;
     case 'telemetry-show': await loadTelemetry(); sheetTelemetry(); break;
     case 'telemetry-reset': try { state.telemetry = await api('/api/telemetry/reset-id', { method: 'POST' }); render(); toast('New install ID'); } catch (er) { toast(er.message, false); } break;
     case 'device-pair': sheetPair(); break;
@@ -4730,6 +5050,13 @@ document.addEventListener('input', (e) => {
   if (t.id === 'new-cwd') { draft.cwdTouched = true; draft.cwd = t.value; document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x.dataset.cwd === t.value)); paintCwdWarn(); paintNsSum(); }
   if (t.id === 'composer-text') { fitComposer(t); if (state.current) setDraft(state.current.id, t.value); }
   if (t.id === 'new-text') { draft.text = t.value; store.set('aio-new-text', t.value); }
+  if (t.id === 'hn-text') { draft.text = t.value; store.set('aio-new-text', t.value); t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 260)}px`; }
+  if (t.id === 'wd-pick' && t.value) { saveWorkDir(t.value).then(() => { const w = $('#welcome-wd'); if (w) w.innerHTML = wdRowHTML(); }); }
+  if (t.id === 'art-q') { state.artQ = t.value; paintArtifacts(); }
+  if (t.id === 'hm-pq') { state.hmProjQ = t.value; hmPaintProjects(); }
+  if (t.id === 'hn-cwd') { draft.cwd = t.value; draft.cwdTouched = true; hmPaintComposer(); } // klasör penceresinden (New session'daki "Choose a folder")
+  if (t.id === 'guide-q') { state.guideQ = t.value; paintGuide(); }
+  if (t.id === 'rail-q') { state.railQ = t.value; const l = $('#rail-list'); if (l) l.innerHTML = railBody(); }
 });
 
 document.addEventListener('change', async (e) => {
@@ -4769,6 +5096,10 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'setup-model') setupFlow.model = t.value;
   if (t.id === 'ask-model') askFlow.model = t.value;
   if (t.id === 'mm-model') mmFlow.model = t.value;
+  if (t.id === 'art-proj') { state.artProj = t.value; paintArtifacts(); }
+  if (t.id === 'hn-acct') { draft.accts = [t.value]; hmPaintComposer(); }
+  if (t.id === 'hn-model') { const a = acct(draft.accts[0]); if (a) draft.models[a.provider] = t.value; }
+  if (t.id === 'hn-project') { draft.project = t.value; draft.cwdTouched = false; hmPaintComposer(); } // klasör yeni seçime göre
   if (t.id === 'ask-scope') { sheetAsk(t.value); return; }
   if (t.id === 'new-model-claude') draft.models.claude = t.value;
   if (t.id === 'new-model-openai') draft.models.openai = t.value;
@@ -4840,6 +5171,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey && !e.altKey && !EMBED && !state.wrOpen && !$('#sheet-root').innerHTML
     && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable && state.token) { e.preventDefault(); sheetTodo(); return; }
   if (e.key === 'Escape' && $('.ns-menu:not([hidden])')) { $('.ns-menu').hidden = true; $('[data-nsacct]')?.setAttribute('aria-expanded', 'false'); return; }
+  if (e.target.id === 'hn-text' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#hn-go')?.disabled) hmStart(); return; }
   if (['new-text', 'new-title'].includes(e.target.id) && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#new-go')?.disabled) startNew(); return; }
   if (e.key === 'Escape') {
     if (EMBED && !$('#sheet-root').innerHTML) parent.postMessage({ type: 'pane-escape' }, location.origin);
@@ -5015,9 +5347,9 @@ function viewMemory(){
  if(!state.memSearch&&!memSearchLoading){memSearchLoading=true;loadMemSearch().finally(()=>{memSearchLoading=false;});}
  const map = state.memMode === 'map';
  return `<div class="wr navy wr-mempage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('layers')}</span><div><h1>Memory</h1><small class="hide-mobile">What your assistants keep in their own files. AI Office only reads and shows them.</small></div></div>
-  <div class="mem-tabrow"><div class="seg mem-tabs" role="tablist" aria-label="Memory view">${[['files', 'Memory Files'], ['map', 'Memory Graph']].map(([k, l]) => `<button type="button" role="tab" class="${state.memMode === k ? 'on' : ''}" aria-selected="${state.memMode === k}" data-memtab="${k}">${l}</button>`).join('')}</div></div>
+  <div class="mem-tabrow"><div class="seg mem-tabs" role="tablist" aria-label="Memory view">${[['files', 'Memory Files'], ['map', 'Memory Graph']].map(([k, l]) => `<button type="button" role="tab" class="${state.memMode === k ? 'on' : ''}" aria-selected="${state.memMode === k}" data-memtab="${k}">${l}</button>`).join('')}</div>${map ? mmBarHTML() : ''}</div>
   <label class="mem-search">${icon('search','sm')}<input id="library-q" type="search" placeholder="${map ? 'Find in the graph…' : 'Search all memory…'}" value="${esc(map ? mmFlow.q : libraryFilters.q)}" aria-label="${map ? 'Find in the graph' : 'Search all memory'}"></label>
-  <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button></span></header>
+  <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn ghost sm" type="button" data-act="mem-what" title="Shared memory, merging project memory and shared rules">${icon('book', 'sm')}What memory does</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button></span></header>
  <div class="page lib-page mem2" id="mem-body">${map ? memMapHTML() : memBodyHTML()}</div></div>`;
 }
 // ---------- Memory Graph (server: /api/memory/graph, memory-graph.js): yapay zekâyla kurulan, konu temelli harita ----------
@@ -5122,28 +5454,40 @@ function memMapHTML() {
   if (!mmFlow.view) mmFlow.view = { ...L.fit };
   if (mmFlow.list === null) mmFlow.list = matchMedia('(max-width: 860px)').matches; // telefonda liste
   const v = mmFlow.view;
-  const meta = `Built with ${esc(PROVIDERS[g.provider]?.name || g.provider)}${g.model ? ` ${esc(modelLabel(g.model))}` : ''} · ${ago(g.built_at)} · ${g.counts.notes} notes${g.counts.conversations ? ` and ${g.counts.conversations} conversations` : ''}${d.new_since ? ` · <b>${d.new_since} new ${d.new_since === 1 ? 'conversation' : 'conversations'} since</b>` : ''}`;
   const graph = `<div class="panel mm-graph" id="mm-graph"><svg id="mm-svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" role="img" aria-label="Map of your work areas, their systems, decisions and open work">
       <g class="mm-links">${L.links.map((l, i) => `<line data-l="${i}" class="${l.cross ? 'cross' : ''}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}" style="--pc:${mmAreaColor(l.s.ai)}"/>${l.cross ? `<line class="mm-hit" data-lh="${i}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}"/>` : ''}`).join('')}</g>
       <g class="mm-nodes">${L.nodes.filter((n) => n.type === 'i').map((n) => `<g class="mm-n i k-${n.it.kind}" data-mm="${esc(n.id)}" tabindex="0" style="--pc:${mmAreaColor(n.ai)}">${mmShape(n.it.kind, n.x, n.y, n.r)}<text x="${n.x + n.r + 6}" y="${n.y + 4}">${esc(n.label)}</text></g>`).join('')}
       ${L.nodes.filter((n) => n.type === 'a').map((n) => `<g class="mm-n a" data-mm="${esc(n.id)}" tabindex="0" style="--pc:${mmAreaColor(n.ai)}"><circle class="mm-ring" cx="${n.x}" cy="${n.y}" r="${n.r + 4}"/><circle class="mm-dot" cx="${n.x}" cy="${n.y}" r="${n.r}"/><text x="${n.x + n.r + 7}" y="${n.y + 4.5}">${esc(n.label)}</text></g>`).join('')}</g></svg>
       <div class="mm-tip" id="mm-tip" hidden></div>
       <div class="mm-legend"><span><i class="lg lg-c"></i>System</span><span><i class="lg lg-d"></i>Decision</span><span><i class="lg lg-o"></i>Open</span><span><i class="lg lg-b"></i>Built</span><span><i class="lg lg-x"></i>Related</span></div>
-      <div class="mm-ctl"><button type="button" class="btn icon sm ghost" data-mmzoom="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn icon sm ghost" data-mmzoom="out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" class="btn sm ghost" data-mmzoom="fit">Fit</button></div></div>`;
+      <div class="mm-ctl"><button type="button" class="btn icon sm ghost" data-mmzoom="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn icon sm ghost" data-mmzoom="out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" class="btn sm ghost" data-mmzoom="fit">Fit</button><button type="button" class="btn icon sm ghost" data-mmzoom="full" aria-label="${mmFlow.full ? 'Exit full screen' : 'Full screen'}" title="${mmFlow.full ? 'Exit full screen (Esc)' : 'Full screen'}">${icon(mmFlow.full ? 'minimize' : 'maximize', 'sm')}</button></div></div>`;
   const list = `<div class="panel panel-pad mm-list">${g.areas.map((a, ai) => `<section class="mm-larea"><h3 data-mmsel="${esc(a.id)}"><i class="pc-dot" style="background:${mmAreaColor(ai)}"></i>${esc(a.name)} <small>${esc(a.status)}</small></h3><p>${esc(a.summary)}</p>
     <ul>${a.items.map((it) => `<li data-mmsel="${esc(it.id)}"><b>${esc(it.name)}</b> <small>${MM_KIND[it.kind][1]}${it.date ? ` · ${esc(it.date)}` : ''}</small><br><span>${esc(it.detail)}</span></li>`).join('')}</ul></section>`).join('')}</div>`;
-  return `${err}<div class="mm-bar"><span class="dim mm-meta">${meta}</span><span class="spacer"></span>
-    <button class="btn sm ghost" type="button" data-act="graph-refresh">${icon('refresh', 'sm')}Refresh</button><button class="btn sm ghost" type="button" data-act="graph-clear">Clear</button>
-    <div class="seg" role="tablist" aria-label="Graph or list">${[['map', 'Graph'], ['list', 'List']].map(([k, l]) => `<button type="button" class="${(mmFlow.list ? 'list' : 'map') === k ? 'on' : ''}" data-mmview="${k}">${l}</button>`).join('')}</div></div>
-    <div class="mm-wrap">${mmFlow.list ? list : graph}<aside class="panel panel-pad mm-side" id="mm-side">${mmSideHTML()}</aside></div>`;
+  return `${err}<div class="mm-wrap${mmFlow.full && !mmFlow.list ? ' mm-full' : ''}">${mmFlow.list ? list : graph}<aside class="panel panel-pad mm-side" id="mm-side">${mmSideHTML()}</aside></div>`;
 }
 /** Grafik alanının yaklaşık boyutu (çizmeden önce): sayfa genişliğinden yan panel düşülür; yükseklik CSS'teki ile aynı */
 function mmBox() {
+  if (mmFlow.full) return [Math.round(Math.max(360, innerWidth > 860 ? innerWidth - 28 - 354 : innerWidth - 28) / 20) * 20, Math.round((innerHeight - 28) / 20) * 20]; // tam ekran
   const body = $('#mem-body'), w = body ? body.clientWidth - 48 : innerWidth - 140;
   return [Math.round(Math.max(360, innerWidth > 860 ? w - 354 : w) / 20) * 20, Math.round(Math.max(460, innerHeight - 250) / 20) * 20];
 }
+/** Tam ekran: grafik ve yan panel bütün pencereyi kaplar (iPhone'da da çalışsın diye tarayıcı tam ekranı değil); yerleşim o boyuta göre yeniden */
+function mmFull(on) { mmFlow.full = on; render(); }
+globalThis.document?.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mmFlow.full && state.route === 'memory') mmFull(false); });
+// Memory başlığı yapışkan ve yüksekliği değişken (sekmeler, arama, telefonda iki satır): altındaki yapışkan parçalar onun altında dursun diye yüksekliği --memhead-h
+const memHeadRO = globalThis.ResizeObserver ? new ResizeObserver((es) => { for (const e of es) document.documentElement.style.setProperty('--memhead-h', `${Math.round(e.target.getBoundingClientRect().height)}px`); }) : null;
+globalThis.MutationObserver && new MutationObserver(() => { const h = document.querySelector('.wr-mempage > .wr-head'); if (h && !h.dataset.ro) { h.dataset.ro = '1'; memHeadRO?.observe(h); } }).observe(document.getElementById('view') || document.body, { childList: true, subtree: false });
 let mmResize = null;
 globalThis.addEventListener?.('resize', () => { clearTimeout(mmResize); mmResize = setTimeout(() => { if (state.route === 'memory' && state.memMode === 'map' && state.memMap?.graph && !mmFlow.list) render(); }, 250); });
+/** Memory Graph'in çubuğu (Built with …, Refresh, Clear, Graph / List): başlıkta, sekmelerin satırında; sayfa kayınca kaybolmaz */
+function mmBarHTML() {
+  const d = state.memMap, g = d?.graph;
+  if (!g || d.job?.running || mmFlow.rebuild) return '';
+  const meta = `Built with ${esc(PROVIDERS[g.provider]?.name || g.provider)}${g.model ? ` ${esc(modelLabel(g.model))}` : ''} · ${ago(g.built_at)} · ${g.counts.notes} notes${g.counts.conversations ? ` and ${g.counts.conversations} conversations` : ''}${d.new_since ? ` · <b>${d.new_since} new ${d.new_since === 1 ? 'conversation' : 'conversations'} since</b>` : ''}`;
+  return `<div class="mm-bar"><span class="spacer"></span><span class="dim mm-meta">${meta}</span>
+    <button class="btn sm ghost" type="button" data-act="graph-refresh">${icon('refresh', 'sm')}Refresh</button><button class="btn sm ghost" type="button" data-act="graph-clear">Clear</button>
+    <div class="seg" role="tablist" aria-label="Graph or list">${[['map', 'Graph'], ['list', 'List']].map(([k, l]) => `<button type="button" class="${(mmFlow.list ? 'list' : 'map') === k ? 'on' : ''}" data-mmview="${k}">${l}</button>`).join('')}</div></div>`;
+}
 const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase()); // sonnet → Sonnet
 /** Kaynak düğmesi: not Memory Files'ta açılır; konuşma AI Office oturumuysa oturum, değilse kopyası */
 const mmSrc = (s) => s.kind === 'note'
@@ -5245,7 +5589,7 @@ const memTry = { q: '', text: '', busy: false };
 async function loadMemSearch() {
   try { state.memSearch = await api('/api/memory/search-state'); } catch (e) { toast(e.message, false); }
   document.querySelectorAll('.ms-dot').forEach((d) => d.classList.toggle('on', !!state.memSearch?.on));
-  const w = $('.mem-what'); if (w && state.memOverview) w.outerHTML = memWhatHTML();
+  const w = $('#mem-what'); if (w && state.memOverview) w.outerHTML = memWhatHTML();
 }
 async function openMemSearch() {
   if (!state.memSearch) openSheet(`${sheetHead('Shared memory')}<div class="sheet-body"><div class="dim">Loading…</div></div>`);
@@ -5361,27 +5705,32 @@ function memMainHTML() {
     + projs.map((p) => item(p.id, archIds.has(p.id) ? `${p.name} (archived)` : p.name, p.color, !p.home ? `<span class="mem-badge warn" title="No main folder yet">${icon('alert', 'sm')}</span>` : p.new_since ? `<span class="mem-badge due" title="${esc(syncState(p))}">${p.new_since}</span>` : `<span class="ch-n">${p.files || ''}</span>`)).join('')
     + item('__unfiled', 'Not in a project', 'var(--dim)', `<span class="ch-n">${un ? un.length : ''}</span>`)
     + (nArch ? `<button type="button" class="mem-nav-arch" data-act="mem-arch">${icon('archive', 'sm')}${showArch ? 'Hide' : 'Show'} archived projects (${nArch})</button>` : '');
-  return `${memWhatHTML()}<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
+  return `<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
 }
-/** "What memory does": Shared memory, Merge project memory, Create shared rules; açık/kapalı tercihi cihazda (aio-mem-what) */
+/** "What memory does": Shared memory, Merge project memory, Create shared rules. Memory başlığındaki düğmeyle açılan pencerede (eskiden sayfanın üstünde kutuydu) */
 function memWhatHTML() {
   const o = state.memOverview, ms = state.memSearch;
+  if (!o) return '<div class="dim">Loading…</div>';
   const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
   const projs = o.projects.filter((p) => !archIds.has(p.id) && p.home);
   const due = projs.filter((p) => p.new_since).length;
   const shared = o.general.some((g) => g.exists);
   const card = (ic, t, sub, st, cls, btn) => `<div class="mem-what-card"><div class="mem-what-h"><span class="guide-ic">${icon(ic, 'sm')}</span><b>${t}</b></div><p>${sub}</p>
     <div class="mem-what-f"><span class="mem-what-st ${cls}">${st}</span>${btn}</div></div>`;
-  return `<details class="mem-what" ${store.get('aio-mem-what') === '0' ? '' : 'open'}><summary><h2>What memory does</h2><span class="dim hide-mobile">Your assistants keep notes in their own files. These make them more useful.</span></summary><div class="mem-what-grid">
+  return `<div class="mem-what-grid" id="mem-what">
     ${card('search', 'Shared memory', 'One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today.',
     ms ? (ms.on ? 'Connected' : 'Not connected') : '', ms?.on ? 'ok' : '', `<button class="btn sm ${ms?.on ? 'ghost' : 'primary'}" type="button" data-act="mem-search">${ms?.on ? 'Settings' : 'Connect'}</button>`)}
     ${card('layers', 'Merge project memory', 'Notes spread over a project’s folders come together in its main folder, so every session there knows them.',
     due ? `${due} ${due === 1 ? 'project has' : 'projects have'} new notes` : projs.length ? 'Up to date' : 'No project folders yet', due ? 'due' : '', `<button class="btn sm" type="button" data-act="mem-merge-pick">Choose project</button>`)}
     ${card('book', 'Create shared rules', 'Rules you repeat in every project go into one file that every session reads.',
     shared ? 'Created' : 'Not created yet', shared ? 'ok' : '', `<button class="btn sm" type="button" data-act="collect">${shared ? 'Update' : 'Create'}</button>`)}
-  </div></details>`;
+  </div>`;
 }
-globalThis.document?.addEventListener('toggle', (e) => { if (e.target.classList?.contains('mem-what')) store.set('aio-mem-what', e.target.open ? '1' : '0'); }, true);
+function sheetMemWhat() {
+  if (!state.memOverview) loadMemoryOverview().then(() => { if ($('#mem-what')) sheetMemWhat(); });
+  openSheet(`${sheetHead('What memory does', 'Your assistants keep notes in their own files. These make them more useful.')}<div class="sheet-body">${memWhatHTML()}</div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
+}
 /** Merge project memory: önce proje (yeni notu olanlar üstte); seçince bilinen birleştirme penceresi */
 function sheetMergePick() {
   const o = state.memOverview; if (!o) return;
@@ -5805,7 +6154,18 @@ function pvPaintPill() {
   b.classList.toggle('on', pv.open);
   const f = (pv.open && pv.file) || pv.files[0];
   if (f) b.innerHTML = `${icon('globe', 'sm')}Preview<span class="pg-pill-n">· ${esc(base(f))}</span>`;
+  renderSessionPreviews(); // birden çok önizleme varsa açılır listede toplanır
 }
+globalThis.document?.addEventListener('toggle', (e) => {
+  const m = e.target; if (!m.classList?.contains('tb-menu') || !m.open) return;
+  document.querySelectorAll('details.tb-menu[open]').forEach((x) => { if (x !== m) x.open = false; });
+  const r = m.querySelector('summary').getBoundingClientRect(), l = m.querySelector('.tb-list');
+  l.style.top = `${r.bottom + 6}px`; l.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 268))}px`;
+}, true);
+const tbClose = () => document.querySelectorAll('details.tb-menu[open]').forEach((x) => { x.open = false; });
+globalThis.document?.addEventListener('click', (e) => { if (!e.target.closest?.('details.tb-menu') || e.target.closest('.tb-list button, .tb-list a')) setTimeout(tbClose); });
+globalThis.document?.addEventListener('scroll', (e) => { if (e.target.closest?.('.sh-tools')) tbClose(); }, true);
+globalThis.document?.addEventListener('keydown', (e) => { if (e.key === 'Escape') tbClose(); });
 function pvShow(opts = {}) {
   const se = $('#session'); if (!se || !state.current) return;
   Object.assign(pv, opts);
@@ -6523,7 +6883,6 @@ function viewSkills() {
   if (!state.skills) loadSkills().then(paintSkills);
   loadSkillUsage();
   return `<div class="wr navy wr-mempage wr-skillspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('bolt')}</span><div><h1>Skills</h1><small class="hide-mobile">Read from Claude’s and Codex’s own skill folders. AI Office keeps none of its own.</small></div></div>
-    <label class="mem-search">${icon('search', 'sm')}<input id="skills-q" type="search" placeholder="Search skills…" value="${esc(state.skillQ)}" aria-label="Search skills"></label>
     <span class="wr-acts"><button class="btn sm" type="button" data-skact="create" title="Open a session that writes a new skill with you; nothing runs before Start">${icon('plus', 'sm')}Create with Claude</button></span></header>
     <div class="page lib-page mem2" id="skills-body">${skillsBodyHTML()}</div></div>`;
 }
@@ -6532,8 +6891,10 @@ function paintSkills() {
   const el = $('#skills-body');
   if (!el || state.route !== 'skills') return;
   const list = el.querySelector('.sk-list'), y = list?.scrollTop || 0;
+  const q = document.activeElement?.id === 'skills-q' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null; // arama kutusu gövdede: yazarken odak kalsın
   el.innerHTML = skillsBodyHTML();
   const l2 = el.querySelector('.sk-list'); if (l2) l2.scrollTop = y;
+  if (q) { const i = $('#skills-q'); i?.focus(); i?.setSelectionRange(...q); }
 }
 function skillsBodyHTML() {
   if (state.skillsOld) return '<div class="panel panel-pad">Restart AI Office to see skills (the running server is older than this page).</div>';
@@ -6557,7 +6918,8 @@ function skillsBodyHTML() {
   const empty = state.skillQ.trim() ? `<div class="dim">No skill matches “${esc(state.skillQ)}”.</div>`
     : `<div class="dim">No skills here yet. A skill is a folder with a <code>SKILL.md</code> in <code>~/.claude/skills</code>, <code>~/.codex/skills</code> or a project’s <code>.claude/skills</code>.</div>`;
   return `<div class="mem-cols"><nav class="mem-nav" aria-label="Filter">${nav}</nav><section class="panel panel-pad mem-detail" id="skills-detail">
-    <div class="mem-dhead"><div><h2>${esc(title)} <span class="sk-count">${items.length}</span></h2><p class="dim">${sub}</p></div></div>
+    <div class="mem-dhead"><div><h2>${esc(title)} <span class="sk-count">${items.length}</span></h2><p class="dim">${sub}</p></div>
+      <label class="mem-search sk-search">${icon('search', 'sm')}<input id="skills-q" type="search" placeholder="Search skills…" value="${esc(state.skillQ)}" aria-label="Search skills"></label></div>
     <div class="mem-split"><div class="mem-files sk-list">${list || empty}</div>${skillReaderHTML()}</div></section></div>`;
 }
 const SKILL_RO = { synced: 'Kept up to date by claude.ai', plugin: 'Comes with a plugin', system: 'Built into Codex' };

@@ -30,6 +30,7 @@ import { libraryList, libraryDetail, librarySources, libraryJob, startLibraryRef
 import { archiveOverview, archiveDetail, archiveJob, startArchiveJob, importArchive, stopArchiveJob, assignArchiveProject, archiveHistory, quickSync } from './archive.js';
 import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, memoryOn, projectOfRecord, redact, searchConversations, searchNotes, sourceLabel, startMemorySync } from './memory-mcp.js';
 import { GRAPH_SYSTEM, cleanGraph, convParts, extractJson, graphInput } from './memory-graph.js';
+import { collectClaudeArtifacts, htmlTitle, mergeArtifacts } from './artifacts.js';
 import { memoryConnectionState, setMemoryConnection, setMemoryOptions, staleConnection } from './memory-connect.js';
 import { applyProjects, suggestProjects, undoProjects } from './organize.js';
 import { detectSetup, setupPrompt } from './setup.js';
@@ -814,6 +815,48 @@ app.post('/api/memory/graph/build', wrap(async (req, res) => {
   })();
 }));
 app.delete('/api/memory/graph', wrap(async (req, res) => { settingsRepo.set('memory_graph', ''); res.json({ ok: true }); }));
+// Artifacts (bkz. artifacts.js): claude.ai'de yayınlananlar ve Preview'ın sakladığı yerel sayfalar; model yok. Önbellek 60 sn.
+let artCache = { at: 0, data: null };
+const AGENT_NAME = { claude: 'Claude Code', openai: 'Codex', gemini: 'Gemini CLI', kimi: 'Kimi Code' };
+function artifactsAll() {
+  if (artCache.data && Date.now() - artCache.at < 60_000) return artCache.data;
+  const ctx = rulesContext(), streams = [];
+  // AI Office oturumları: olaylardan (araç çağrısı + sonucu, kimlikle eşleşir)
+  const sids = db.prepare(`SELECT DISTINCT session_id FROM events WHERE kind = 'tool' AND data LIKE '%"name":"Artifact"%'`).all().map((r) => r.session_id);
+  for (const sid of sids) {
+    const s = sessionsRepo.get(sid); if (!s) continue;
+    const steps = db.prepare("SELECT data FROM events WHERE session_id = ? AND kind IN ('tool', 'tool_result') ORDER BY seq").all(sid).map((r) => {
+      let d = {}; try { d = JSON.parse(r.data); } catch { /* bozuk */ }
+      return d.kind === 'tool' ? { name: d.name, input: d.input, id: d.id, ts: d.ts } : { text: d.text, toolUseId: d.toolUseId, ts: d.ts };
+    });
+    streams.push({ session: { kind: 'office', id: s.id, office_id: s.id, title: s.title, tool: s.mode === 'agent' ? AGENT_NAME[s.provider] || s.provider : 'Chat', project: s.project_id || null, updated_at: s.updated_at }, steps });
+  }
+  // Başka yerde açılmış oturumlar: Shared memory'nin konuşma kopyası (AI Office oturumları yukarıda sayıldı)
+  for (const r of db.prepare(`SELECT id, provider, title, cwd, project_id, office_id, sources, messages, updated_at FROM archive_sessions WHERE office_id IS NULL AND messages LIKE '%claude.ai/artifact/%' AND messages LIKE '%Artifact\\n%'`).all()) {
+    let msgs = []; try { msgs = JSON.parse(r.messages); } catch { continue; }
+    const steps = msgs.filter((m) => m.role === 'tool' || m.role === 'result').map((m) => {
+      if (m.role === 'result') return { text: m.text, ts: m.ts };
+      const i = String(m.text || '').indexOf('\n'); return { name: i > 0 ? m.text.slice(0, i) : m.text, input: i > 0 ? m.text.slice(i + 1) : '', ts: m.ts };
+    });
+    streams.push({ session: { kind: 'archive', id: r.id, office_id: null, title: r.title, tool: sourceLabel(r).split(', ')[0], project: projectOfRecord(r, ctx), updated_at: r.updated_at }, steps });
+  }
+  const claude = collectClaudeArtifacts(streams);
+  // Yerel sayfalar: oturum + dosya başına son sürüm
+  const pages = db.prepare(`SELECT v.id vid, v.session_id sid, v.path, v.content, v.created_at at, x.n, x.first FROM page_versions v
+    JOIN (SELECT session_id, path, MAX(created_at) last, MIN(created_at) first, COUNT(*) n FROM page_versions GROUP BY session_id, path) x
+    ON x.session_id = v.session_id AND x.path = v.path AND x.last = v.created_at`).all().map((r) => {
+    const s = sessionsRepo.get(r.sid);
+    return { vid: r.vid, sid: r.sid, path: r.path, at: r.at, first_at: r.first, versions: r.n, title: htmlTitle(r.content),
+      session: s ? { kind: 'office', id: s.id, office_id: s.id, title: s.title, tool: s.mode === 'agent' ? AGENT_NAME[s.provider] || s.provider : 'Chat', project: s.project_id || null, updated_at: s.updated_at } : { kind: 'office', id: r.sid, office_id: r.sid, title: 'Session', project: null } };
+  });
+  const items = mergeArtifacts(claude, pages).map((a) => ({ ...a, file: a.file ? a.file.replace(os.homedir(), '~') : null }));
+  artCache = { at: Date.now(), data: items };
+  return items;
+}
+app.get('/api/artifacts', wrap(async (req, res) => {
+  const all = artifactsAll(), pid = String(req.query.project || '');
+  res.json({ items: pid ? all.filter((a) => a.session?.project === pid) : all, total: all.length, shared: memoryOn() });
+}));
 // Hiçbir projeye bağlı olmayan, hafızası olan klasörler (Memory → Not in a project). Sadece okuma.
 const unfiled = () => { const ctx = rulesContext(); return unfiledMemory((dir) => !!matchPath(dir, null, ctx)); };
 app.get('/api/memory/unfiled', wrap(async (req, res) => res.json(unfiled())));

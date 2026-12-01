@@ -13,7 +13,8 @@ test('memory page: search in the header, sync shown on the project (no separate 
  const html=run('viewMemory()');
  assert.match(html,/id="library-q"/);assert.ok(!html.includes('library-conversations'),'conversations open from the Shared memory window, not the header');assert.ok(!html.includes('library-tab-decisions'));assert.ok(!html.includes('library-extract'));
  assert.ok(!html.includes('mem-needs'));assert.match(html,/data-sync="p"/);assert.match(html,/3 notes in other folders not merged yet/);
- assert.match(html,/What memory does/);assert.match(html,/data-act="mem-merge-pick"/);assert.match(html,/1 project has new notes/);assert.match(html,/Not created yet/);
+ assert.match(html,/data-act="mem-what"[^>]*>What memory does</);assert.ok(!html.includes('mem-what-grid'),'the cards open from the header button, not on the page');
+ const what=run('memWhatHTML()');assert.match(what,/data-act="mem-merge-pick"/);assert.match(what,/1 project has new notes/);assert.match(what,/Not created yet/);
  assert.match(html,/data-memsel="p"/);assert.match(html,/data-memsel="__unfiled"/);assert.match(html,/Not in a project/);
  assert.match(html,/data-memsel="__all"/);assert.match(html,/data-memsel="__general"[^>]*>.*No shared rules yet/s);assert.ok(!/brief/i.test(html));
 });
