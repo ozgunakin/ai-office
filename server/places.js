@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 
 import { db, DATA_DIR, accountsRepo, projectsRepo, sessionsRepo, settingsRepo, json } from './db.js';
 import { isNoiseText, isProviderContext, previewText } from './text.js';
@@ -30,15 +31,48 @@ db.exec(`
 `);
 
 if (!db.prepare('PRAGMA table_info(found_files)').all().some((c) => c.name === 'root_id')) db.exec('ALTER TABLE found_files ADD COLUMN root_id TEXT');
+// Başka uygulamaların oturumları da alınıyor (2026-12): önceden atlanan dosyalar bir kez yeniden okunur
+if (!settingsRepo.all().scan_apps) { db.exec('DELETE FROM found_files WHERE session_id IS NULL'); settingsRepo.set('scan_apps', '1'); }
 
-export const ORIGINS = { office: 'AI Office', imported: 'Imported', terminal: 'Terminal', vscode: 'VS Code', desktop: 'Desktop app' };
+export const ORIGINS = { office: 'AI Office', imported: 'Imported', terminal: 'Terminal', vscode: 'VS Code', desktop: 'Desktop app', app: 'Other app' };
+// Claude Code'un kayda yazdığı entrypoint → açıldığı yer. SDK (sdk-ts / sdk-py) uygulamanın adını yazmaz: ad klasörden ya da aynı Mac'teki
+// başka bir AI Office'in kaydından bulunur (applyFound), bulunamazsa "Other app". Boş entrypoint (eski kayıtlar) alınmaz.
 const CLAUDE_ENTRY = { cli: 'terminal', 'claude-vscode': 'vscode', 'claude-desktop': 'desktop' };
-/** Codex'in originator/source bilgisinden açıldığı yer; SDK (AI Office ya da başka bir uygulama) → null */
-export function codexOrigin(originator = '', source = '') {
-  if (/sdk/.test(originator)) return null;
-  if (/desktop/.test(originator)) return 'desktop';
-  if (/vscode/.test(originator) || source === 'vscode') return 'vscode';
-  return 'terminal';
+const CLAUDE_APPS = { 'local-agent': 'Cowork', 'claude-code-github-action': 'GitHub Action', 'sdk-cli': 'claude -p', 'sdk-ts': null, 'sdk-py': null, mcp: null };
+const pretty = (s) => { const t = String(s).replace(/[_-]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : null; };
+/** Claude kaydının entrypoint'inden { origin, app }; boşsa origin null (alınmaz) */
+export function claudeSource(entry = '') {
+  if (!entry) return { origin: null, app: null };
+  if (CLAUDE_ENTRY[entry]) return { origin: CLAUDE_ENTRY[entry], app: null };
+  return { origin: 'app', app: entry in CLAUDE_APPS ? CLAUDE_APPS[entry] : pretty(entry) };
+}
+/** Codex'in originator/source bilgisinden { origin, app }. SDK → adı bilinmeyen uygulama; tanınmayan originator uygulamanın kendi adıdır. */
+export function codexSource(originator = '', source = '') {
+  if (/sdk/.test(originator)) return { origin: 'app', app: null };
+  if (originator === 'ai_office') return { origin: 'app', app: 'AI Office' };
+  if (/desktop/.test(originator)) return { origin: 'desktop', app: null };
+  if (/vscode/.test(originator) || source === 'vscode') return { origin: 'vscode', app: null };
+  if (!originator || /cli|tui|exec/.test(originator)) return { origin: 'terminal', app: null };
+  return { origin: 'app', app: pretty(originator) };
+}
+// Uygulamaların çalışma klasörleri (kayıtta adları yoksa buradan tanınır)
+const APP_FOLDERS = [['Conductor', path.join(HOME, 'conductor', 'workspaces')]];
+export function appFromCwd(cwd) {
+  return APP_FOLDERS.find(([, dir]) => cwd === dir || String(cwd || '').startsWith(dir + path.sep))?.[0] || null;
+}
+// Aynı Mac'teki başka bir AI Office (ör. ikinci kurulum): oturumları onun kaydında; sadece okunur, açılamazsa yok sayılır
+const otherOffices = new Map();
+function otherOfficeHas(provider, sid) {
+  const mine = (() => { try { return fs.realpathSync(DATA_DIR); } catch { return DATA_DIR; } })();
+  for (const dir of [path.join(HOME, '.ai-office'), path.join(HOME, '.ai-office-dev')]) {
+    let real; try { real = fs.realpathSync(dir); } catch { continue; }
+    if (real === mine || !exists(path.join(real, 'office.db'))) continue;
+    try {
+      if (!otherOffices.has(real)) otherOffices.set(real, new DatabaseSync(path.join(real, 'office.db'), { readOnly: true }));
+      if (otherOffices.get(real).prepare("SELECT 1 FROM sessions WHERE provider = ? AND provider_sid = ? AND origin = 'office'").get(provider, sid)) return true;
+    } catch { /* başka sürümün şeması ya da kilitli dosya */ }
+  }
+  return false;
 }
 const NOISE = /^\s*<(system-reminder|local-command-|command-|user-prompt-submit-hook|task-notification)/;
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -48,7 +82,7 @@ const MAX_FILES = 100;
 // ---------- Kayıt okuyucular (satır akışı alır; testte dizi verilebilir) ----------
 const blockText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text' || b.type === 'input_text' || b.type === 'output_text').map((b) => b.text || '').join('\n') : '');
 const stamp = (m, ts) => { if (!ts) return; m.created = m.created ? Math.min(m.created, ts) : ts; m.updated = Math.max(m.updated, ts); };
-const newMeta = () => ({ rootId: '', sid: '', cwd: '', branch: '', origin: null, title: '', aiTitle: '', summary: '', first: '', last: '', created: 0, updated: 0, users: 0, files: new Set() });
+const newMeta = () => ({ rootId: '', sid: '', cwd: '', branch: '', origin: null, app: null, title: '', aiTitle: '', summary: '', first: '', last: '', created: 0, updated: 0, users: 0, files: new Set() });
 
 /** Claude Code oturum dosyası (~/.claude/projects/<klasör>/<id>.jsonl) */
 export async function readClaude(lines) {
@@ -79,7 +113,7 @@ export async function readClaude(lines) {
       }
     }
   }
-  m.origin = CLAUDE_ENTRY[entry] || null; // sdk-ts / sdk-py: AI Office ya da başka bir uygulama
+  Object.assign(m, claudeSource(entry));
   return m;
 }
 
@@ -99,7 +133,7 @@ export async function readCodex(lines) {
     stamp(m, Date.parse(d.timestamp) || 0);
     if (d.type === 'session_meta') {
       m.sid = p.id || m.sid; m.cwd = p.cwd || m.cwd; m.branch = p.git?.branch || m.branch;
-      m.origin = codexOrigin(p.originator, p.source);
+      Object.assign(m, codexSource(p.originator, p.source));
       continue;
     }
     if (d.type === 'event_msg' && p.type === 'task_started') { turn = String(p.turn_id || ''); continue; }
@@ -152,8 +186,10 @@ function sources() {
 function skipCwd(cwd) {
   if (!cwd) return true;
   const inside = (dir) => cwd === dir || cwd.startsWith(dir + path.sep);
-  return inside(DATA_DIR) || inside(path.join(HOME, '.ai-office')) || inside(path.join(HOME, '.ocs-office')) || /^\/(private\/)?tmp\/claude-/.test(cwd);
+  return inside(DATA_DIR) || inside(path.join(HOME, '.ai-office')) || inside(path.join(HOME, '.ai-office-dev')) || inside(path.join(HOME, '.ocs-office')) || /^\/(private\/)?tmp\/claude-/.test(cwd);
 }
+// Uygulamaların geçici klasörde yaptığı kısa çağrılar (başlık, özet, soru) oturum değildir
+const isTempCwd = (cwd) => /^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep);
 
 // ---------- Tarama ----------
 export const scanState = { running: false, at: 0, added: 0, error: null };
@@ -221,15 +257,16 @@ function applyFound({ src, file, st, sig, prev, m }, byRoot, save) {
     remember(file, sig, known.id, prev?.title && known.title !== prev.title ? prev.title : titleOf(m));
     return 0;
   }
-  // Yeni: kişinin açtığı (bir uygulamanın SDK ile değil), cevap almış ya da dosyaya dokunmuş oturumlar ("exit" yazıp çıkılanlar değil)
-  if (!m.sid || !m.origin || !m.users || (!m.last && !m.files.size) || skipCwd(m.cwd)) { remember(file, sig, null, null); return 0; }
+  // Yeni: cevap almış ya da dosyaya dokunmuş oturumlar ("exit" yazıp çıkılanlar değil); başka uygulamanınkiler geçici klasörde değilse
+  if (!m.sid || !m.origin || !m.users || (!m.last && !m.files.size) || skipCwd(m.cwd) || (m.origin === 'app' && isTempCwd(m.cwd))) { remember(file, sig, null, null); return 0; }
+  const app = m.origin === 'app' ? m.app || (otherOfficeHas(src.provider, m.sid) ? 'AI Office' : appFromCwd(m.cwd)) : null;
   const id = crypto.randomUUID();
   const t = m.updated || Math.round(st.mtimeMs);
   sessionsRepo.insert({
     id, provider: src.provider, account_id: src.account.id, mode: 'agent', provider_sid: m.sid, cwd: m.cwd, title: titleOf(m), status: 'closed',
     permission: src.provider === 'claude' ? 'default' : 'workspace-write', origin: m.origin, created_at: m.created || t, updated_at: t,
   });
-  sessionsRepo.update(id, { touched, branch: m.branch || null, last: m.last ? previewText(m.last) : '' }, { touch: false });
+  sessionsRepo.update(id, { touched, branch: m.branch || null, last: m.last ? previewText(m.last) : '', app }, { touch: false });
   remember(file, sig, id, titleOf(m));
   return 1;
 }

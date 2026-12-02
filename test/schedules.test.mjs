@@ -222,3 +222,15 @@ test('"Only if it needs me": a finished run counts as read; "Always" leaves it u
   assert.equal(schedulesRepo.get(quiet.id).last_status, 'error');
   assert.equal(sessionsRepo.get(r3.id).seen_at, null, 'errors still show');
 });
+
+test('publicSchedule lists the runs from now to the end of the 7th day (Plan → Coming up)', () => {
+  const t = new Date(2026, 11, 1, 10, 0).getTime(); // Tuesday 10:00
+  const pub = (spec, enabled = 1) => S.publicSchedule({ id: 'x', name: 'n', enabled, spec }, t);
+  const daily = pub({ kind: 'daily', time: '09:00' }).week;
+  assert.equal(daily.length, 6, 'today 09:00 has passed; the next six days');
+  assert.equal(new Date(daily[0]).getDate(), 2);
+  const end = new Date(t); end.setHours(0, 0, 0, 0); end.setDate(end.getDate() + 7);
+  assert.ok(daily.every((x) => x > t && x < end.getTime()));
+  assert.equal(pub({ kind: 'hours', every: 1, time: '00:00' }).week.length, 60, 'capped');
+  assert.deepEqual(pub({ kind: 'daily', time: '09:00' }, 0).week, [], 'paused: nothing');
+});

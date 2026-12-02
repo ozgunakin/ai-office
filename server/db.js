@@ -37,7 +37,7 @@ db.exec(`
     last          TEXT NOT NULL DEFAULT '',
     cost_usd      REAL NOT NULL DEFAULT 0,
     tokens        INTEGER NOT NULL DEFAULT 0,
-    origin        TEXT NOT NULL DEFAULT 'office', -- office | imported | terminal | vscode | desktop (places.js)
+    origin        TEXT NOT NULL DEFAULT 'office', -- office | imported | terminal | vscode | desktop | app (places.js)
     created_at    INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL
   );
@@ -122,7 +122,9 @@ if (!columns('projects').includes('archived_at')) db.exec('ALTER TABLE projects 
 if (!columns('projects').includes('sort_order')) db.exec('ALTER TABLE projects ADD COLUMN sort_order INTEGER'); // kullanıcının sırası (null = sona, ada göre)
 // Projenin hafızası en son ne zaman ana klasörde birleştirildi ("Sync project memory"; sonrasında değişen notlar sayılır)
 if (!columns('projects').includes('memory_synced_at')) db.exec('ALTER TABLE projects ADD COLUMN memory_synced_at INTEGER');
-if (!sessionCols.includes('project_auto')) db.exec('ALTER TABLE sessions ADD COLUMN project_auto INTEGER NOT NULL DEFAULT 0');
+// origin 'app': başka bir uygulamada açılmış oturum; adı (Conductor, AI Office, Cowork…), bilinmiyorsa null ("Other app")
+if (!sessionCols.includes('app')) db.exec('ALTER TABLE sessions ADD COLUMN app TEXT');
+if (!sessionCols.includes('project_auto'))db.exec('ALTER TABLE sessions ADD COLUMN project_auto INTEGER NOT NULL DEFAULT 0');
 // Bağlamı yeni oturuma aktarılan oturum: yeni oturumun id'si ("Moved" etiketi, War Room Latest'te görünmez)
 if (!sessionCols.includes('moved_to')) {
   db.exec('ALTER TABLE sessions ADD COLUMN moved_to TEXT');

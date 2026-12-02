@@ -269,12 +269,16 @@ export function restoreSchedule(r, t = now()) {
   return schedulesRepo.get(id);
 }
 
-/** Arayüze: ham alanlar + okunur zaman ve sıradaki üç çalışma */
+/** Arayüze: ham alanlar + okunur zaman, sıradaki üç çalışma ve Plan → Coming up için bugünden 7 gün sonuna kadarki çalışmalar (en çok 60) */
 export function publicSchedule(s, t = now()) {
   if (!s) return null;
-  const upcoming = [];
-  if (s.enabled) { let x = t; for (let i = 0; i < 3; i++) { x = nextRun(s.spec, x); if (!x) break; upcoming.push(x); } }
-  return { ...s, when_text: describeWhen(s.spec), upcoming };
+  const upcoming = [], week = [];
+  if (s.enabled) {
+    let x = t; for (let i = 0; i < 3; i++) { x = nextRun(s.spec, x); if (!x) break; upcoming.push(x); }
+    const end = new Date(t); end.setHours(0, 0, 0, 0); end.setDate(end.getDate() + 7);
+    x = t; for (let i = 0; i < 60; i++) { x = nextRun(s.spec, x); if (!x || x >= end.getTime()) break; week.push(x); }
+  }
+  return { ...s, when_text: describeWhen(s.spec), upcoming, week };
 }
 
 // ---------- Çalıştırma ----------

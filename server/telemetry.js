@@ -20,8 +20,8 @@ const POSTHOG_URL = 'https://eu.i.posthog.com/batch/'; // AB bulutu
 const KEEP_DAYS = 30; // uzun süre internetsiz kalan Mac: daha eski günler gönderilmeden silinir
 const BATCH = 200;
 
-/** Arayüzden sayılan sayfalar (War Room'un alt görünümleri ayrı) */
-export const PAGES = ['home', 'project', 'grid', 'warroom', 'warroom:list', 'warroom:later', 'warroom:scheduled', 'warroom:todo', 'todo', 'memory', 'artifacts', 'skills', 'connections', 'guide', 'session', 'compare'];
+/** Arayüzden sayılan sayfalar (My Sessions'ın listesi ve Plan'ın sütunları ayrı; eski War Room alt görünümleri eski sürümlerden gelebilir) */
+export const PAGES = ['home', 'project', 'projects', 'plan:todo', 'plan:later', 'plan:sched', 'grid', 'warroom', 'warroom:list', 'warroom:board', 'warroom:later', 'warroom:scheduled', 'warroom:todo', 'todo', 'memory', 'artifacts', 'skills', 'connections', 'guide', 'session', 'compare'];
 /** Sunucuda sayılan özellikler */
 export const FEATURES = ['ask_memory', 'memory_search', 'memory_tool', 'compare', 'schedule_created', 'schedule_run', 'todo_created', 'phone_paired', 'memory_graph'];
 const PROVIDERS = ['claude', 'openai', 'gemini', 'kimi'];

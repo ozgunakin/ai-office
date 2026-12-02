@@ -79,3 +79,14 @@ test('important ones go to the top of the open list, and keep it after undo', ()
   assert.equal(back.important, 1);
   assert.equal(back.done_at, d.done_at);
 });
+
+test('a to-do can belong to a project (optional), kept through update and restore', () => {
+  const t = todosRepo.add('Projeli iş', false, 'p-123');
+  assert.equal(t.project_id, 'p-123');
+  assert.equal(todosRepo.add('Projesiz', false, 'bad id!').project_id, null, 'odd ids are not stored');
+  assert.equal(todosRepo.update(t.id, { text: 'Projeli iş 2' }).project_id, 'p-123', 'other changes keep the project');
+  assert.equal(todosRepo.update(t.id, { project_id: null }).project_id, null);
+  todosRepo.update(t.id, { project_id: 'p-456' });
+  const back = todosRepo.restore(todosRepo.remove(t.id));
+  assert.equal(back.project_id, 'p-456');
+});

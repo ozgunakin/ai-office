@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 
 // Sahte ev klasörü: araçların kayıtları ve projeler burada; gerçek ~/.claude ve ~/.codex okunmaz
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-places-test-')));
@@ -40,7 +41,11 @@ test('Claude transcript: title, branch, origin, touched files', async () => {
   assert.deepEqual([...m.files], [path.join(repo, 'src', 'cart.js')]);
   assert.equal(m.users, 1);
   const sdk = await places.readClaude([JSON.stringify({ ...claudeRows('s2', repo)[0], entrypoint: 'sdk-ts' })]);
-  assert.equal(sdk.origin, null, 'sessions started by apps through the SDK are not listed as yours');
+  assert.deepEqual([sdk.origin, sdk.app], ['app', null], 'an app through the SDK does not write its name');
+  assert.deepEqual(places.claudeSource('local-agent'), { origin: 'app', app: 'Cowork' });
+  assert.deepEqual(places.claudeSource(''), { origin: null, app: null }, 'old transcripts without an entrypoint are not listed');
+  assert.equal(places.appFromCwd(path.join(home, 'conductor', 'workspaces', 'shop', 'lisbon')), 'Conductor');
+  assert.equal(places.appFromCwd(repo), null);
 });
 
 test('Codex transcript: meta, provider context skipped, patch files', async () => {
@@ -57,8 +62,10 @@ test('Codex transcript: meta, provider context skipped, patch files', async () =
   assert.equal(m.first, 'Rename the helper');
   assert.equal(m.users, 1);
   assert.deepEqual([...m.files], ['src/util.js']);
-  assert.equal(places.codexOrigin('codex_sdk_ts', 'exec'), null);
-  assert.equal(places.codexOrigin('codex_work_desktop', 'vscode'), 'desktop');
+  assert.deepEqual(places.codexSource('codex_sdk_ts', 'exec'), { origin: 'app', app: null });
+  assert.equal(places.codexSource('codex_work_desktop', 'vscode').origin, 'desktop');
+  assert.deepEqual(places.codexSource('ai_office'), { origin: 'app', app: 'AI Office' });
+  assert.deepEqual(places.codexSource('some_editor'), { origin: 'app', app: 'Some editor' }, 'an app that names itself is shown by that name');
 });
 
 test('Codex transcript: turns another tool imported do not count as messages written here', async () => {
@@ -96,10 +103,20 @@ test('scan adds sessions opened elsewhere, assigns projects and never overrides 
   write(path.join(dir, 's1.jsonl'), jsonl(claudeRows('s1', repo)));
   write(path.join(dir, 'app.jsonl'), jsonl(claudeRows('app', repo, { entrypoint: 'sdk-ts' })));
   write(path.join(dir, 'home.jsonl'), jsonl(claudeRows('home1', home)));
+  write(path.join(dir, 'helper.jsonl'), jsonl(claudeRows('helper', '/private/tmp/aio-title', { entrypoint: 'sdk-ts' })));
+  const cond = path.join(home, 'conductor', 'workspaces', 'shop', 'lisbon');
+  write(path.join(dir, 'cond.jsonl'), jsonl(claudeRows('cond', cond, { entrypoint: 'sdk-ts' })));
+  // Aynı Mac'teki başka bir AI Office'in açtığı oturum: onun kaydında var (sadece okunur)
+  fs.mkdirSync(path.join(home, '.ai-office'), { recursive: true });
+  const other = new DatabaseSync(path.join(home, '.ai-office', 'office.db'));
+  other.exec("CREATE TABLE sessions (provider TEXT, provider_sid TEXT, origin TEXT); INSERT INTO sessions VALUES ('claude', 'app', 'office')");
+  other.close();
   projectsRepo.insert({ id: 'web', name: 'Web Shop', color: '#000', folder: null });
   places.placesRepo.add('web', repo);
 
-  assert.equal(await places.scanSessions(), 2, 'the SDK session is skipped');
+  assert.equal(await places.scanSessions(), 4, 'an app\'s quick call in a temporary folder is skipped');
+  assert.deepEqual(['app', 'cond'].map((sid) => sessionsRepo.byProviderSid('claude', sid)).map((s) => [s.origin, s.app]), [['app', 'AI Office'], ['app', 'Conductor']]);
+  assert.equal(sessionsRepo.byProviderSid('claude', 'helper'), null);
   assert.equal(await places.scanSessions(), 0, 'unchanged files are not read again');
   places.assignProjects();
   const s1 = sessionsRepo.byProviderSid('claude', 's1');

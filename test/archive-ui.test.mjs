@@ -5,7 +5,7 @@ const ctx=vm.createContext({store:{get:()=>"",set:()=>{}},state:{memTab:'archive
  esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),icon:()=>'',ago:()=> 'today'});
 vm.runInContext(section,ctx);const run=s=>vm.runInContext(s,ctx);
 const fixture=()=>({items:[],counts:{all:0,general:0,unassigned:0},total:0,projects:[],job:{running:false,errors:[]}});
-ctx.home=p=>String(p).replace(/^\/Users\/[^/]+/,'~');ctx.base=p=>p.split('/').pop();ctx.store={get:()=>'',set:()=>{}};ctx.md=s=>s;ctx.toast=()=>{};ctx.api=()=>new Promise(()=>{});ctx.$=()=>null;ctx.projMemFor=()=>null;
+ctx.home=p=>String(p).replace(/^\/Users\/[^/]+/,'~');ctx.base=p=>p.split('/').pop();ctx.store={get:()=>'',set:()=>{}};ctx.md=s=>s;ctx.toast=()=>{};ctx.api=()=>new Promise(()=>{});ctx.$=()=>null;ctx.projMemFor=()=>null;ctx.pjLogo=()=>'';ctx.project=()=>null;
 const overview=()=>({general:[{tool:'Claude',path:'/Users/x/.claude/CLAUDE.md',exists:false}],projects:[{id:'p',name:'Shop',color:'#000',home:'/Users/x/shop',files:4,folders:2,synced_at:null,new_since:3},{id:'q',name:'Docs',color:'#000',home:null,suggest:null,files:0,folders:0,synced_at:null,new_since:0}]});
 test('memory page: search in the header, sync shown on the project (no separate needs-sync box), projects beside their detail; no model-based extraction',()=>{
  assert.match(run('viewMemory()'),/Loading/);

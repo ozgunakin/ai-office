@@ -1144,14 +1144,14 @@ scheduleRoutes(app, { wrap, fail, createSession: (...a) => createSession(...a) }
 
 app.get('/api/todos', (req, res) => res.json({ items: todosRepo.list(), done_days: DONE_DAYS }));
 app.post('/api/todos', wrap(async (req, res) => {
-  const row = req.body?.restore ? todosRepo.restore(req.body.restore) : todosRepo.add(req.body?.text, req.body?.important);
+  const row = req.body?.restore ? todosRepo.restore(req.body.restore) : todosRepo.add(req.body?.text, req.body?.important, req.body?.project_id);
   if (!row) throw fail(400, req.body?.restore ? 'Could not bring it back' : 'Write something to do');
   if (!req.body?.restore) trackFeature('todo_created');
   res.json(row);
 }));
 app.patch('/api/todos/:id', wrap(async (req, res) => {
   if (!todosRepo.get(req.params.id)) throw fail(404, 'Not found');
-  const row = todosRepo.update(req.params.id, { text: req.body?.text, done: req.body?.done, important: req.body?.important });
+  const row = todosRepo.update(req.params.id, { text: req.body?.text, done: req.body?.done, important: req.body?.important, project_id: req.body?.project_id });
   if (!row) throw fail(400, 'Write something to do');
   res.json(row);
 }));
