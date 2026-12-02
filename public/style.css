@@ -4152,3 +4152,18 @@ html[data-theme="dark"] .ask-how-h { color: #67e8f9; }
 .ask-tabrow .spacer { flex: 1; }
 .ask-tabrow .ask-howbtn { height: 37.5px; padding: 0 14px; border-radius: 12px; font-size: 13px; gap: 7px; }
 @media (max-width: 860px) { .ask-tabrow .ask-howbtn { height: 34px; } }
+/* Proje → Artifacts: önizleme sağda panel, kenarından genişlik (--side-w) */
+.pj-artwrap { display: grid; grid-template-columns: minmax(0, 1fr) var(--side-w, 48%); gap: 14px; align-items: start; }
+.pj-artwrap .art-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); }
+.pj-artpv { position: sticky; top: 12px; height: calc(100vh - 190px); min-height: 420px; display: flex; flex-direction: column; border: 1px solid var(--line-soft); border-radius: 14px; background: var(--bg-2); overflow: hidden; }
+.pj-artpv-body { flex: 1; min-height: 0; display: flex; background: #fff; }
+.pj-artpv-body .art-frame { flex: 1; width: 100%; height: 100%; border: 0; }
+.pj-artpv::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
+.pj-artpv:hover::before, html.side-dragging .pj-artpv::before { background: linear-gradient(90deg, var(--line-strong) 2px, transparent 2px); }
+@media (max-width: 1100px) { .pj-artwrap { grid-template-columns: minmax(0, 1fr); } .pj-artpv { position: static; height: 70vh; } }
+/* Artifact önizlemesi tam ekran */
+.sheet.art-full { position: fixed; inset: 0; width: auto !important; max-width: none; max-height: none; height: 100vh; height: 100dvh; border-radius: 0; z-index: 60; display: flex; flex-direction: column; }
+.sheet.art-full .art-pv { flex: 1; max-height: none; height: auto; padding: 0; }
+.sheet.art-full .art-frame { height: 100%; min-height: 0; }
+.pj-artpv.art-full { position: fixed; inset: 0; z-index: 60; height: auto; border-radius: 0; border: 0; }
+.pj-artpv.art-full::before { display: none; }

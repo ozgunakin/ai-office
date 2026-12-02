@@ -358,7 +358,7 @@ const NAV = [
   { id: 'guide', label: 'Guide', icon: 'book' }, // nasıl kullanılır (2026-11-29: menüye geldi, eskiden sadece Get started'dan açılıyordu)
 ]; // Rules (henüz yok) menüde değil (kullanıcı kararı 2026-10-27). To-do artık Plan'ın bir sütunu; Home'daki To-do düğmesi ve T ile ekleme duruyor.
 function waitingCount() {
-  return (state.data?.sessions || []).filter((s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000)).length;
+  return (state.data?.sessions || []).filter(isWaiting).length;
 }
 function renderNav() {
   document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
@@ -401,7 +401,7 @@ function go(route, opts = {}) {
   // Proje sayfası geri geldi (2026-12-01): #project-<id>; proje yoksa My Projects
   if (route === 'project') {
     const pid = opts.project || state.projectId;
-    if (pid && (project(pid) || pid === '__none' || state.data?.archivedProjects?.some((p) => p.id === pid))) { if (pid !== state.projectId) state.projTab = 'sessions'; state.projectId = pid; } else route = 'projects';
+    if (pid && (project(pid) || pid === '__none' || state.data?.archivedProjects?.some((p) => p.id === pid))) { if (pid !== state.projectId) { state.projTab = 'sessions'; state.pjArtPv = null; } state.projectId = pid; } else route = 'projects';
   }
   if (route === 'office' || route === 'overview') route = 'home'; // eski adresler (Office kaldırıldı, Overview'ın adı Home)
   if (route === 'days' || route === 'todo') route = 'plan'; // Days ve To-do sayfaları Plan'a katıldı
@@ -510,7 +510,9 @@ async function openIn(app, dir) {
   catch (e) { toast(e.message, false); }
 }
 
-const isWaiting = (s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000);
+// Hata, sen o oturuma baktıktan sonra artık "seni bekliyor" sayılmaz (kullanıcı isteği 2026-12-02: bakınca takılı kalmasın)
+const errSeen = (s) => Math.max(state.seen?.[s.id] || 0, s.seen_at || 0) >= s.updated_at;
+const isWaiting = (s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000 && !errSeen(s));
 
 /** By project: proje kartları; karta tıklayınca proje sayfası açılır. */
 function officeByProject(ss, { places = true, head = true } = {}) {
@@ -1766,9 +1768,15 @@ function schBox(pid) {
   return `<section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Scheduled</h2><span class="n">${l.length}</span><span class="spacer"></span><button class="linkish" type="button" data-pjtab="plan">All ›</button></div>
     <div class="later-list">${l.map((x) => `<div class="later-row"><button class="linkish later-t" type="button" data-schedit="${x.id}" title="Edit">${esc(x.name)}</button><small class="dim">${x.enabled ? esc(x.next_run_at ? schWhen(x.next_run_at) : '') : 'Paused'}</small></div>`).join('')}</div></section>`;
 }
+// Proje → Artifacts: yerel sayfanın önizlemesi pencere yerine sağda panelde (oturumdaki Preview gibi; kenarından genişlik)
+state.pjArtPv = null;
 function projArt(pid) {
   if (!state.artifacts) { loadArtifacts(); return '<div class="dim">Loading…</div>'; }
   const items = (state.artifacts.items || []).filter((a) => a.session?.project === pid);
+  const pv = state.pjArtPv;
+  if (items.length && pv) return `<div class="pj-artwrap"><div class="art-grid">${items.map((a) => artCard(a)).join('')}</div>
+    <aside class="pj-artpv"><div class="pg-head"><b>Preview</b><span class="pg-name" title="${esc(pv.title)}">${esc(pv.title)}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-session="${esc(pv.sid)}">Session</button><button class="btn sm icon ghost" type="button" data-artfull aria-label="Full screen" data-tip="Full screen (Esc to leave)">${icon('maximize', 'sm')}</button><button class="btn sm icon ghost" type="button" data-artpvclose aria-label="Close preview" data-tip="Close preview">${icon('x', 'sm')}</button></div>
+      <div class="pj-artpv-body" id="pj-artpv-body"><div class="dim" style="padding:14px">Loading…</div></div></aside></div>`;
   return items.length ? `<div class="art-grid">${items.map((a) => artCard(a)).join('')}</div>`
     : `<p class="dim art-none">No artifacts in this project yet. Pages Claude publishes to claude.ai, or HTML pages a session writes, show up here.${state.artifacts.shared ? '' : ' Turn on shared memory to include sessions from Terminal and VS Code.'}</p>`;
 }
@@ -4218,7 +4226,20 @@ function artBox(pid) {
 }
 /** Yerel sayfanın önizlemesi: kayıtlı son sürüm, yalıtılmış çerçevede (Preview paneliyle aynı) */
 async function artPreview(sid, vid, title) {
-  openSheet(`${sheetHead(esc(title || 'Preview'))}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot"><button class="btn ghost" type="button" data-session="${esc(sid)}">Go to session</button><span class="spacer"></span><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
+  if (state.route === 'project' && state.projTab === 'art' && !matchMedia('(max-width: 860px)').matches) { // proje sekmesinde: sağda panel
+    state.pjArtPv = { sid, vid, title };
+    const el = $('#wr-pj-side'); if (el) el.innerHTML = wrProjSide(state.projectId);
+    try {
+      const v = await api(`/api/sessions/${sid}/page-versions/${vid}`);
+      const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
+      const html = /<head[^>]*>/i.test(v.html) ? v.html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + v.html;
+      const box = $('#pj-artpv-body'); if (!box) return;
+      box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
+      box.querySelector('iframe').srcdoc = html;
+    } catch (e) { const box = $('#pj-artpv-body'); if (box) box.innerHTML = `<p class="dim" style="padding:14px">${esc(e.message)}</p>`; }
+    return;
+  }
+  openSheet(`${sheetHead(esc(title || 'Preview'))}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot"><button class="btn ghost" type="button" data-session="${esc(sid)}">Go to session</button><span class="spacer"></span><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
   try {
     const v = await api(`/api/sessions/${sid}/page-versions/${vid}`);
     const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
@@ -8369,14 +8390,14 @@ window.addEventListener('blur', tipHide);
 { const w = Number(store.get('aio-side-w')); if (w > 0) document.documentElement.style.setProperty('--side-w', `${w}px`); }
 const sideEdge = (e) => {
   if (EMBED || matchMedia('(max-width: 860px)').matches) return null;
-  const p = e.target.closest?.('.session.show-pg .pg, .session.show-chg .chg');
+  const p = e.target.closest?.('.session.show-pg .pg, .session.show-chg .chg, .pj-artwrap .pj-artpv');
   if (!p || e.target !== p) return null; // kenardaki şerit (::before) olayı panelin kendisine verir
   return e.clientX - p.getBoundingClientRect().left < 6 ? p : null;
 };
 document.addEventListener('pointerdown', (e) => {
   const p = sideEdge(e); if (!p || e.button) return;
   e.preventDefault();
-  const root = document.documentElement, se = p.closest('.session');
+  const root = document.documentElement, se = p.closest('.session, .pj-artwrap');
   root.classList.add('side-dragging');
   let w = 0;
   const move = (ev) => {
@@ -8463,3 +8484,16 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('click', (e) => { if (!e.target.closest?.('[data-askhow]')) return; askFlow.how = !askFlow.how; sheetAsk(); });
+
+document.addEventListener('click', (e) => { if (!e.target.closest?.('[data-artpvclose]')) return; state.pjArtPv = null; const el = $('#wr-pj-side'); if (el) el.innerHTML = wrProjSide(state.projectId); });
+
+// Artifact önizlemesi tam ekran: penceredeki (Artifacts sayfası) ve proje sekmesindeki panel; aynı düğme ya da Esc ile geri
+function artFull(on) {
+  const el = document.querySelector('.sheet:has(.art-pv), .pj-artpv'); if (!el) return;
+  const full = on ?? !el.classList.contains('art-full');
+  el.classList.toggle('art-full', full);
+  document.documentElement.classList.toggle('art-fullscreen', full);
+  el.querySelectorAll('[data-artfull]').forEach((b) => { b.innerHTML = `${icon(full ? 'minimize' : 'maximize', 'sm')}${b.classList.contains('icon') ? '' : `<span>${full ? 'Exit full screen' : 'Full screen'}</span>`}`; if (b.dataset.tip) b.dataset.tip = full ? 'Exit full screen (Esc)' : 'Full screen (Esc to leave)'; });
+}
+document.addEventListener('click', (e) => { if (e.target.closest?.('[data-artfull]')) artFull(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.documentElement.classList.contains('art-fullscreen')) { e.preventDefault(); e.stopImmediatePropagation(); artFull(false); } }, true);
