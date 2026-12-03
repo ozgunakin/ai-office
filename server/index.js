@@ -313,9 +313,11 @@ function handoffBrief(session, { history = true, busy = false, carry = null, cop
 app.get('/api/ping', (req, res) => res.json({ ok: true, host: os.hostname() }));
 
 // ---------- Cihazlar (Settings → Devices) ----------
-app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!TS_IP }));
+// Tailscale o an açık mı (açılıştan sonra kapatılmış olabilir); kurulu değilse arayüz indirme bağlantısını gösterir
+const tailscaleApp = () => fs.existsSync('/Applications/Tailscale.app') || fs.existsSync('/opt/homebrew/bin/tailscale') || fs.existsSync('/usr/local/bin/tailscale');
+app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!ensureTsListen(), tailscale_app: tailscaleApp() }));
 app.post('/api/devices/pair', wrap(async (req, res) => {
-  if (!TS_IP) throw fail(409, 'Tailscale is not connected on this Mac, so other devices cannot reach it. Turn Tailscale on and try again.');
+  if (!ensureTsListen()) throw fail(409, 'Tailscale is off on this Mac, so other devices cannot reach it. Turn Tailscale on and try again.');
   // Kim ekledi (Settings → Devices'ta görünür): bağlı bir cihaz, bu Mac ya da ana anahtarla giren bir tarayıcı
   const by = req.device ? devicesRepo.get(req.device)?.name || 'device' : isLocalRequest(req) ? 'mac' : 'key';
   const { code, expires } = startPairing({ by });
@@ -1616,10 +1618,15 @@ function listenOn(h) {
 }
 listenOn('127.0.0.1');
 // Conversation scanning is opt-in from the separate Conversations screen.
-if (TS_IP) listenOn(TS_IP);
-else {
-  const t = setInterval(() => { TS_IP = tailscaleIp(); if (TS_IP) { clearInterval(t); listenOn(TS_IP); } }, 30_000);
+// Tailscale adresi canlı izlenir: sonradan açılırsa o adreste de dinlenir, kapatılırsa TS_IP boşalır (cihaz bağlama "Tailscale'i aç" der)
+let tsListening = null;
+function ensureTsListen() {
+  TS_IP = tailscaleIp();
+  if (TS_IP && TS_IP !== tsListening) { tsListening = TS_IP; listenOn(TS_IP); }
+  return TS_IP;
 }
+ensureTsListen();
+setInterval(ensureTsListen, 30_000).unref();
 console.log(`Sign-in key: ${TOKEN_FILE}`);
 setTimeout(runScan, 3000); // dışarıda açılmış oturumlar (değişmeyen kayıtlar okunmaz)
 startMemorySync(); // hafıza araması bağlıysa: açılışta ve saatte bir konuşma kopyası (model yok)

@@ -913,7 +913,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adj
 .ns-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .ns-two.one { grid-template-columns: 1fr; }
 .ns-two.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@media (max-width: 860px) { .ns-two.three { grid-template-columns: 1fr 1fr; } .ns-two.three > :first-child { grid-column: 1 / -1; } }
 .ns-two:empty { display: none; }
 .ns-sel { position: relative; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); min-width: 0; cursor: pointer; }
 .ns-sel:hover { border-color: var(--line-strong); }
@@ -923,18 +922,46 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adj
 .ns-newproj span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; }
 .ns-newproj::after { display: none; }
 .ns-sel select { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; padding-right: 14px; outline: none; cursor: pointer; text-overflow: ellipsis; }
+.ns-sel .pill-text { display: none; }
 .ns-sel::after { content: ""; position: absolute; right: 12px; top: 50%; width: 5px; height: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .ns-foot { align-items: center; flex-wrap: nowrap; }
 .ns-sum { flex: 1; min-width: 0; color: var(--dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ns-sum b { color: var(--muted); font-weight: 600; }
 @media (max-width: 860px) {
-  .ns-body { padding: 12px 14px 6px; gap: 10px; }
-  .ns-mode { margin-left: 0; width: 100%; }
-  .ns-mode button { flex: 1; }
-  .ns-comp textarea { min-height: 80px; }
-  .ns-sel small { display: none; }
+  /* Telefon: kompakt (kullanıcı isteği 2026-12-03): hesap · model · Code/Chat tek satır, başlık alanı ve Compare yok, seçiciler tek satır, Cancel yerine × */
+  .ns-body { padding: 10px 10px 4px; gap: 8px; }
+  /* Üst satır: hesap · model (kalan yeri doldurur) · Code/Chat, hepsi 36px */
+  .ns-who { flex-wrap: nowrap; gap: 5px; }
+  .ns-who .cmp-switch:not(.on) { display: none; }
+  .ns-who .ns-acct { flex: none; }
+  .ns-who .tool-pill { height: 36px; padding: 0 8px; }
+  .ns-who .ns-acct-btn { padding-right: 20px; }
+  .ns-who .ns-acct-btn::after { right: 8px; }
+  .ns-who .ns-acct-btn small { display: none; }
+  .ns-who > label.tool-pill { flex: 1 1 0; min-width: 0; }
+  .ns-who > label.tool-pill > .svg { display: none; } /* model adına yer */
+  .ns-who > label.tool-pill .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; padding-right: 12px; }
+  .ns-mode { margin-left: 0; flex: none; height: 36px; padding: 3px; box-sizing: border-box; }
+  .ns-mode button { height: 100%; padding: 0 10px; font-size: 13px; }
+  .ns-title { display: none; }
+  .ns-comp textarea { min-height: 64px; padding-top: 10px; }
+  .ns-bar { padding: 2px 6px 6px; }
+  .ns-where { padding: 8px; gap: 6px; }
+  .ns-where .ns-path { height: 34px; }
+  /* Proje · Skill · izin: küçük etiket üstte, seçili değer altta (select görünmez, iPhone'da 16px'e büyüyüp yazıyı kesiyordu) */
+  .ns-two { gap: 6px; }
+  .ns-two.three { grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.3fr); } /* izin adı en uzun ("Auto-accept edits") */
+  .ns-sel { height: 42px; padding: 0 17px 0 8px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; }
+  .ns-sel::after { right: 8px; }
+  .ns-sel .pc-dot { display: none; }
+  .ns-sel small { font-size: 10.5px; line-height: 1.1; }
+  .ns-sel .pill-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 1.2; }
+  .ns-sel select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0; }
+  .ns-newproj span { font-size: 13px; }
   .ns-where .path-browse { font-size: 0; gap: 0; padding-inline: 12px; }
   .ns-sum { display: none; }
+  .ns-foot { padding-top: 8px; }
+  .ns-foot .btn.ghost { display: none; }
   .ns-foot .btn.primary { flex: 1; justify-content: center; }
 }
 
@@ -2717,7 +2744,7 @@ html[data-theme="light"] .ov2 .ov2-proj { color: color-mix(in srgb, var(--pc) 70
 .chg { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-2); border-left: 1px solid var(--line-soft); }
 .session:not(.show-chg) .chg { display: none; }
 @media (min-width: 1181px) {
-  .session.show-chg.show-chg { grid-template-columns: minmax(0, 1fr) var(--side-w, 50%); } /* önizlemeyle aynı: liste kapalıyken alta düşmesin */
+  .session.show-chg.show-chg { grid-template-columns: minmax(0, 1fr) min(var(--side-w, 50%), calc(100% - 560px)); } /* önizlemeyle aynı: liste kapalıyken alta düşmesin */
   .session.show-chg .rail, .session.show-chg .ctx { display: none !important; }
 }
 @media (max-width: 1180px) {
@@ -3030,7 +3057,7 @@ html.cmp-pane .composer { display: none !important; } /* sütunun kendi kutusu y
 .pg { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-2); border-left: 1px solid var(--line-soft); }
 .session:not(.show-pg) .pg { display: none; }
 @media (min-width: 1181px) {
-  .session.show-pg.show-pg { grid-template-columns: minmax(0, 1fr) var(--side-w, 55%); } /* .show-pg iki kez: Sessions listesi kapalıyken (.rail-off) tek sütuna inip önizleme alta düşüyordu */
+  .session.show-pg.show-pg { grid-template-columns: minmax(0, 1fr) min(var(--side-w, 55%), calc(100% - 560px)); } /* .show-pg iki kez: Sessions listesi kapalıyken (.rail-off) tek sütuna inip önizleme alta düşüyordu */
   .session.show-pg .rail, .session.show-pg .ctx { display: none !important; }
 }
 @media (max-width: 1180px) {
@@ -4001,11 +4028,22 @@ html[data-theme="dark"] .hm-aurora { opacity: 0.8; }
 html[data-theme="light"] .war-shell .wr-side { background: var(--surface); }
 .war-shell .wr-projpage .wr-head > .btn:first-child { display: none; } /* War Room içinde geri düğmesi yok: projeler soldaki kanallarda */
 @media (max-width: 860px) {
-  /* Telefonda kanal şeridi en üstte: iPhone'un durum çubuğu payı şeritte, altındaki başlıkta değil */
-  .war-shell #wr-nav { order: -1; padding: max(10px, env(safe-area-inset-top, 0px)) 12px 0; }
-  .war-shell .wr-head { padding-top: 10px; }
-  .war-shell .war-logo { width: 18px; height: 18px; }
+  /* Telefonda kanal şeridi yok: başlıktaki ada (▾) ya da War Room sekmesine yeniden dokununca kanallar alttan açılır (sheetWarChannels) */
+  .war-shell #wr-nav { display: none; }
+  .war-shell .war-main .wr-head .wr-brand { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .war-shell .war-main .wr-head .wr-brand h1::after { content: ""; display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-3px) rotate(45deg); opacity: 0.55; }
+  .war-shell .pj-ren-btn { display: none; }
+  .war-shell .wr-projpage .pj-tabs { order: 2; } /* sekmeler başlığın altında (başlık order: 1 alıyor, sekmeler üste çıkıyordu) */
 }
+/* Kanal penceresi (telefon): solda sütundaki liste, dikey ve parmağa göre */
+.war-ch-sheet .wr-pj-nav { position: static; max-height: none; overflow: visible; flex-direction: column; gap: 2px; padding: 0; border: 0; border-radius: 0; background: none; }
+.war-ch-sheet .wr-pj-title { display: flex; align-items: center; gap: 2px; margin: 14px 4px 4px; }
+.war-ch-sheet .wr-newproj { margin-left: auto; }
+.war-ch-sheet .ch-edit-btn { display: none; }
+.war-ch-sheet .wr-pj-item { flex: none; max-width: none; padding: 11px 10px; font-size: 15px; }
+.war-ch-sheet .wr-pj-item > .svg { width: 17px; height: 17px; margin: 0 2px; }
+.war-ch-sheet .ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.war-ch-sheet .war-logo { width: 22px; height: 22px; font-size: 9px; }
 .hmp-nums { display: flex; gap: 10px; font-size: 11.5px; color: var(--dim); }
 .hmp-nums b { color: var(--text); font-weight: 650; }
 /* War Room → Live temaya uyar (kullanıcı isteği): açık temada açık pano (Okyanus tonunda hafif zemin), koyu temada lacivert */
@@ -4648,3 +4686,63 @@ html.nav-rail .nav-btn:is(:hover, :focus-visible) .nav-addon-t { display: inline
 .hm-setup-t .svg { color: #0891b2; flex: none; }
 .hm-setup-a { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 860px) { .st-setup-c { flex-direction: column; align-items: flex-start; gap: 8px; } }
+
+/* Home görev kutusu: proje ve model seçicisinde görünen yazı ayrı (telefonda select 16px'e büyüyordu), select üstünde görünmez */
+.hn-sel select { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; padding: 0; margin: 0; opacity: 0; cursor: pointer; }
+.hn-sel .pill-text { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+@media (max-width: 860px) {
+  /* Telefon: görev kutusu iki ince satır (üstte Code/Chat · proje · klasör, altta hesap · model · ek · Start), alta düşen düğme yok */
+  .hm-new { padding: 10px 10px 9px; gap: 6px; }
+  .hm-new textarea { min-height: 40px; padding: 2px 2px 0; }
+  .hn-where, .hn-bar { flex-wrap: nowrap; gap: 5px; }
+  .hn-where .seg, .hn-bar > .hn-pill:first-child, .hn-bar .hn-attach, .hn-bar #hn-go { flex: none; }
+  .hn-where .hn-pill, .hn-bar .hn-sel { flex: 0 1 auto; min-width: 0; }
+  .hn-where .seg.hn-mode button { padding: 0 8px; }
+  .hn-sel .pill-text { max-width: 120px; }
+  .hn-cwd { max-width: 120px; padding: 0 8px; }
+  .hn-cwd > .svg:last-of-type { display: none; }
+  .hn-bar > .hn-pill:first-child small { display: none; }
+
+  /* Telefon: proje kartları yerine ince satırlar (logo · ad · durum ya da sayılar); dalga grafiği yok */
+  .hm .hm-projs { display: flex; flex-direction: column; gap: 0; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--surface); overflow: hidden; }
+  .hm .hm-proj { flex-direction: row; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: transparent; }
+  .hm .hm-proj:first-child { border-top: 0; }
+  .hm .hm-proj:hover { transform: none; }
+  .hm .hm-proj.hot { box-shadow: inset 3px 0 0 var(--need, #ea7a0c); }
+  .hm .hm-proj .hmp-hd { flex: 1; }
+  .hm .hm-proj .hmp-logo { width: 24px; height: 24px; }
+  .hm .hm-proj .area-chart, .hm .hm-proj .hmp-flat { display: none; }
+  .hm .hm-proj .hmp-meta:not(:has(.pjb-chip)) { display: none; } /* durum yoksa "N this week" yerine sayılar */
+  .hm .hm-proj:has(.pjb-chip) .hmp-nums { display: none; }
+  .hm .hm-proj .hmp-nums { flex: none; gap: 8px; }
+}
+
+/* Tailscale kapalı: cihaz bağlama penceresinde ve Settings → Devices'ta uyarı */
+.ts-off-note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(234, 122, 12, 0.35); background: rgba(234, 122, 12, 0.08); font-size: 13.5px; line-height: 1.45; }
+.ts-off-note .svg, .ts-off-row > .svg { flex: none; color: #ea7a0c; margin-top: 2px; }
+.ts-off-row { display: flex; gap: 10px; align-items: center; background: rgba(234, 122, 12, 0.06); }
+.ts-off-row p { margin: 0; flex: 1; font-size: 13px; }
+
+/* Sohbet daralınca (önizleme paneli genişletilince) mesaj kutusunun satırı tek satırda kalsın, Send dışarı taşmasın:
+   hesap ve izin seçicisi ikona iner, model adı kısalır. Sohbete en az 560px kalır (yukarıdaki grid ve sürükleme sınırı). */
+.composer-box { container-type: inline-size; }
+@media (min-width: 861px) { @container (max-width: 600px) {
+  .composer-row .acct-pill .pill-text, .composer-row .mode-pill .pill-text, .composer-row .q-hint { display: none; }
+  .composer-row .acct-pill, .composer-row .mode-pill { flex: none; padding-right: 22px; }
+  .composer-row .model-pill { flex: 0 1 auto; min-width: 0; }
+  .composer-row .model-pill .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+} } /* telefonda eski düzen: sığmazsa alt satır (yukarıdaki 860px kuralı) */
+
+/* New session: telefonda klasör yazı alanı yerine küçük düğme (ad + üst klasör, dokununca klasör seçici); yazı alanı masaüstünde */
+.ns-cwd-pill { display: none; }
+@media (max-width: 860px) {
+  .ns-where .ns-cwd-pill { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-2); color: var(--text); font: 600 13px var(--font-ui); text-align: left; cursor: pointer; }
+  .ns-cwd-pill b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+  .ns-cwd-pill small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font: 500 11.5px var(--font-mono); }
+  .ns-cwd-pill .svg { flex: none; color: var(--muted); }
+  .ns-where .ns-path, .ns-where .path-browse { display: none; }
+}
+
+/* Home → For you: ekleme kutusu ile ilk to-do arasında boşluk (önceki kural eski Home'un .ov2 sınıfına bağlıydı, 0px kalıyordu) */
+#ov-todos .todo-add { margin-bottom: 10px; }
+@media (max-width: 860px) { #ov-todos .todo-add { margin-bottom: 12px; } }

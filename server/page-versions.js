@@ -40,6 +40,17 @@ export function resolvePage(session, p, home = os.homedir()) {
   try { return fs.realpathSync(path.resolve(cwd || '/', raw)); } catch { return null; }
 }
 
+/**
+ * Uygulamanın giriş sayfası mı (AI Office'in ya da bir Vite projesinin index.html'i gibi): kendi klasöründen modül betiği yükler,
+ * sunucusu olmadan önizlemede çalışmaz. Tek başına açılan taslaklar (satır içi betik, CDN) sayılmaz.
+ */
+export function isAppShell(html) {
+  for (const m of String(html || '').matchAll(/<script\b([^>]*)>/gi)) {
+    if (/\btype\s*=\s*["']?module\b/i.test(m[1]) && /\bsrc\s*=\s*["']?(?!https?:|\/\/|data:)[^\s"'>]/i.test(m[1])) return true;
+  }
+  return false;
+}
+
 const hashOf = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24);
 function read(file) {
   try {
@@ -96,7 +107,7 @@ export function registerPageVersions(app, { wrap, fail, files }) {
     const buf = read(file);
     const cur = buf ? hashOf(buf) : null;
     const rows = db.prepare('SELECT id, hash, size, created_at FROM page_versions WHERE session_id = ? AND path = ? ORDER BY created_at, rowid').all(s.id, file);
-    res.json({ path: file, url, versions: rows.map((r) => ({ id: r.id, size: r.size, at: r.created_at, current: r.hash === cur })) });
+    res.json({ path: file, url, app: isAppShell(buf), versions: rows.map((r) => ({ id: r.id, size: r.size, at: r.created_at, current: r.hash === cur })) });
   }));
 
   // Eski bir sürümün içeriği; tarayıcı onu yalıtılmış (sandbox) çerçevede, göreli dosyalar şimdiki klasörden gelecek şekilde açar

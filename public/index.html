@@ -15,7 +15,7 @@
       document.documentElement.dataset.theme = t;
       // Gömülü oturum (War Room penceresi, Grid bölmesi): sohbet her temada açık; zemin ilk boyamadan açık olsun (yoksa önce lacivert görünüp beyazlıyordu)
       if (/[?&]pane=/.test(location.search)) document.documentElement.classList.add('embed');
-      document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#040a30' : '#f8fafc';
+      document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#040a30' : (/^#?(home)?$/.test(location.hash) ? '#bddff1' : '#ebf4fa');
       document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content = t === 'dark' ? 'black' : 'default'; })();
   </script>
   <link rel="manifest" href="manifest.json">
@@ -33,7 +33,7 @@
       <h1>AI Office</h1>
       <p class="login-tag">One control surface for your AI work</p>
       <form id="code-form" class="login-form">
-        <p>Enter the code from <b>Connect a device</b>. Find it in AI Office on your Mac, or on a phone or computer that is already connected: <b>Settings → Hosts & Devices</b>.</p>
+        <p>Enter the code from <b>Connect a device</b>. Find it in AI Office on your Mac, or on a phone or computer that is already connected: <b>Settings → Devices → Connect a device</b>.</p>
         <input class="input login-code" id="code-input" type="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX" aria-label="Code" required>
         <button class="btn primary" type="submit">Connect</button>
       </form>

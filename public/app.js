@@ -13,11 +13,22 @@ const theme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' 
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   store.set('aio-theme', t);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#040a30' : '#f8fafc');
+  syncBarColor();
   // Grid bölmeleri ve War Room penceresi ayrı sayfa: onlar da aynı temaya geçsin
   document.querySelectorAll('iframe.pane-frame').forEach((f) => { try { f.contentDocument.documentElement.dataset.theme = t; } catch { /* yüklenmemiş */ } });
 }
-window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') document.documentElement.dataset.theme = e.newValue === 'dark' ? 'dark' : 'light'; });
+window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') { document.documentElement.dataset.theme = e.newValue === 'dark' ? 'dark' : 'light'; syncBarColor(); } });
+/**
+ * iPhone'da durum çubuğu (theme-color) sayfanın en üstündeki renkle aynı olsun: üstteki ışık beyaz bir bantla kesilmesin.
+ * Renkler telefonda ölçüldü: Home'da ışık daha koyu, diğer sayfalarda açık mavi, oturum sayfasının başlığı telefonda lacivert.
+ */
+function syncBarColor() {
+  let route = ''; try { route = state.route; } catch { /* state henüz yok */ }
+  const c = theme() === 'dark' ? '#040a30' : route === 'session' && matchMedia('(max-width: 860px)').matches ? '#0c1940' : route === 'home' ? '#bddff1' : '#ebf4fa';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c);
+  // Oturum sayfasının lacivert başlığında saat beyaz yazılsın
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', c === '#040a30' || c === '#0c1940' ? 'black' : 'default');
+}
 
 // Sol menü varsayılan ikon şeridi (ikonun üstüne gelince adı çıkar); şeridin altındaki düğme menüyü açık sabitler, tercih cihazda (`aio-nav2`).
 // Eski `aio-nav` anahtarı okunmaz: menü uzun süre hep şeritti, eski "full" tercihi kendiliğinden açmasın.
@@ -363,6 +374,7 @@ function waitingCount() {
 }
 function renderNav() {
   document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
+  syncBarColor();
   syncNavRail();
   const cur = state.war ? 'war' : state.route === 'project' ? 'projects' : state.route === 'session' ? 'warroom' : state.route; // Chat menüden kalktı (2026-12-01): oturumdayken My Sessions seçili
   const w = waitingCount();
@@ -375,7 +387,7 @@ function renderNav() {
   // Telefon: Home · War Room · + · Plan · More (Search, Settings More'da). Bekleyen sayısı War Room'da.
   const tabs = [
     { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
-    { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
+    { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war', act: cur === 'war' ? 'war-ch' : '' }, // War Room'dayken yeniden dokununca kanallar
     { fab: true },
     { id: 'plan', label: 'Plan', icon: 'todo', on: cur === 'plan' },
     { act: 'more', label: 'More', icon: 'menu', on: ['projects', 'memory', 'skills', 'addons', 'guide', 'connections'].includes(cur) || isAddon(cur) },
@@ -495,7 +507,7 @@ const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeou
 // ---------- Office ----------
 /** Hap şeklindeki menülerde görünen etiketi seçili seçenekle eşitle (asıl <select> görünmez ve 16px). */
 function syncPills(root = document) {
-  root.querySelectorAll('.tool-pill select').forEach((sel) => {
+  root.querySelectorAll('.tool-pill select, .hn-sel select, .ns-sel select').forEach((sel) => {
     const lbl = sel.parentElement.querySelector('.pill-text');
     if (lbl) lbl.textContent = sel.selectedOptions[0]?.textContent || '';
   });
@@ -2458,12 +2470,13 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 // ---------- Plan (#plan): henüz oturum olmamış işler ----------
 // Üstte Coming up (zamanlı görevlerin bu haftası; hiç yoksa örnek şablonlar), solda Later (ajanların bıraktıkları, projeye göre, kısaltılmış),
 // sağda My to-dos (kişisel). Telefonda üçü sekme (seçili sekme cihazda). Başlıktaki arama Later ve to-do'yu süzer.
-state.planCol = store.get('aio-plan-col') || 'sched';
-const PLAN_COLS = [['sched', 'Coming up'], ['later', 'Later'], ['todo', 'To-do']];
+// Telefonda sekmeler: To-do ilk ve varsayılan (kullanıcı isteği 2026-12-03; anahtar değişti ki herkes To-do ile başlasın)
+state.planCol = store.get('aio-plan-tab') || 'todo';
+const PLAN_COLS = [['todo', 'To-do'], ['sched', 'Coming up'], ['later', 'Later']];
 const planN = (k) => (k === 'todo' ? (state.todos ? todoOpen().length : '') : k === 'later' ? (state.later ? laterItems().length : '') : (state.schedules ? state.schedules.length : ''));
 function planCounts() { if (state.route === 'plan') for (const [k] of PLAN_COLS) { const el = $(`#plan-n-${k}`); if (el) el.textContent = planN(k); } }
 function planGo(col) {
-  state.planCol = col; store.set('aio-plan-col', col);
+  state.planCol = col; store.set('aio-plan-tab', col);
   if (state.route !== 'plan') go('plan'); else planShow();
 }
 function planShow() {
@@ -2507,7 +2520,7 @@ function planUp() {
 function paintPlanUp() { const el = $('#plan-up'); if (el) el.innerHTML = planUp(); }
 function viewPlan() {
   loadTodos(); loadLater(); loadSchedules();
-  if (!PLAN_COLS.some(([k]) => k === state.planCol)) state.planCol = 'sched';
+  if (!PLAN_COLS.some(([k]) => k === state.planCol)) state.planCol = 'todo';
   const on = (k) => (state.planCol === k ? ' m-on' : '');
   const initials = (state.data?.owner || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   return `<div class="wr navy wr-plan">
@@ -2545,7 +2558,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-plancol], [data-plango], [data-pjtab]');
   if (!t) return;
-  if (t.dataset.plancol) { state.planCol = t.dataset.plancol; store.set('aio-plan-col', state.planCol); planShow(); return; }
+  if (t.dataset.plancol) { state.planCol = t.dataset.plancol; store.set('aio-plan-tab', state.planCol); planShow(); return; }
   if (t.dataset.plango) { planGo(t.dataset.plango); return; }
   if (t.dataset.pjtab) { state.projTab = t.dataset.pjtab; if (state.route === 'project') { render(); $('#view').scrollTop = 0; } }
 });
@@ -2776,14 +2789,14 @@ function hmComposerHTML() {
   return `<section class="panel hm-new" id="home-new">
     <div class="hn-where">
       <div class="seg hn-mode" role="group" aria-label="Mode"><button type="button" class="${agent ? 'on' : ''}" data-hnmode="agent" title="Works in a folder">Code</button><button type="button" class="${agent ? '' : 'on'}" data-hnmode="chat" title="Just talks; no folder">Chat</button></div>
-      ${(state.data?.projects || []).length ? `<label class="hn-pill" title="Project">${pr ? `<i class="pc-dot" style="background:${pr.color}"></i>` : ''}<select id="hn-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+      ${(state.data?.projects || []).length ? `<label class="hn-pill hn-sel" title="Project">${pr ? `<i class="pc-dot" style="background:${pr.color}"></i>` : ''}<span class="pill-text">${esc(pr ? pr.name : 'No project')}</span><select id="hn-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       ${agent ? `<button type="button" class="hn-pill hn-cwd" data-browse="hn-cwd" title="${esc(draft.cwd)} · choose another folder">${icon('folder', 'sm')}<span>${esc(draft.cwd === '~' ? 'Home (~)' : base(draft.cwd) || draft.cwd || 'Choose a folder')}</span>${icon('down', 'sm')}</button><input type="hidden" id="hn-cwd" value="${esc(draft.cwd)}">` : ''}
     </div>
     <textarea id="hn-text" rows="2" placeholder="What should we work on? Describe a task or ask a question…" aria-label="What should be done?">${esc(draft.text)}</textarea>
     ${uplList('new')}
     <div class="hn-bar">
       <label class="hn-pill" title="Who works on it">${provMark(p)}<b>${esc(PROVIDERS[p].name)}</b><select id="hn-acct" aria-label="Account">${accounts.map((x) => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${esc(PROVIDERS[x.provider].name)}${x.auth === 'api' ? ' API' : ''}${nsAcctSub(x) ? ` · ${esc(nsAcctSub(x))}` : ''}</option>`).join('')}</select>${nsAcctSub(a) ? `<small>${esc(nsAcctSub(a))}</small>` : ''}</label>
-      ${models ? `<label class="hn-pill" title="Model"><select id="hn-model" aria-label="Model">${modelOptions(models, draft.models[p])}</select></label>` : ''}
+      ${models ? `<label class="hn-pill hn-sel" title="Model"><span class="pill-text"></span><select id="hn-model" aria-label="Model">${modelOptions(models, draft.models[p])}</select></label>` : ''}
       ${uplButton('new', 'btn icon sm ghost hn-attach')}
       <span class="spacer"></span>
       <button class="btn primary sm" type="button" data-act="hn-start" id="hn-go" title="Start (⌘↵)">Start<span class="hn-kb hide-mobile">⌘↵</span></button>
@@ -4284,9 +4297,10 @@ function devicesSec() {
         <button class="btn sm ghost st-danger" type="button" data-act="device-remove" data-id="${x.id}">Remove</button></div>`;
     }).join('')
       : `<div class="st-row st-empty"><p>No phone or other computer yet. Scan a QR code with a phone or tablet, or type a short code on another computer. No key to copy.</p><button class="btn sm" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button></div>`;
+  const tsOff = dv && dv.tailscale === false ? `<div class="st-row ts-off-row">${icon('alert', 'sm')}<p><b>Tailscale is ${dv.tailscale_app === false ? 'not installed' : 'off'} on this Mac.</b> Turn it on to connect a phone or another computer.</p><button class="btn sm" type="button" data-act="device-pair">How</button></div>` : '';
   return `<section class="st-panel" id="dev-sec">
     <div class="st-ph"><div><b>Connected devices</b><small>Each one has its own key: remove a lost phone without signing out anywhere else. A connected device can connect another one.</small></div></div>
-    ${rows}
+    ${tsOff}${rows}
     <div class="st-foot"><span>This Mac signs in by itself; browsers signed in with the key from <code>~/.ai-office/token</code> are not listed. A device not used for 30 days is signed out.</span></div>
   </section>`;
 }
@@ -4355,14 +4369,32 @@ async function rotateKey() {
   }
 }
 
+/** Tailscale kapalı (ya da kurulu değil): telefon bu Mac'e ancak Tailscale ile ulaşır; açınca Try again */
+function sheetTailscaleOff(installed) {
+  openSheet(`${sheetHead('Turn on Tailscale first')}<div class="sheet-body ts-off">
+      <div class="ts-off-note">${icon('alert', 'sm')}<span>Tailscale is ${installed ? 'off' : 'not installed'} on this Mac. Your phone reaches AI Office only through Tailscale, so a code would not work yet.</span></div>
+      <ol class="pair-steps">${installed
+        ? '<li><b>On this Mac:</b> click the Tailscale icon in the menu bar and turn it on (Connect).</li>'
+        : '<li><b>On this Mac:</b> install Tailscale from <a href="https://tailscale.com/download/mac" target="_blank" rel="noopener">tailscale.com/download</a>, open it and sign in.</li>'}
+        <li><b>On the phone or other computer:</b> install Tailscale and sign in with the same account.</li>
+        <li>Come back here and press <b>Try again</b>.</li></ol>
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button><button class="btn primary" type="button" data-act="device-pair">Try again</button></div>`);
+  loadDevices();
+}
 let pairRun = 0;
 async function sheetPair() {
   const run = ++pairRun;
   const head = sheetHead('Connect a device', 'A phone, tablet or another computer. It needs Tailscale on, in the same tailnet.');
   openSheet(`${head}<div class="sheet-body"><p class="muted">Making a code…</p></div>`);
+  // Önce Tailscale açık mı (sunucu o an bakar): kapalıysa kod yerine nasıl açılacağı
+  const dv = await api('/api/devices').catch(() => null);
+  if (run !== pairRun || !$('#sheet-root .sheet')) return;
+  if (dv) { state.devices = dv; if (!dv.tailscale) { sheetTailscaleOff(dv.tailscale_app); return; } }
   let p;
   try { p = await api('/api/devices/pair', { method: 'POST' }); } catch (e) { p = { error: e.message }; }
   if (run !== pairRun || !$('#sheet-root .sheet')) return; // bu arada kapatıldı ya da yeniden açıldı
+  if (/Tailscale is off/.test(p.error || '')) { sheetTailscaleOff(dv?.tailscale_app ?? true); return; }
   if (p.error) { openSheet(`${head}<div class="sheet-body"><p>${esc(p.error)}</p></div><div class="sheet-foot"><button class="btn" type="button" data-close>Close</button></div>`); return; }
   const code = `${p.code.slice(0, 4)}-${p.code.slice(4)}`;
   openSheet(`${head}<div class="sheet-body pair-body">
@@ -4672,6 +4704,9 @@ function cwdWarn() {
   const known = inside(main) || (p.places || []).some((x) => inside(x.path));
   return `${icon('alert', 'sm')}<span>${known ? `Claude keeps a separate memory for each folder. ${esc(p.name)}’s main folder is <code>${esc(home(main))}</code>.` : `Outside ${esc(p.name)}’s folders. Its memory and notes are in <code>${esc(home(main))}</code>.`}</span>`;
 }
+/** Telefonda klasör yazı alanı yerine küçük düğme (alan iPhone'da 16px olmak zorunda, çok yer kaplıyordu): ad + üst klasör, dokununca klasör seçici */
+const nsCwdPill = (c) => { const parent = c && c !== '~' ? c.replace(/\/[^/]+\/?$/, '') : ''; return `${icon('folder', 'sm')}<b>${esc(!c ? 'Choose a folder' : c === '~' ? 'Home (~)' : base(c) || c)}</b>${parent ? `<small>${esc(parent)}</small>` : ''}${icon('down', 'sm')}`; };
+const paintNsCwdPill = () => { const el = $('#new-cwd-pill'); if (el) el.innerHTML = nsCwdPill(draft.cwd); };
 const paintCwdWarn = () => { const el = $('#new-cwd-warn'); if (el) el.innerHTML = cwdWarn(); };
 const paintNsSum = () => { const el = $('#new-sum'); if (el) el.innerHTML = nsSummary(); };
 /**
@@ -4740,7 +4775,7 @@ async function sheetNew() {
   const perm = p && agent ? NS_PERM[p] : null;
   nsSyncSkill(p);
   const [pjSkills, genSkills] = p && agent && !draft.compare ? nsSkills(p) : [[], []];
-  const skillSel = pjSkills.length || genSkills.length ? `<label class="ns-sel" title="Start with a skill: its call goes at the start of the message"><small>Skill</small><select id="new-skill" aria-label="Skill"><option value="">None</option>${[[project(draft.project)?.name, pjSkills], ['General', genSkills]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((it) => `<option value="${it.id}" ${draft.skill === it.id ? 'selected' : ''}>${esc(it.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>` : '';
+  const skillSel = pjSkills.length || genSkills.length ? `<label class="ns-sel" title="Start with a skill: its call goes at the start of the message"><small>Skill</small><span class="pill-text"></span><select id="new-skill" aria-label="Skill"><option value="">No skill</option>${[[project(draft.project)?.name, pjSkills], ['General', genSkills]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((it) => `<option value="${it.id}" ${draft.skill === it.id ? 'selected' : ''}>${esc(it.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>` : '';
   const nSel = 1 + (perm && !draft.compare ? 1 : 0) + (skillSel ? 1 : 0);
   openSheet(`${sheetHead('New session')}
     <form class="sheet-body ns-body" id="new-form">
@@ -4758,7 +4793,7 @@ async function sheetNew() {
         <div class="ns-bar">${uplButton('new', 'btn sm ghost ns-attach').replace('</button>', 'Attach</button>')}${uplList('new')}<span class="ns-kb hide-mobile"><kbd>⌘</kbd><kbd>↵</kbd> to start</span></div>
       </div>
       ${agent ? `<div class="ns-where">
-        <span class="path-row"><input class="input ns-path" id="new-cwd" list="folder-list" placeholder="${esc(workDir() ? `${home(workDir())}/…` : '~/code/…')}" value="${esc(draft.cwd)}" autocomplete="off" spellcheck="false" required aria-label="Folder on this Mac" title="${esc(draft.cwdTouched ? '' : `${sug.why}${insideWorkDir(sug.path) ? ' (created if missing)' : ''}`)}">${browseBtn('new-cwd')}</span>
+        <span class="path-row"><button type="button" class="ns-cwd-pill" id="new-cwd-pill" data-browse="new-cwd" title="Choose a folder">${nsCwdPill(draft.cwd)}</button><input class="input ns-path" id="new-cwd" list="folder-list" placeholder="${esc(workDir() ? `${home(workDir())}/…` : '~/code/…')}" value="${esc(draft.cwd)}" autocomplete="off" spellcheck="false" required aria-label="Folder on this Mac" title="${esc(draft.cwdTouched ? '' : `${sug.why}${insideWorkDir(sug.path) ? ' (created if missing)' : ''}`)}">${browseBtn('new-cwd')}</span>
         <datalist id="folder-list">${folders.map((f) => `<option value="${esc(home(f))}"></option>`).join('')}</datalist>
         ${recent.length ? `<span class="folder-chips"><span class="ns-why">Recent</span>${recent.slice(0, 6).map((f, i, all) => `<button type="button" class="chip folder-chip ${home(f) === draft.cwd ? 'on' : ''}" data-cwd="${esc(home(f))}" title="${esc(home(f))}">${esc(home(f) === '~' ? 'Home (~)' : all.some((g) => g !== f && base(g) === base(f)) ? f.split('/').slice(-2).join('/') : base(f))}</button>`).join('')}</span>` : ''}
         <span class="cwd-warn" id="new-cwd-warn">${cwdWarn()}</span>
@@ -4766,10 +4801,10 @@ async function sheetNew() {
       <div id="new-memnote">${newMemNote()}</div>
       ${cmpPermNote()}
       <div class="ns-two ${nSel === 1 ? 'one' : nSel === 3 ? 'three' : ''}">
-        ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
+        ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><span class="pill-text"></span><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
           : `<button class="ns-sel ns-newproj" type="button" data-act="ns-new-project" title="Group this session with related ones"><small>Project</small><span>${icon('plus', 'sm')}New project</span></button>`}
         ${skillSel}
-        ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+        ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><span class="pill-text"></span><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       </div>
       <p class="error" id="new-error" hidden style="color:var(--bad);margin:0"></p>
     </form>
@@ -5391,7 +5426,7 @@ function sheetMore() {
       <button class="result" type="button" data-go="addons"><span class="ri">${icon('puzzle')}</span><span><div class="rt">Add-ons</div><div class="rs">${addonList().filter((a) => a.on).map((a) => esc(a.name)).join(', ') || 'Your team\'s own pages'}</div></span><span></span></button>
       ${addonList().filter((a) => addonInMenu(a.id)).map((a) => `<button class="result" type="button" data-go="${a.id}"><span class="ri">${addonIcon(a)}</span><span><div class="rt">${esc(a.name)}${addonBadge(a.id) ? ` <span class="count">${addonBadge(a.id)}</span>` : ''}</div><div class="rs">Add-on</div></span><span></span></button>`).join('')}
       <button class="result" type="button" data-act="theme-toggle" data-close-after><span class="ri">${icon(theme() === 'dark' ? 'sun' : 'moon')}</span><span><div class="rt">${theme() === 'dark' ? 'Light theme' : 'Dark theme'}</div><div class="rs">Switch every page to the ${theme() === 'dark' ? 'light' : 'dark'} look</div></span><span></span></button>
-      <button class="result" type="button" data-go="connections"><span class="ri">${icon('gear')}</span><span><div class="rt">Settings</div><div class="rs">Model accounts, hosts and devices, folders</div></span><span></span></button>
+      <button class="result" type="button" data-go="connections"><span class="ri">${icon('gear')}</span><span><div class="rt">Settings</div><div class="rs">Accounts, devices, folders, privacy</div></span><span></span></button>
       <button class="result" type="button" data-act="logout"><span class="ri">${icon('lock')}</span><span><div class="rt">Sign out on this device</div></span><span></span></button>
     </div>`);
 }
@@ -5581,7 +5616,7 @@ document.addEventListener('click', async (e) => {
   if (d.nmode) { saveDraft(); draft.mode = d.nmode; sheetNew(); return; }
   if (t.classList.contains('folder-chip')) {
     const inp = $('#new-cwd'); if (inp) inp.value = d.cwd;
-    draft.cwd = d.cwd; draft.cwdTouched = true;
+    draft.cwd = d.cwd; draft.cwdTouched = true; paintNsCwdPill();
     document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x === t));
     paintCwdWarn(); paintNsSum();
     return;
@@ -5666,6 +5701,7 @@ document.addEventListener('click', async (e) => {
     case 'search': closeSheet(); openAllSessions({ focus: true }); break;
     case 'filter-proj': state.projFilter = d.id; openAllSessions(); $('#view').scrollTop = 0; break;
     case 'more': sheetMore(); break;
+    case 'war-ch': sheetWarChannels(); break;
     case 'todo-quick': sheetTodo(); break;
     case 'todo-all': openTodoAll(); break;
     case 'todo-list': if (matchMedia('(max-width: 860px)').matches) openTodoAll(); else sheetTodoList(); break;
@@ -5897,7 +5933,7 @@ document.addEventListener('input', (e) => {
   if (t.id === 'archive-q') { archiveFilters.q = t.value; archiveFilters.offset = 0; clearTimeout(archiveSearchTimer); archiveSearchTimer = setTimeout(loadArchive, 250); }
   if (t.id === 'q') { state.q = t.value; clearTimeout(searchTimer); searchTimer = setTimeout(() => { runSearch(); }, 250); }
   if (t.id === 'project-name') { const f = $('#project-folder'); if (f) f.placeholder = projectFolderPlaceholder(t.value); }
-  if (t.id === 'new-cwd') { draft.cwdTouched = true; draft.cwd = t.value; document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x.dataset.cwd === t.value)); paintCwdWarn(); paintNsSum(); }
+  if (t.id === 'new-cwd') { draft.cwdTouched = true; draft.cwd = t.value; paintNsCwdPill(); document.querySelectorAll('.folder-chip').forEach((x) => x.classList.toggle('on', x.dataset.cwd === t.value)); paintCwdWarn(); paintNsSum(); }
   if (t.id === 'composer-text') { fitComposer(t); if (state.current) setDraft(state.current.id, t.value); }
   if (t.id === 'new-text') { draft.text = t.value; store.set('aio-new-text', t.value); }
   if (t.id === 'hn-text') { draft.text = t.value; store.set('aio-new-text', t.value); t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 260)}px`; }
@@ -5951,7 +5987,8 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'mm-model') mmFlow.model = t.value;
   if (t.id === 'art-proj') { state.artProj = t.value; paintArtifacts(); }
   if (t.id === 'hn-acct') { draft.accts = [t.value]; hmPaintComposer(); }
-  if (t.id === 'hn-model') { const a = acct(draft.accts[0]); if (a) draft.models[a.provider] = t.value; }
+  if (t.closest?.('.ns-sel')) syncPills(t.closest('.ns-sel')); // telefonda görünen yazı (select görünmez)
+  if (t.id === 'hn-model') { const a = acct(draft.accts[0]); if (a) draft.models[a.provider] = t.value; syncPills($('#home-new')); }
   if (t.id === 'hn-project') { draft.project = t.value; draft.cwdTouched = false; hmPaintComposer(); } // klasör yeni seçime göre
   if (t.id === 'ask-scope') { sheetAsk(t.value); return; }
   if (t.id === 'new-model-claude') draft.models.claude = t.value;
@@ -6985,7 +7022,27 @@ function pvSeen(ev) {
   }
   return [];
 }
-const pvTouch = (f) => { pv.files = [f, ...pv.files.filter((x) => x !== f)]; pv.last = { file: f }; }; // en son yazılan önde
+const pvTouch = (f) => { if (pvApps.get(f)) return; pv.files = [f, ...pv.files.filter((x) => x !== f)]; pv.last = { file: f }; pvCheck(f); }; // en son yazılan önde
+/**
+ * Uygulamanın giriş sayfası (AI Office'in ya da Vite projesinin index.html'i): sunucusu olmadan önizlemede çalışmaz, listeye girmez ve panel
+ * ona geçmez. Sunucu içeriğe bakıp söyler (page-versions → app); sonuç dosya başına bir kez sorulur.
+ */
+const pvApps = new Map();
+async function pvCheck(f) {
+  if (pvApps.has(f)) return pvApps.get(f);
+  const sid = pv.sid;
+  pvApps.set(f, false);
+  const d = await api(`/api/sessions/${sid}/page-versions?${new URLSearchParams({ path: f })}`).catch(() => null);
+  if (!d?.app) return false;
+  pvApps.set(f, true);
+  if (pv.sid === sid) {
+    pv.files = pv.files.filter((x) => x !== f);
+    if (pv.last?.file === f) pv.last = pv.files[0] ? { file: pv.files[0] } : pv.links[0] ? { url: pv.links[0] } : null;
+    if (pv.open && !pv.url && pv.file === f) { if (pv.files.length) pvShow({ file: null, ver: null }); else pvClose(); }
+    pvPaintPill();
+  }
+  return true;
+}
 /** Geçici klasördeki sayfa (betiğin şablonu gibi): listede durur ama panel kendiliğinden ona geçmez */
 const pvScratch = (f) => /^\/(private\/)?tmp\/|^\/var\/folders\//.test(f);
 const pvUrlName = (u) => { try { const x = new URL(u); return decodeURIComponent(x.pathname.split('/').pop() || '') || x.host; } catch { return u; } };
@@ -7027,8 +7084,9 @@ function pvOnEvent(ev) {
   const to = ls.at(-1) || fs.filter((f) => !pvScratch(f)).at(-1);
   if (!to) return;
   clearTimeout(pvTimer);
-  pvTimer = setTimeout(() => {
+  pvTimer = setTimeout(async () => {
     if (!pv.open && (pv.dismissed || EMBED || chg.open || !matchMedia('(min-width: 1181px)').matches)) return;
+    if (!ls.length && await pvCheck(to)) return; // uygulamanın giriş sayfası: panel açılmaz
     if (ls.length) pvOpenLink(to); else pvShow({ file: to, ver: null });
   }, 300);
 }
@@ -7889,7 +7947,7 @@ function skillCard(it) {
 function skillAskHTML(it, tools) {
   const ready = tools.filter(skOn), notset = tools.filter((t) => !skOn(t)), one = tools.length === 1;
   return `<div class="sk-ask" style="--tc:${one ? SK_TC[tools[0]] || '#0ea5e9' : '#0ea5e9'}"><b>${tools.map(provMark).join('')}${esc(skNames(tools))} ${one ? 'needs its' : 'need their'} own version</b>
-    <p>This skill uses ${esc(it.toolOnly.join(', '))}, which only ${esc(PROVIDERS[it.origin.tool]?.name || '')} has. AI Office prepares ${one ? `a ${esc(PROVIDERS[tools[0]].name)} session` : 'a session in each tool'} that writes a version doing the same job with its own tools; it starts when you press Start.${notset.length ? ` Set up ${esc(skNames(notset))} first (Settings → Model accounts).` : ''}</p>
+    <p>This skill uses ${esc(it.toolOnly.join(', '))}, which only ${esc(PROVIDERS[it.origin.tool]?.name || '')} has. AI Office prepares ${one ? `a ${esc(PROVIDERS[tools[0]].name)} session` : 'a session in each tool'} that writes a version doing the same job with its own tools; it starts when you press Start.${notset.length ? ` Set up ${esc(skNames(notset))} first (Settings → Accounts).` : ''}</p>
     <div class="sk-ask-acts">${ready.length ? `<button class="btn sm sk-make" type="button" data-skact="make">Make ${ready.length === 1 ? `${esc(PROVIDERS[ready[0]].name)} version` : 'versions'}</button>` : ''}<button class="btn sm ghost" type="button" data-skact="ask-cancel">Cancel</button></div></div>`;
 }
 const SKILL_RO = { synced: 'Kept up to date by claude.ai', plugin: 'Comes with a plugin', system: 'Comes with the tool' };
@@ -7939,7 +7997,7 @@ async function openSkill(id, quiet) {
   if (!quiet && !matchMedia('(min-width: 1181px)').matches) $('#sk-reader')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 async function skillsChanged() { await loadSkills(true); if (state.skillOpen && state.skills.some((x) => x.id === state.skillOpen)) await openSkill(state.skillOpen, true); else { state.skillOpen = null; paintSkills(); } }
-const skAccount = (tool) => { const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool); if (!accs.length) toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Model accounts)`, false); return accs[0] || null; };
+const skAccount = (tool) => { const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool); if (!accs.length) toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Accounts)`, false); return accs[0] || null; };
 /** New session (bizim pencere) bu skill seçili: seçili hesabın aracında açıksa o, değilse skill'in açık olduğu ilk kurulu araç; proje skill'inde proje ve klasörü. Start'a basılmadan bir şey çalışmaz. */
 function skillNewSession(it) {
   const cur = acct(draft.accts[0])?.provider;
@@ -9029,7 +9087,7 @@ document.addEventListener('pointerdown', (e) => {
   let w = 0;
   const move = (ev) => {
     const r = se.getBoundingClientRect(), fixed = getComputedStyle(p).position === 'fixed';
-    const right = fixed ? innerWidth : r.right, max = fixed ? innerWidth - 40 : r.width - 460; // sohbete en az ~460px kalır (mesaj kutusu sığsın)
+    const right = fixed ? innerWidth : r.right, max = fixed ? innerWidth - 40 : r.width - 560; // sohbete en az 560px kalır (mesaj kutusu tek satırda sığsın; CSS'te de aynı sınır)
     w = Math.round(Math.max(320, Math.min(max, right - ev.clientX)));
     root.style.setProperty('--side-w', `${w}px`);
   };
@@ -9065,7 +9123,8 @@ function pjRename(pid) {
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-pjsesview]'); if (!b) return; state.pjSesView = b.dataset.pjsesview; store.set('aio-pj-ses-view', state.pjSesView); render(); });
 
 // ---------- War Room (#war): Slack gibi solda kanallar, sağda My Sessions (Live panosu ya da liste/kartlar) ya da proje sayfası ----------
-function warShell(inner) {
+/** War Room kanalları (Live, All sessions, Archived, Projects): solda sütunda; telefonda başlığa dokununca alttan açılan pencerede (sheetWarChannels) */
+function warNavHTML() {
   const all = wrSessions(), keys = wrProjectKeys();
   const sel = state.route === 'project' ? state.projectId : state.route === 'projects' ? 'projects' : state.wrProj === 'board' ? 'live' : state.wrProj === 'archived' ? 'archived' : 'all';
   const nArch = (state.data?.sessions || []).filter((s) => s.archived).length + (state.data?.archivedProjects || []).length;
@@ -9085,20 +9144,36 @@ function warShell(inner) {
   };
   const item = (k, label, lead, ss, plain) => `<button type="button" class="wr-pj-item ${sel === k ? 'on' : ''}" data-war="${esc(k)}" aria-pressed="${sel === k}">${lead}<span class="ch-name">${esc(label)}</span>${plain ? '' : gitDot(k)}<span class="ch-n">${badges(ss, plain)}</span></button>`;
   const needAll = all.filter((s) => ['need', 'error'].includes(wrState(s)));
-  return `<div class="wr navy wr-cols war-shell">
-    <aside class="wr-side">
-      <div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>War Room</h1><small>${all.length} sessions · ${keys.filter((k) => k !== '__none').length} projects</small></div></div>
-      <div id="wr-nav"><nav class="wr-pj-nav" aria-label="Channels">
+  return `<nav class="wr-pj-nav" aria-label="Channels">
         <button type="button" class="wr-pj-item ${sel === 'live' ? 'on' : ''}" data-war="live">${icon('radar', 'sm')}<span class="ch-name">Live</span><span class="ch-n">${needAll.length ? `<span class="needs-badge">${needAll.length}</span>` : ''}</span></button>
         ${item('all', 'All sessions', icon('sessions', 'sm'), all, true)}
         <button type="button" class="wr-pj-item ${sel === 'archived' ? 'on' : ''}" data-war="archived">${icon('archive', 'sm')}<span class="ch-name">Archived</span><span class="ch-n"><em>${nArch}</em></span></button>
         <div class="wr-pj-title ch-title-row"><button type="button" class="war-ptitle ${sel === 'projects' ? 'on' : ''}" data-war="projects" data-tip="Open all projects as cards"><span>Projects</span><span class="war-pgo" aria-hidden="true">›</span></button><button class="btn sm icon ghost wr-newproj" type="button" data-act="new-project" aria-label="New project" data-tip="New project">${icon('plus', 'sm')}</button><button class="btn sm icon ghost ch-edit-btn ${state.wrEdit ? 'on' : ''}" type="button" data-wredit aria-label="${state.wrEdit ? 'Done' : 'Reorder, rename, archive or delete projects'}" data-tip="${state.wrEdit ? 'Done' : 'Reorder, rename, archive or delete projects'}">${icon(state.wrEdit ? 'check' : 'pencil', 'sm')}</button></div>
         ${state.wrEdit ? editRows : keys.map((k) => { const p = project(k); return item(k, p ? p.name : 'No project', p ? pjLogo(p, 'war-logo') : '<span class="pjb-logo war-logo" style="--pc:#7c839a">—</span>', wrInProject(all, k)); }).join('')}
-      </nav></div>
+      </nav>`;
+}
+function warShell(inner) {
+  const all = wrSessions(), np = wrProjectKeys().filter((k) => k !== '__none').length;
+  return `<div class="wr navy wr-cols war-shell">
+    <aside class="wr-side">
+      <div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>War Room</h1><small>${all.length} sessions · ${np} projects</small></div></div>
+      <div id="wr-nav">${warNavHTML()}</div>
     </aside>
     <div class="wr-body war-main">${inner}</div>
   </div>`;
 }
+/** Telefon: kanal şeridi yerine başlıktaki ada (ya da War Room sekmesine yeniden) dokununca alttan açılan kanal listesi */
+const warMobile = () => matchMedia('(max-width: 860px)').matches;
+function sheetWarChannels() {
+  state.wrEdit = false;
+  openSheet(`${sheetHead('War Room')}<div class="sheet-body war-ch-sheet">${warNavHTML()}</div>`);
+}
+document.addEventListener('click', (e) => {
+  if (!warMobile()) return;
+  const b = e.target.closest?.('.war-shell .war-main .wr-head .wr-brand');
+  if (!b || e.target.closest('[data-pjren], button:not(.wr-chsw), input')) return;
+  e.preventDefault(); sheetWarChannels();
+});
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-war]'); if (!b) return;
   const k = b.dataset.war;
@@ -9107,6 +9182,7 @@ document.addEventListener('click', (e) => {
   else if (k === 'projects') go('war-projects');
   else if (k === 'all') go('war-all');
   else go('project', { project: k, war: true });
+  if (b.closest('.war-ch-sheet')) closeSheet();
   $('#view').scrollTop = 0;
 });
 
