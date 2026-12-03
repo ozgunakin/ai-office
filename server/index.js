@@ -104,6 +104,8 @@ const ask = () => { localStorage.setItem('aio-return', back); document.getElemen
 if (t && !tried) { sessionStorage.setItem('aio-gate', back); fetch('/api/ping', { headers: { Authorization: 'Bearer ' + t } }).then((r) => (r.ok ? location.reload() : ask()), ask); } else ask();
 </script>`;
 app.use('/_mockups', (req, res, next) => (isLocalRequest(req) || hasViewCookie(req) ? next() : res.status(403).type('html').send(MOCKUP_GATE)));
+// Taslaklar önce veri klasöründen (~/.ai-office/mockups): Homebrew güncellemesi kurulum klasörünü değiştirir, burası kalır; yoksa public/_mockups
+app.use('/_mockups', express.static(path.join(DATA_DIR, 'mockups')));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Oturum dosyaları: imzalı, süreli linkle (giriş anahtarı linke girmez); bkz. files.js
