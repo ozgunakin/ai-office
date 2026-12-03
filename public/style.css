@@ -3516,7 +3516,8 @@ html[data-theme="light"] .hn-where .seg.hn-mode button.on { background: #2a78d6;
 .art-psel select { height: 36px; padding: 0 26px 0 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: rgba(255, 255, 255, .04); color: var(--text); font: 600 13px var(--font-ui); cursor: pointer; }
 html[data-theme="light"] .art-psel select { background: var(--surface); }
 .art-page { display: grid; gap: 12px; padding: 18px 20px 40px; align-content: start; }
-.art-acts a.btn { text-decoration: none; }
+.art-acts a.btn, .wr-artpage .wr-acts a.btn, .sheet-foot a.btn { text-decoration: none; }
+.art-count .linkish { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 .art-count { font-size: 12.5px; }
 .art-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
 .art-card { display: grid; grid-template-rows: auto auto 1fr auto auto; gap: 8px; padding: 14px; border-radius: 14px; border: 1px solid var(--line-soft); background: var(--surface); min-width: 0; }
@@ -3535,6 +3536,10 @@ html[data-theme="light"] .art-psel select { background: var(--surface); }
 .art-empty h3 { margin: 0 0 6px; }
 .art-pv { padding: 0; }
 .art-frame { display: block; width: 100%; height: min(72vh, 780px); border: 0; background: #fff; }
+.art-md { padding: 18px 22px; max-height: min(72vh, 780px); overflow: auto; font-size: 14px; line-height: 1.55; }
+.art-pv-note { margin: 0; padding: 10px 16px 0; font-size: 12.5px; }
+.art-code { margin: 0; padding: 12px 16px 18px; max-height: min(68vh, 740px); overflow: auto; font: 12.5px/1.5 var(--font-mono); white-space: pre; }
+.mm-banner code { font-family: var(--font-mono); font-size: 12px; }
 /* proje panelindeki liste */
 .art-rows { display: grid; }
 .art-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line-soft); min-width: 0; }
@@ -4146,6 +4151,8 @@ html[data-theme="dark"] .ask-how-h { color: #67e8f9; }
 .sheet.art-full { position: fixed; inset: 0; width: auto !important; max-width: none; max-height: none; height: 100vh; height: 100dvh; border-radius: 0; z-index: 60; display: flex; flex-direction: column; }
 .sheet.art-full .art-pv { flex: 1; max-height: none; height: auto; padding: 0; }
 .sheet.art-full .art-frame { height: 100%; min-height: 0; }
+.sheet.art-full .art-md, .sheet.art-full .art-code { max-height: none; }
+.sheet.art-full .art-pv:has(.art-md, .art-code) { overflow: auto; }
 .pj-artpv.art-full { position: fixed; inset: 0; z-index: 60; height: auto; border-radius: 0; border: 0; }
 .pj-artpv.art-full::before { display: none; }
 
@@ -4580,17 +4587,13 @@ html[data-theme="dark"] .ask-how-h { color: #67e8f9; }
 .addons-sources { gap: 12px; }
 /* Menü: pinlenen eklentiler Add-ons'un altında iç içe (açık menüde girinti + bağlantı çizgisi, dar menüde ikonun köşesinde yapboz) */
 .nav-btn.nav-addon { position: relative; }
-.nav-addon-mark, .nav-addon-t { display: none; }
 html:not(.nav-rail) .nav-btn.nav-addon { width: calc(100% - 18px); margin-left: 18px; padding-top: 7px; padding-bottom: 7px; font-size: 13.5px; }
 html:not(.nav-rail) .nav-btn.nav-addon::before { content: ""; position: absolute; left: -9px; top: -4px; bottom: -4px; width: 1.5px; background: var(--line); border-radius: 1px; }
 html:not(.nav-rail) .nav-btn.nav-addon.nav-addon-last::before { bottom: 50%; }
 html:not(.nav-rail) .nav-btn.nav-addon::after { content: ""; position: absolute; left: -9px; top: 50%; width: 7px; height: 1.5px; background: var(--line); border-radius: 1px; }
 html:not(.nav-rail) .nav-btn.nav-addon > .svg { width: 16px; height: 16px; }
-html.nav-rail .nav-btn.nav-addon .nav-addon-mark { display: grid; place-items: center; position: absolute; right: -3px; bottom: 1px; width: 15px; height: 15px; border-radius: 5px; background: linear-gradient(140deg, #0e7490, #14b8a6); color: #fff; box-shadow: 0 0 0 2px var(--bg); }
-html.nav-rail .nav-btn.nav-addon .nav-addon-mark .svg { width: 9px; height: 9px; color: #fff; }
 html.nav-rail .nav-btn.nav-addon::before { content: ""; position: absolute; left: -9px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: color-mix(in srgb, #14b8a6 55%, transparent); }
 html.nav-rail .nav-btn:is(:hover, :focus-visible) .nav-addon-t { display: inline; margin-left: 6px; font-size: 10.5px; font-weight: 600; color: var(--dim); }
-html.nav-rail .nav-btn.nav-addon .nav-addon-mark { right: auto; left: 19px; bottom: 3px; }
 .addon-src-hint code { white-space: nowrap; }
 /* Add another source penceresi */
 .ao-sheet .ao-add:not(.big) { border-top: 0; margin-top: 0; padding-top: 0; max-width: none; }

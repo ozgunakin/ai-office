@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { artifactInput, collectClaudeArtifacts, htmlTitle, mergeArtifacts, publishedFrom } = await import('../server/artifacts.js');
+const { antArtifacts, artifactInput, collectChatArtifacts, collectClaudeArtifacts, htmlTitle, mergeArtifacts, publishedFrom } = await import('../server/artifacts.js');
 const U = 'https://claude.ai/artifact/3CyRVE3PtTotzNJ77VbVRZ', V = 'https://claude.ai/artifact/9g6Jp4XJJGP7Sb3o5AK2hX';
 
 test('only creating or publishing counts; reading, listing and quickstart do not', () => {
@@ -40,4 +40,35 @@ test('a local page that was published becomes one card; other pages stand alone,
   assert.equal(out.length, 2);
   assert.equal(out[0].kind, 'page'); assert.equal(out[0].title, 'draft.html');
   assert.equal(out[1].kind, 'claude'); assert.equal(out[1].title, 'The page'); assert.deepEqual(out[1].local, { sid: 's1', vid: 'v1', path: '/a/page.html' });
+});
+
+test('claude.ai chat artifacts: updates apply in order, the card links to its chat and carries no content', () => {
+  const session = { kind: 'archive', id: 'a1', chat: 'c0ffee-uuid', title: 'Landing page', project: null, updated_at: 50 };
+  const steps = [
+    { name: 'artifacts', input: JSON.stringify({ id: 'page', type: 'text/html', title: 'Landing', command: 'create', content: '<h1>Hello</h1><p>v1</p>' }), ts: 10 },
+    { text: 'Here it is', ts: 11 },
+    { name: 'artifacts', input: { id: 'page', command: 'update', old_str: 'v1', new_str: 'v$&2' }, ts: 20 },
+    { name: 'artifacts', input: { id: 'page', command: 'update', old_str: 'missing' , new_str: 'x' }, ts: 21 },
+    { name: 'artifacts', input: { id: 'orphan', command: 'update', old_str: 'a', new_str: 'b' }, ts: 22 },
+    { name: 'artifacts', input: 'not json', ts: 23 },
+    { name: 'artifacts', input: { id: 'chart', type: 'application/vnd.ant.react', title: 'Chart', command: 'create', content: 'export default () => null' }, ts: 30 },
+    { name: 'artifacts', input: { id: 'chart', type: 'application/vnd.ant.react', command: 'rewrite', content: 'export default () => 1' }, ts: 40 },
+  ];
+  const out = collectChatArtifacts([{ session, steps }]);
+  assert.equal(out.length, 2);
+  const page = out.find((a) => a.key === 'a1:page'), chart = out.find((a) => a.key === 'a1:chart');
+  assert.equal(page.content, '<h1>Hello</h1><p>v$&2</p>', 'new_str is literal');
+  assert.equal(page.url, 'https://claude.ai/chat/c0ffee-uuid'); assert.equal(page.title, 'Landing');
+  assert.equal(page.versions, 3); assert.equal(page.first_at, 10); assert.equal(page.at, 21);
+  assert.equal(chart.title, 'Chart', 'rewrite keeps the earlier title'); assert.equal(chart.content, 'export default () => 1'); assert.equal(chart.versions, 2);
+  const merged = mergeArtifacts(new Map(), [], out);
+  assert.equal(merged[0].key, 'a1:chart'); assert.equal(merged[0].type_label, 'React');
+  assert.ok(merged.every((a) => !('content' in a) && a.size > 0));
+});
+
+test('older exports keep artifacts in the reply text as <antArtifact> tags', () => {
+  const text = 'Sure.\n<antArtifact identifier="notes" type="text/markdown" title="Notes">\n# Plan\n- one</antArtifact>\nDone. <antArtifact title="no id">x</antArtifact>';
+  assert.deepEqual(antArtifacts(text), [{ id: 'notes', type: 'text/markdown', title: 'Notes', language: null, command: 'create', content: '# Plan\n- one' }]);
+  const out = collectChatArtifacts([{ session: { id: 'a2', chat: 'u2' }, steps: [{ text, ts: 5 }] }]);
+  assert.equal(out.length, 1); assert.equal(out[0].key, 'a2:notes'); assert.equal(out[0].at, 5);
 });

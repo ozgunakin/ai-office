@@ -371,7 +371,7 @@ function renderNav() {
   const items = NAV.flatMap((n) => (n.id === 'addons' ? [n, ...addons] : [n]));
   $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
-    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? `${addonIcon(n.addon)}<span class="nav-addon-mark" aria-hidden="true">${icon('puzzle')}</span>` : icon(n.icon)}<span class="nav-t">${esc(n.label)}${n.addon ? '<small class="nav-addon-t">add-on</small>' : ''}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}${n.addon ? '<small class="nav-addon-t">add-on</small>' : ''}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
   // Telefon: My Sessions · Home · + · Plan · More (My Projects, Search, Settings More'da). Bekleyen sayısı My Sessions'ta.
   const tabs = [
     { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
@@ -4461,32 +4461,35 @@ function viewGuide() {
   </div>`;
 }
 
-// ---------- Artifacts (server: /api/artifacts, artifacts.js): claude.ai'de yayınlananlar ve Preview'ın sakladığı yerel sayfalar; model yok ----------
+// ---------- Artifacts (server: /api/artifacts, artifacts.js): claude.ai'de yayınlananlar, Preview'ın sakladığı yerel sayfalar ve
+// içe aktarılan claude.ai sohbetlerindekiler (bağlantı sohbete gider, önizleme dışa aktarımdaki son içerik); model yok ----------
 state.artQ = ''; state.artProj = '';
 let artLoading = false;
 async function loadArtifacts(force = false) {
   if (artLoading || (!force && state.artifacts && Date.now() - state.artifactsAt < 30_000)) return;
   artLoading = true;
-  try { state.artifacts = await api('/api/artifacts'); state.artifactsAt = Date.now(); } catch (e) { state.artifacts = state.artifacts || { items: [], error: e.message }; }
+  try { state.artifacts = await api(`/api/artifacts${force ? '?fresh=1' : ''}`); state.artifactsAt = Date.now(); } catch (e) { state.artifacts = state.artifacts || { items: [], error: e.message }; }
   artLoading = false;
   if (state.route === 'artifacts') paintArtifacts();
   else if (state.route === 'project' && project(state.projectId)) { const el = $('#wr-pj-side'); if (el) keepPanelScroll(el, () => { el.innerHTML = wrProjSide(state.projectId); }); }
 }
 const artWhen = (t) => (t ? ago(t) : '');
 function artCard(a, compact = false) {
-  const p = project(a.session?.project), local = a.local;
-  const kind = a.kind === 'claude' ? `<span class="art-kind claude">claude.ai</span>` : `<span class="art-kind local">Local page</span>`;
+  const p = project(a.session?.project), local = a.local, chat = a.kind === 'chat';
+  const kindName = a.kind === 'claude' ? 'claude.ai' : chat ? 'claude.ai chat' : 'Local page';
+  const kind = `<span class="art-kind ${a.kind === 'page' ? 'local' : 'claude'}">${kindName}</span>`;
   const acts = [
-    a.url ? `<a class="btn sm${compact ? ' ghost' : ' primary'}" href="${esc(a.url)}" target="_blank" rel="noopener">${icon('ext', 'sm')}Open</a>` : '',
+    a.url ? `<a class="btn sm${compact ? ' ghost' : ' primary'}" href="${esc(a.url)}" target="_blank" rel="noopener"${chat ? ' data-tip="Open the chat this was made in"' : ''}>${icon('ext', 'sm')}${chat ? 'Open in claude.ai' : 'Open'}</a>` : '',
+    chat ? `<button class="btn sm ghost" type="button" data-artchat="${esc(a.key)}">${icon(a.type === 'text/html' || a.type === 'image/svg+xml' || a.type === 'text/markdown' ? 'globe' : 'code', 'sm')}Preview</button>` : '',
     local ? `<button class="btn sm${a.url || compact ? ' ghost' : ' primary'}" type="button" data-artpv="${esc(local.sid)}" data-vid="${esc(local.vid)}" data-title="${esc(a.title)}">${icon('globe', 'sm')}Preview</button>` : '',
-    a.session?.office_id ? `<button class="btn sm ghost" type="button" data-session="${esc(a.session.office_id)}">Session</button>` : a.session?.id ? `<button class="btn sm ghost" type="button" data-memconv="${esc(a.session.id)}">Conversation</button>` : '',
+    a.session?.office_id ? `<button class="btn sm ghost" type="button" data-session="${esc(a.session.office_id)}">Session</button>` : a.session?.id && !chat ? `<button class="btn sm ghost" type="button" data-memconv="${esc(a.session.id)}">Conversation</button>` : '',
   ].join('');
-  if (compact) return `<div class="art-row"><span class="art-ic">${icon(a.kind === 'claude' ? 'artifact' : 'file', 'sm')}</span><span class="art-main"><b title="${esc(a.title)}">${esc(a.title)}</b><small>${a.kind === 'claude' ? 'claude.ai' : 'Local page'} · ${esc(artWhen(a.at))}</small></span><span class="art-acts">${acts}</span></div>`;
+  if (compact) return `<div class="art-row"><span class="art-ic">${icon(a.kind === 'claude' ? 'artifact' : 'file', 'sm')}</span><span class="art-main"><b title="${esc(a.title)}">${esc(a.title)}</b><small>${kindName} · ${esc(artWhen(a.at))}</small></span><span class="art-acts">${acts}</span></div>`;
   return `<article class="art-card">
     <div class="art-top">${kind}${p ? `<span class="art-proj">${pjLogo(p, 'nav-logo')}${esc(p.name)}</span>` : ''}<span class="spacer"></span><small>${esc(artWhen(a.at))}</small></div>
     <h3 title="${esc(a.title)}">${esc(a.title)}</h3>
     ${a.description ? `<p>${esc(a.description)}</p>` : ''}
-    <div class="art-meta">${a.session?.title ? `<span title="${esc(a.session.title)}">${icon('chat', 'sm')}${esc(a.session.title)}</span>` : ''}${a.file ? `<span class="mono" title="${esc(a.file)}">${esc(base(a.file))}</span>` : ''}${a.versions > 1 ? `<span>${a.versions} versions</span>` : ''}</div>
+    <div class="art-meta">${a.session?.title ? `<span title="${esc(a.session.title)}">${icon('chat', 'sm')}${esc(a.session.title)}</span>` : ''}${a.file ? `<span class="mono" title="${esc(a.file)}">${esc(base(a.file))}</span>` : ''}${chat && a.type_label ? `<span>${esc(a.type_label)}</span>` : ''}${a.versions > 1 ? `<span>${a.versions} versions</span>` : ''}</div>
     <div class="art-acts">${acts}</div>
   </article>`;
 }
@@ -4500,9 +4503,10 @@ function artBodyHTML() {
   const d = state.artifacts;
   if (!d) { loadArtifacts(); return '<div class="dim">Loading…</div>'; }
   const list = artFiltered();
-  const note = d.shared ? '' : `<div class="mm-banner">${icon('layers', 'sm')}<span>Showing artifacts from AI Office sessions. Turn on shared memory to include the ones made in Terminal, VS Code and the desktop app.</span><button class="btn sm" type="button" data-act="mem-search">Turn on</button></div>`;
+  const note = (d.shared ? '' : `<div class="mm-banner">${icon('layers', 'sm')}<span>Showing artifacts from AI Office sessions. Turn on shared memory to include the ones made in Terminal, VS Code and the desktop app.</span><button class="btn sm" type="button" data-act="mem-search">Turn on</button></div>`)
+    + (d.chats_imported ? '' : `<div class="mm-banner">${icon('artifact', 'sm')}<span>Made artifacts in claude.ai chats? Export your data on claude.ai (Settings → Privacy → Export data) and add <code>conversations.json</code> here. They show up with a link to their chat.</span><button class="btn sm" type="button" data-act="art-import">Add claude.ai chats</button></div>`);
   if (!d.items.length) return `${note}<div class="panel panel-pad art-empty"><h3>No artifacts yet</h3><p class="dim">When Claude publishes a page to claude.ai (an artifact), or a session writes an HTML page in your folders, it shows up here with its project and session.</p></div>`;
-  return `${note}<div class="art-count dim">${list.length === d.items.length ? `${d.items.length} ${d.items.length === 1 ? 'artifact' : 'artifacts'}` : `${list.length} of ${d.items.length}`}</div>
+  return `${note}<div class="art-count dim">${list.length === d.items.length ? `${d.items.length} ${d.items.length === 1 ? 'artifact' : 'artifacts'}` : `${list.length} of ${d.items.length}`}${d.chats_imported ? ` · <button class="linkish" type="button" data-act="art-import" data-tip="claude.ai chats come from your data export; add a newer one to see new artifacts">${icon('upload', 'sm')}Add a newer claude.ai export</button>` : ''}</div>
     ${list.length ? `<div class="art-grid">${list.map((a) => artCard(a)).join('')}</div>` : '<p class="dim">Nothing matches this filter.</p>'}`;
 }
 function paintArtifacts() { const el = $('#art-body'); if (el) el.innerHTML = artBodyHTML(); }
@@ -4512,7 +4516,7 @@ function viewArtifacts() {
   return `<div class="wr navy wr-mempage wr-artpage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('artifact')}</span><div><h1>Artifacts</h1><small class="hide-mobile">Pages your assistants made: published to claude.ai, or written as HTML in your folders.</small></div></div>
     <label class="mem-search art-search">${icon('search', 'sm')}<input id="art-q" type="search" placeholder="Search artifacts…" value="${esc(state.artQ)}" aria-label="Search artifacts" autocomplete="off"></label>
     <label class="art-psel"><select id="art-proj" aria-label="Project"><option value="">All projects</option>${ps.map((p) => `<option value="${p.id}" ${state.artProj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__none" ${state.artProj === '__none' ? 'selected' : ''}>Not in a project</option></select></label>
-    <span class="wr-acts"><button class="btn ghost sm" type="button" data-act="art-refresh">${icon('refresh', 'sm')}Refresh</button></span></header>
+    <span class="wr-acts"><a class="btn ghost sm" href="https://claude.ai/artifacts" target="_blank" rel="noopener" data-tip="Everything you made in claude.ai">${icon('ext', 'sm')}<span class="hide-mobile">claude.ai artifacts</span></a><button class="btn ghost sm" type="button" data-act="art-refresh">${icon('refresh', 'sm')}Refresh</button><input hidden type="file" id="art-upload" accept=".json,application/json"></span></header>
     <div class="art-page" id="art-body">${artBodyHTML()}</div></div>`;
 }
 /** Proje sayfasının yan panelinde: o projenin son artifact'leri */
@@ -4549,6 +4553,21 @@ async function artPreview(sid, vid, title) {
     box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
     box.querySelector('iframe').srcdoc = html;
   } catch (e) { const box = $('.art-pv'); if (box) box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
+}
+
+/** claude.ai sohbetindeki artifact: dışa aktarımdaki son içerik. HTML/SVG yalıtılmış çerçevede, Markdown metin, diğerleri (React, Mermaid, kod) kod olarak. */
+async function artChatPreview(key) {
+  const a = (state.artifacts?.items || []).find((x) => x.key === key);
+  openSheet(`${sheetHead(esc(a?.title || 'Preview'), a ? `${esc(a.type_label || 'Artifact')} · ${esc(a.session?.title || '')}` : '')}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot">${a?.url ? `<a class="btn ghost" href="${esc(a.url)}" target="_blank" rel="noopener">${icon('ext', 'sm')}Open in claude.ai</a>` : ''}<span class="spacer"></span><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
+  try {
+    const v = await api(`/api/artifacts/chat?key=${encodeURIComponent(key)}`);
+    const box = $('.art-pv'); if (!box) return;
+    if (v.type === 'text/html' || v.type === 'image/svg+xml') {
+      box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
+      box.querySelector('iframe').srcdoc = v.type === 'image/svg+xml' ? `<!doctype html><body style="margin:0;display:grid;place-items:center;min-height:100vh">${v.content}</body>` : v.content;
+    } else if (v.type === 'text/markdown') box.innerHTML = `<div class="art-md md">${md(v.content)}</div>`;
+    else box.innerHTML = `<p class="art-pv-note dim">${v.type === 'application/vnd.ant.react' ? 'React component: it runs on claude.ai, here is its code.' : v.type === 'application/vnd.ant.mermaid' ? 'Mermaid diagram: it is drawn on claude.ai, here is its source.' : 'Code'}</p><pre class="art-code"><code>${esc(v.content)}</code></pre>`;
+  } catch (e) { const box = $('.art-pv'); if (box) box.innerHTML = `<p class="dim" style="padding:14px">${esc(e.message)}</p>`; }
 }
 
 // ---------- Pencereler ----------
@@ -5401,6 +5420,7 @@ document.addEventListener('click', async (e) => {
   if (d.askacct) { if (askFlow.account !== d.askacct) askFlow.model = null; askFlow.account = d.askacct; sheetAsk(); return; }
   if (d.askmem) { sheetAsk(d.askmem); return; }
   if (d.artpv) { artPreview(d.artpv, d.vid, d.title); return; }
+  if (d.artchat) { artChatPreview(d.artchat); return; }
   if (d.artall) { state.artProj = d.artall; state.artQ = ''; go('artifacts'); return; }
   // Home
   if (d.hnmode) { draft.mode = d.hnmode; hmPaintComposer(); return; }
@@ -5637,6 +5657,7 @@ document.addEventListener('click', async (e) => {
     case 'welcome-guide': welcomeDone(); go('guide'); break;
     case 'welcome-again': sheetWelcome(); break;
     case 'art-refresh': state.artifactsAt = 0; loadArtifacts(true); break;
+    case 'art-import': $('#art-upload')?.click(); break;
     case 'guide-graph': state.memMode = 'map'; store.set('aio-mem-mode', 'map'); go('memory'); break;
     case 'guide-chat': { const id = lastSessionId(); if (id) go('session', { session: id }); else sheetNew(); break; }
     case 'guide-sched': planGo('sched'); break;
@@ -5843,6 +5864,7 @@ document.addEventListener('change', async (e) => {
   if (t.id==='archive-history' && t.value && archiveOpened) { const b=await api(`/api/archive/${archiveOpened.id}/history/${t.value}`); $('#archive-history-content').innerHTML=`<p>${esc(b.content.topic)}</p><ul class="archive-items">${archiveItems(b.content.items)}</ul>`; }
   if (t.dataset.archiveFilter) { archiveFilters[t.dataset.archiveFilter] = t.value; archiveFilters.offset = 0; await loadArchive(); }
   if (t.id === 'archive-upload') await uploadArchive(t.files[0]);
+  if (t.id === 'art-upload') { await uploadArchive(t.files[0]); t.value = ''; state.artifactsAt = 0; loadArtifacts(true); }
   if (t.matches('[data-telemetry-toggle]')) {
     try { state.data.settings = await api('/api/settings', { method: 'PATCH', body: { telemetry: t.checked } }); await loadTelemetry(); toast(t.checked ? 'Thanks! Anonymous usage stats are on' : 'Usage stats are off. Nothing more is sent'); } catch (er) { toast(er.message, false); }
   }

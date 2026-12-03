@@ -30,7 +30,7 @@ import { libraryList, libraryDetail, librarySources, libraryJob, startLibraryRef
 import { archiveOverview, archiveDetail, archiveJob, startArchiveJob, importArchive, stopArchiveJob, assignArchiveProject, archiveHistory, quickSync } from './archive.js';
 import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, memoryOn, projectOfRecord, redact, searchConversations, searchNotes, sourceLabel, startMemorySync } from './memory-mcp.js';
 import { GRAPH_SYSTEM, cleanGraph, convParts, extractJson, graphInput } from './memory-graph.js';
-import { collectClaudeArtifacts, htmlTitle, mergeArtifacts } from './artifacts.js';
+import { collectChatArtifacts, collectClaudeArtifacts, htmlTitle, mergeArtifacts } from './artifacts.js';
 import { memoryConnectionState, setMemoryConnection, setMemoryOptions, staleConnection } from './memory-connect.js';
 import { applyProjects, suggestProjects, undoProjects } from './organize.js';
 import { detectSetup, setupPrompt } from './setup.js';
@@ -551,7 +551,7 @@ app.get('/api/archive', wrap(async (req, res) => res.json(archiveOverview(req.qu
 app.get('/api/archive/job', wrap(async (req, res) => res.json(archiveJob)));
 app.post('/api/archive/sync', wrap(async (req, res) => { try { res.json(startArchiveJob(false)); } catch (e) { throw fail(409, e.message); } }));
 app.post('/api/archive/analyze', wrap(async (req, res) => { try { res.json(startArchiveJob(true)); } catch (e) { throw fail(409, e.message); } }));
-app.post('/api/archive/import', express.json({ limit: '100mb' }), wrap(async (req, res) => { try { res.json(importArchive(req.body)); } catch (e) { throw fail(400, e.message); } }));
+app.post('/api/archive/import', express.json({ limit: '100mb' }), wrap(async (req, res) => { try { res.json(importArchive(req.body)); artCache.at = 0; } catch (e) { throw fail(400, e.message); } }));
 app.post('/api/archive/stop', wrap(async (req, res) => res.json(stopArchiveJob())));
 app.patch('/api/archive/:id/project', wrap(async (req, res) => { try { assignArchiveProject(req.params.id,req.body?.project_id); res.json({ok:true}); } catch(e) { throw fail(400,e.message); } }));
 app.get('/api/archive/:id/history/:fingerprint', wrap(async (req,res) => { const r=archiveHistory(req.params.id,req.params.fingerprint); if(!r) throw fail(404,'Summary not found'); res.json(r); }));
@@ -822,8 +822,9 @@ app.post('/api/memory/graph/build', wrap(async (req, res) => {
   })();
 }));
 app.delete('/api/memory/graph', wrap(async (req, res) => { settingsRepo.set('memory_graph', ''); res.json({ ok: true }); }));
-// Artifacts (bkz. artifacts.js): claude.ai'de yayınlananlar ve Preview'ın sakladığı yerel sayfalar; model yok. Önbellek 60 sn.
-let artCache = { at: 0, data: null };
+// Artifacts (bkz. artifacts.js): claude.ai'de yayınlananlar, Preview'ın sakladığı yerel sayfalar ve içe aktarılan claude.ai sohbetlerindekiler;
+// model yok. Önbellek 60 sn (sohbet artifact'lerinin içeriği de; önizleme oradan).
+let artCache = { at: 0, data: null, chat: new Map() };
 const AGENT_NAME = { claude: 'Claude Code', openai: 'Codex', gemini: 'Gemini CLI', kimi: 'Kimi Code' };
 function artifactsAll() {
   if (artCache.data && Date.now() - artCache.at < 60_000) return artCache.data;
@@ -856,13 +857,33 @@ function artifactsAll() {
     return { vid: r.vid, sid: r.sid, path: r.path, at: r.at, first_at: r.first, versions: r.n, title: htmlTitle(r.content),
       session: s ? { kind: 'office', id: s.id, office_id: s.id, title: s.title, tool: s.mode === 'agent' ? AGENT_NAME[s.provider] || s.provider : 'Chat', project: s.project_id || null, updated_at: s.updated_at } : { kind: 'office', id: r.sid, office_id: r.sid, title: 'Session', project: null } };
   });
-  const items = mergeArtifacts(claude, pages).map((a) => ({ ...a, file: a.file ? a.file.replace(os.homedir(), '~') : null }));
-  artCache = { at: Date.now(), data: items };
+  // claude.ai sohbetleri: Memory → Conversations → Add claude.ai chats ile içe aktarılan dışa aktarım
+  const chatRows = db.prepare(`SELECT id, provider, provider_sid, title, cwd, project_id, office_id, sources, messages, updated_at FROM archive_sessions WHERE sources LIKE '%"key":"claude-export"%' AND (messages LIKE '%"text":"artifacts\\n%' OR messages LIKE '%<antArtifact%')`).all();
+  const chats = collectChatArtifacts(chatRows.map((r) => {
+    let msgs = []; try { msgs = JSON.parse(r.messages); } catch { /* bozuk */ }
+    const steps = msgs.filter((m) => m.role === 'tool' || m.role === 'assistant').map((m) => {
+      if (m.role === 'assistant') return { text: m.text, ts: m.ts };
+      const i = String(m.text || '').indexOf('\n'); return { name: i > 0 ? m.text.slice(0, i) : m.text, input: i > 0 ? m.text.slice(i + 1) : '', ts: m.ts };
+    });
+    return { session: { kind: 'archive', id: r.id, office_id: null, chat: r.provider_sid, title: r.title, tool: 'claude.ai', project: projectOfRecord(r, ctx), updated_at: r.updated_at }, steps };
+  }));
+  const items = mergeArtifacts(claude, pages, chats).map((a) => ({ ...a, file: a.file ? a.file.replace(os.homedir(), '~') : null }));
+  const imported = db.prepare(`SELECT count(*) n FROM archive_sessions WHERE sources LIKE '%"key":"claude-export"%'`).get().n;
+  artCache = { at: Date.now(), data: items, imported, chat: new Map(chats.map((c) => [c.key, c])) };
   return items;
 }
 app.get('/api/artifacts', wrap(async (req, res) => {
+  if (req.query.fresh) artCache.at = 0; // Refresh düğmesi önbelleği atlar
   const all = artifactsAll(), pid = String(req.query.project || '');
-  res.json({ items: pid ? all.filter((a) => a.session?.project === pid) : all, total: all.length, shared: memoryOn() });
+  res.json({ items: pid ? all.filter((a) => a.session?.project === pid) : all, total: all.length, shared: memoryOn(), chats_imported: artCache.imported || 0 });
+}));
+// claude.ai sohbetindeki artifact'in son içeriği (önizleme için; dışa aktarımdan)
+app.get('/api/artifacts/chat', wrap(async (req, res) => {
+  const key = String(req.query.key || '');
+  let a = artCache.chat.get(key);
+  if (!a) { artCache.at = 0; artifactsAll(); a = artCache.chat.get(key); }
+  if (!a) throw fail(404, 'This artifact is no longer in your imported chats');
+  res.json({ title: a.title, type: a.type, language: a.language, content: a.content, url: a.url });
 }));
 // Hiçbir projeye bağlı olmayan, hafızası olan klasörler (Memory → Not in a project). Sadece okuma.
 const unfiled = () => { const ctx = rulesContext(); return unfiledMemory((dir) => !!matchPath(dir, null, ctx)); };
