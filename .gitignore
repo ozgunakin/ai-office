@@ -2,5 +2,5 @@ node_modules
 .DS_Store
 *.log
 CLAUDE.md
-public/_mockups/
+public/_mockups
 dist
