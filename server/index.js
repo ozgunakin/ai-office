@@ -166,7 +166,7 @@ app.post('/api/token/rotate', (req, res) => {
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
   console.error(e);
   trackError(e);
-  res.status(e.status || 500).json({ error: String(e?.message || e) });
+  res.status(e.status || 500).json({ error: String(e?.message || e), ...(e?.hint ? { hint: e.hint } : {}), ...(e?.cmd ? { cmd: e.cmd } : {}) });
 });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 

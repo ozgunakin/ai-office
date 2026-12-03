@@ -40,7 +40,47 @@ export function gitUrl(raw) {
 const git = (cwd, args, timeout = 60_000) => execFileP('git', ['-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never', ...args],
   { cwd, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes' }, maxBuffer: 4 << 20 })
   .then((r) => r.stdout.trim());
-const gitErr = (e) => String(e?.stderr || e?.message || e).trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
+const gitErr = (e) => String(e?.stderr || e?.message || e).trim().split('\n').filter((l) => l && !/post-quantum|store now, decrypt|openssh\.com\/pq|^\*\*/i.test(l)).slice(-2).join(' ').slice(0, 300);
+
+/** SSH adresinin sunucusu (ssh://[kullanıcı@]sunucu/… ya da kullanıcı@sunucu:yol) */
+const sshHost = (url) => (url.match(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)/i) || url.match(/^[\w.-]+@([\w.-]+):/) || [])[1] || null;
+/** Bu sunucu için ssh'ın kullanacağı anahtar (~/.ssh/config'ten, `ssh -G`); bulunamazsa null */
+async function sshKeyFor(host) {
+  if (!host) return null;
+  try {
+    const out = (await execFileP('ssh', ['-G', host], { timeout: 5000 })).stdout;
+    const keys = out.split('\n').filter((l) => l.startsWith('identityfile ')).map((l) => l.slice(13).trim());
+    return keys.find((k) => fs.existsSync(k.replace(/^~(?=\/)/, os.homedir()))) || null;
+  } catch { return null; }
+}
+/**
+ * Git'in giriş isteyip AI Office'in soramadığı durumlar (servis arka planda çalışır, passphrase ya da şifre yazacak pencere yok).
+ * Ham git hatası yerine ne yapılacağını ve çalıştırılacak komutu söyler; hata değilse null.
+ */
+export async function gitAccessHelp(url, raw) {
+  const err = String(raw || '');
+  if (/Host key verification failed/i.test(err)) {
+    return { message: `This Mac has not connected to ${sshHost(url) || 'this server'} before, so git does not know its host key yet.`,
+      hint: 'Run this once in Terminal and answer yes when it asks to trust the host, then add the source again.', cmd: `git ls-remote ${url}` };
+  }
+  if (/Permission denied \(publickey|passphrase|sign_and_send_pubkey|Load key|no such identity|Could not read from remote/i.test(err) && !/^https:/i.test(url)) {
+    const key = await sshKeyFor(sshHost(url));
+    return { message: 'Git could not use your SSH key. If the key has a passphrase, AI Office cannot type it: it runs in the background without a window to ask.',
+      hint: 'Add the key to the macOS keychain once in Terminal (it asks for the passphrase one last time), then add the source again. If it still fails, check that git clone works in Terminal.',
+      cmd: `ssh-add --apple-use-keychain ${key || '~/.ssh/<your key>'}` };
+  }
+  if (/could not read Username|Authentication failed|terminal prompts disabled|403|401/i.test(err)) {
+    return { message: 'Git needs a username and password (or token) for this address, and AI Office cannot ask for them.',
+      hint: 'Sign in once in Terminal; your git credential helper keeps it. Then add the source again. An SSH address avoids this.', cmd: `git ls-remote ${url}` };
+  }
+  return null;
+}
+/** Git hatasını kullanıcıya: giriş sorunuysa ne yapılacağıyla (hint, cmd), değilse ham hatanın son satırlarıyla */
+async function gitFail(prefix, url, e) {
+  const help = await gitAccessHelp(url, e?.stderr || e?.message || e);
+  if (help) return Object.assign(fail(400, help.message), { hint: help.hint, cmd: help.cmd });
+  return fail(400, `${prefix}: ${gitErr(e)}`);
+}
 
 /** Tag'ler sürüm sırasıyla (en yeni önce); yoksa boş */
 async function tags(dir) { return (await git(dir, ['tag', '--sort=-v:refname']).catch(() => '')).split('\n').filter(Boolean); }
@@ -66,7 +106,7 @@ export async function addSource(input) {
     fs.mkdirSync(CLONES, { recursive: true });
     const dir = path.join(CLONES, `${slug}-${crypto.randomBytes(3).toString('hex')}`);
     try { await git(CLONES, ['clone', '--quiet', url, dir], 180_000); }
-    catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw fail(400, `Could not clone: ${gitErr(e)}`); }
+    catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw await gitFail('Could not clone', url, e); }
     const { ref, tag } = await latestRef(dir);
     if (tag) await git(dir, ['checkout', '--quiet', ref]).catch(() => {});
     src = { id: crypto.randomUUID(), kind: 'git', url, path: dir, ref: tag ? ref : null, sha: await shortSha(dir, 'HEAD'), added_at: Date.now() };
@@ -110,7 +150,7 @@ export async function checkUpdate(id) {
   if (!src) throw fail(404, 'Source not found');
   if (src.kind !== 'git') return { kind: 'folder', note: 'A folder is read as it is. Changes in it show up after a restart.' };
   try { await git(src.path, ['fetch', '--quiet', '--tags', '--prune', 'origin'], 120_000); }
-  catch (e) { throw fail(400, `Could not reach the source: ${gitErr(e)}`); }
+  catch (e) { throw await gitFail('Could not reach the source', src.url, e); }
   const { ref, tag } = await latestRef(src.path);
   const cur = await shortSha(src.path, 'HEAD'), next = await shortSha(src.path, ref);
   if (!next || cur === next) return { current: src.ref || cur, latest: tag ? ref : next, update: false };

@@ -104,3 +104,16 @@ test('removing a source turns its add-ons off and forgets it', async () => {
   assert.equal(ao.publicAddons().sources.length, 0);
   assert.ok(fs.existsSync(src)); // klasör kaynağı silinmez
 });
+
+test('git sign-in failures say what to do instead of the raw error', async () => {
+  const ssh = 'ssh://git-codecommit.eu-central-1.amazonaws.com/v1/repos/ai-office-addons';
+  const key = await ao.gitAccessHelp(ssh, 'git@x: Permission denied (publickey).\nfatal: Could not read from remote repository.');
+  assert.match(key.message, /passphrase/);
+  assert.match(key.cmd, /^ssh-add --apple-use-keychain /);
+  const host = await ao.gitAccessHelp('git@bitbucket.org:team/addons.git', 'Host key verification failed.\nfatal: Could not read from remote repository.');
+  assert.match(host.message, /bitbucket\.org/);
+  assert.equal(host.cmd, 'git ls-remote git@bitbucket.org:team/addons.git');
+  const https = await ao.gitAccessHelp('https://github.com/team/addons.git', "fatal: could not read Username for 'https://github.com': terminal prompts disabled");
+  assert.match(https.message, /username and password/);
+  assert.equal(await ao.gitAccessHelp(ssh, 'fatal: repository not found'), null);
+});

@@ -3852,7 +3852,7 @@ function addonsBody() {
       <div class="addon-src-t"><b>${esc(s.url || s.path)}</b><small>${s.kind === 'git' ? 'Git' : 'Folder'} · ${n} add-on${n === 1 ? '' : 's'}${status ? ` · ${status}` : ''}</small></div>
       ${s.kind === 'git' ? (u?.update ? `<button class="btn sm primary" type="button" data-ao="update" data-id="${s.id}">Review update</button>` : `<button class="btn sm ghost" type="button" data-ao="check-upd" data-id="${s.id}" ${u?.busy ? 'disabled' : ''}>Check for updates</button>`) : ''}
       <button class="btn sm icon ghost" type="button" data-ao="remove-src" data-id="${s.id}" title="Remove this source" aria-label="Remove this source">${icon('x', 'sm')}</button>
-    </div>`;
+    </div>${u?.help ? aoErrBox(u.help) : ''}`;
   }).join('');
   return `${list.length ? `<div class="addons-grid">${list.map(addonCard).join('')}</div>` : ''}
     <section class="panel panel-pad addons-sources"><h3>Sources</h3>${srcRows ? `<div class="addon-src-list">${srcRows}</div>` : ''}${form}</section>`;
@@ -3871,11 +3871,14 @@ function addonForm(big) {
       ${git ? '' : browseBtn('ao-src')}
       <button class="btn primary" type="submit" ${aoUi.busy ? 'disabled' : ''}>${icon('plus', 'sm')}${aoUi.busy ? (git ? 'Cloning…' : 'Adding…') : 'Add source'}</button></form>
     <div class="ao-eg"><span>${git ? 'For example' : 'Like'}</span>${ex.map((x) => `<button type="button" class="ao-chip" data-ao="example" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    ${aoUi.err ? aoErrBox(aoUi.err) : ''}
     <p class="muted addon-src-hint">${git
-      ? 'AI Office clones it with your own git access, the same as running <code>git clone</code> in Terminal. New versions are shown to you, never taken on their own.'
+      ? 'AI Office clones it with your own git access, the same as running <code>git clone</code> in Terminal. If your SSH key has a passphrase, add it to the macOS keychain once (<code>ssh-add --apple-use-keychain ~/.ssh/your-key</code>): AI Office runs in the background and cannot ask for it. New versions are shown to you, never taken on their own.'
       : 'A folder that holds add-on folders (each with an <code>addon.json</code>). It is read in place, so your changes show up after a reload. Handy while you write an add-on.'}</p>
   </div>`;
 }
+/** Git'in giriş istediği hata: ne oldu, ne yapılacak, çalıştırılacak komut (Copy) */
+const aoErrBox = (e) => `<div class="ao-err" role="alert"><b>${icon('alert', 'sm')}${esc(e.msg)}</b>${e.hint ? `<p>${esc(e.hint)}</p>` : ''}${e.cmd ? `<div class="ao-cmd"><code>${esc(e.cmd)}</code><button class="btn sm" type="button" data-ao="copy" data-v="${esc(e.cmd)}">${icon('copy', 'sm')}Copy</button></div>` : ''}</div>`;
 function addonCard(a) {
   const c = aoUi.check[a.id];
   const badge = a.on && addonBadge(a.id) ? `<span class="count">${addonBadge(a.id)}</span>` : '';
@@ -3930,8 +3933,9 @@ document.addEventListener('submit', async (e) => {
   const v = $('#ao-src').value.trim();
   if (!v) return;
   aoUi.input = v; aoUi.busy = true; render();
+  aoUi.err = null;
   try { aoSet(await api('/api/addons/sources', { method: 'POST', body: { source: v } })); aoUi.input = ''; toast('Source added. Turn on the add-ons you want.'); }
-  catch (er) { toast(er.message, false); }
+  catch (er) { if (er.data?.hint || er.data?.cmd) aoUi.err = { msg: er.message, hint: er.data.hint, cmd: er.data.cmd }; else toast(er.message, false); }
   aoUi.busy = false; render();
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'ao-src') aoUi.input = e.target.value; }); // yeniden çizimde yazılan kaybolmasın
@@ -3947,7 +3951,8 @@ document.addEventListener('click', async (e) => {
   switch (t.dataset.ao) {
     case 'open': go('addons'); break;
     case 'example': { const i = $('#ao-src'); if (i) { i.value = t.dataset.v; aoUi.input = t.dataset.v; i.focus(); i.select(); } break; }
-    case 'kind': if (aoUi.kind !== t.dataset.v) { aoUi.kind = t.dataset.v; aoUi.input = ''; render(); $('#ao-src')?.focus(); } break;
+    case 'kind': if (aoUi.kind !== t.dataset.v) { aoUi.kind = t.dataset.v; aoUi.input = ''; aoUi.err = null; render(); $('#ao-src')?.focus(); } break;
+    case 'copy': try { await navigator.clipboard.writeText(t.dataset.v); toast('Copied. Paste it in Terminal.'); } catch { toast(t.dataset.v); } break;
     case 'force': aoToggle(id, true, true); break;
     case 'menu': {
       const pins = addonPins(), pin = !pins.includes(id);
@@ -3961,7 +3966,7 @@ document.addEventListener('click', async (e) => {
       render(); break;
     case 'check-upd':
       aoUi.upd[id] = { busy: true }; render();
-      try { aoUi.upd[id] = await api(`/api/addons/sources/${id}/check`, { method: 'POST' }); } catch (er) { aoUi.upd[id] = { error: er.message }; }
+      try { aoUi.upd[id] = await api(`/api/addons/sources/${id}/check`, { method: 'POST' }); } catch (er) { aoUi.upd[id] = { error: er.message, help: er.data?.cmd ? { msg: er.message, hint: er.data.hint, cmd: er.data.cmd } : null }; }
       render(); break;
     case 'update': aoUpdateSheet(id); break;
     case 'update-go':
