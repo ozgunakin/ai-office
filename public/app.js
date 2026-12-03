@@ -9,7 +9,7 @@ const store = {
 };
 
 // Tema: Dark (varsayılan, War Room laciverti) ya da Light; bütün sayfalara uygulanır, tercih cihazda
-const theme = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+const theme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   store.set('aio-theme', t);
@@ -17,7 +17,7 @@ function setTheme(t) {
   // Grid bölmeleri ve War Room penceresi ayrı sayfa: onlar da aynı temaya geçsin
   document.querySelectorAll('iframe.pane-frame').forEach((f) => { try { f.contentDocument.documentElement.dataset.theme = t; } catch { /* yüklenmemiş */ } });
 }
-window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') document.documentElement.dataset.theme = e.newValue === 'light' ? 'light' : 'dark'; });
+window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') document.documentElement.dataset.theme = e.newValue === 'dark' ? 'dark' : 'light'; });
 
 // Sol menü varsayılan ikon şeridi (ikonun üstüne gelince adı çıkar); şeridin altındaki düğme menüyü açık sabitler, tercih cihazda (`aio-nav2`).
 // Eski `aio-nav` anahtarı okunmaz: menü uzun süre hep şeritti, eski "full" tercihi kendiliğinden açmasın.
@@ -367,11 +367,11 @@ function renderNav() {
   const cur = state.war ? 'war' : state.route === 'project' ? 'projects' : state.route === 'session' ? 'warroom' : state.route; // Chat menüden kalktı (2026-12-01): oturumdayken My Sessions seçili
   const w = waitingCount();
   // Açık eklentiler Add-ons'un hemen altında (kişi kartından menüden kaldırabilir)
-  const addons = addonList().filter((a) => addonInMenu(a.id)).map((a) => ({ id: a.id, label: a.name, addon: a }));
+  const addons = addonList().filter((a) => addonInMenu(a.id)).map((a, i, all) => ({ id: a.id, label: a.name, addon: a, last: i === all.length - 1 }));
   const items = NAV.flatMap((n) => (n.id === 'addons' ? [n, ...addons] : [n]));
   $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
-    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ' nav-addon' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? `${addonIcon(n.addon)}<span class="nav-addon-mark" aria-hidden="true">${icon('puzzle')}</span>` : icon(n.icon)}<span class="nav-t">${esc(n.label)}${n.addon ? '<small class="nav-addon-t">add-on</small>' : ''}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
   // Telefon: My Sessions · Home · + · Plan · More (My Projects, Search, Settings More'da). Bekleyen sayısı My Sessions'ta.
   const tabs = [
     { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
@@ -3841,7 +3841,6 @@ function addonsEmpty() {
 }
 function addonsBody() {
   const src = addonSources(), list = addonList();
-  const form = addonForm(false);
   const srcRows = src.map((s) => {
     const u = aoUi.upd[s.id];
     const n = list.filter((a) => a.source === s.id).length;
@@ -3855,7 +3854,10 @@ function addonsBody() {
     </div>${u?.help ? aoErrBox(u.help) : ''}`;
   }).join('');
   return `${list.length ? `<div class="addons-grid">${list.map(addonCard).join('')}</div>` : ''}
-    <section class="panel panel-pad addons-sources"><h3>Sources</h3>${srcRows ? `<div class="addon-src-list">${srcRows}</div>` : ''}${form}</section>`;
+    <section class="panel panel-pad addons-sources">
+      <div class="ao-src-h"><h3>Sources</h3><span class="dim">Where your add-ons come from</span><span class="spacer"></span>
+        <button class="btn sm" type="button" data-ao="add-open">${icon('plus', 'sm')}Add another source</button></div>
+      ${srcRows ? `<div class="addon-src-list">${srcRows}</div>` : ''}</section>`;
 }
 /** Kaynak ekleme: önce türü seç (git ya da klasör), ona göre örnek, açıklama ve klasör seçici. Sunucu yine adrese bakıp türü kendisi anlar. */
 function addonForm(big) {
@@ -3872,11 +3874,18 @@ function addonForm(big) {
       <button class="btn primary" type="submit" ${aoUi.busy ? 'disabled' : ''}>${icon('plus', 'sm')}${aoUi.busy ? (git ? 'Cloning…' : 'Adding…') : 'Add source'}</button></form>
     <div class="ao-eg"><span>${git ? 'For example' : 'Like'}</span>${ex.map((x) => `<button type="button" class="ao-chip" data-ao="example" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
     ${aoUi.err ? aoErrBox(aoUi.err) : ''}
-    <p class="muted addon-src-hint">${git
+    <p class="muted addon-src-hint">${!big ? (git ? 'Cloned with your own git access. An SSH key with a passphrase must be in the macOS keychain first (<code>ssh-add --apple-use-keychain</code>).' : 'A folder with add-on folders inside, read in place.') : git
       ? 'AI Office clones it with your own git access, the same as running <code>git clone</code> in Terminal. If your SSH key has a passphrase, add it to the macOS keychain once (<code>ssh-add --apple-use-keychain ~/.ssh/your-key</code>): AI Office runs in the background and cannot ask for it. New versions are shown to you, never taken on their own.'
       : 'A folder that holds add-on folders (each with an <code>addon.json</code>). It is read in place, so your changes show up after a reload. Handy while you write an add-on.'}</p>
   </div>`;
 }
+/** Kaynak varken "Add another source": form pencerede; hata ve tür değişince pencere yeniden çizilir */
+function aoAddSheet() {
+  aoUi.inSheet = true;
+  openSheet(`${sheetHead('Add a source', 'A git repository your team shares, or a folder on this Mac.')}<div class="sheet-body ao-sheet">${addonForm(false)}</div>`);
+  $('#ao-src')?.focus();
+}
+const aoRepaint = () => { if (aoUi.inSheet && $('#sheet-root #ao-src-form')) aoAddSheet(); else { aoUi.inSheet = false; render(); } };
 /** Git'in giriş istediği hata: ne oldu, ne yapılacak, çalıştırılacak komut (Copy) */
 const aoErrBox = (e) => `<div class="ao-err" role="alert"><b>${icon('alert', 'sm')}${esc(e.msg)}</b>${e.hint ? `<p>${esc(e.hint)}</p>` : ''}${e.cmd ? `<div class="ao-cmd"><code>${esc(e.cmd)}</code><button class="btn sm" type="button" data-ao="copy" data-v="${esc(e.cmd)}">${icon('copy', 'sm')}Copy</button></div>` : ''}</div>`;
 function addonCard(a) {
@@ -3932,11 +3941,14 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const v = $('#ao-src').value.trim();
   if (!v) return;
-  aoUi.input = v; aoUi.busy = true; render();
-  aoUi.err = null;
-  try { aoSet(await api('/api/addons/sources', { method: 'POST', body: { source: v } })); aoUi.input = ''; toast('Source added. Turn on the add-ons you want.'); }
+  const sheet = !!e.target.closest('#sheet-root');
+  aoUi.inSheet = sheet;
+  aoUi.input = v; aoUi.busy = true; aoUi.err = null; aoRepaint();
+  let ok = false;
+  try { aoSet(await api('/api/addons/sources', { method: 'POST', body: { source: v } })); ok = true; aoUi.input = ''; toast('Source added. Turn on the add-ons you want.'); }
   catch (er) { if (er.data?.hint || er.data?.cmd) aoUi.err = { msg: er.message, hint: er.data.hint, cmd: er.data.cmd }; else toast(er.message, false); }
-  aoUi.busy = false; render();
+  aoUi.busy = false;
+  if (sheet && ok) { aoUi.inSheet = false; closeSheet(); render(); } else aoRepaint();
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'ao-src') aoUi.input = e.target.value; }); // yeniden çizimde yazılan kaybolmasın
 document.addEventListener('change', (e) => {
@@ -3951,7 +3963,8 @@ document.addEventListener('click', async (e) => {
   switch (t.dataset.ao) {
     case 'open': go('addons'); break;
     case 'example': { const i = $('#ao-src'); if (i) { i.value = t.dataset.v; aoUi.input = t.dataset.v; i.focus(); i.select(); } break; }
-    case 'kind': if (aoUi.kind !== t.dataset.v) { aoUi.kind = t.dataset.v; aoUi.input = ''; aoUi.err = null; render(); $('#ao-src')?.focus(); } break;
+    case 'add-open': aoUi.err = null; aoUi.input = ''; aoAddSheet(); break;
+    case 'kind': if (aoUi.kind !== t.dataset.v) { aoUi.kind = t.dataset.v; aoUi.input = ''; aoUi.err = null; aoRepaint(); $('#ao-src')?.focus(); } break;
     case 'copy': try { await navigator.clipboard.writeText(t.dataset.v); toast('Copied. Paste it in Terminal.'); } catch { toast(t.dataset.v); } break;
     case 'force': aoToggle(id, true, true); break;
     case 'menu': {
@@ -4114,7 +4127,7 @@ function foldersSec() {
         <p>New projects get a folder inside it, named after the project (for example <code>${esc(home(st.work_dir || '~/projects'))}/${esc(slug(ps[0]?.name || 'my-project'))}</code>), created with the first session. Sessions started inside it, from any app, are sorted into that project. Any project can still have its own folder.</p>
         <span class="hint">${st.work_dir ? (st.work_dir_exists ? 'Folder found on this Mac.' : 'This folder does not exist yet; it is created with the first session.') : 'Not set: you pick a folder for each project, and sessions are sorted by the folders you add to projects.'}</span></div></div>
     <div class="st-frow"><div class="st-lbl"><b>Theme</b><small>This device</small></div>
-      <div class="st-ctl"><div class="seg" role="group" aria-label="Theme">${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></div></div>
+      <div class="st-ctl"><div class="seg" role="group" aria-label="Theme">${[['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></div></div>
   </section>`;
 }
 // ---------- Gizlilik: anonim kullanım istatistiği (Settings → Privacy & security; sunucuda telemetry.js) ----------
@@ -5773,7 +5786,7 @@ document.addEventListener('click', async (e) => {
     case 'rail-in': state.railProj = d.id; paintRail(); $('#rail').scrollTop = 0; break;
     case 'rail-out': state.railProj = null; paintRail(); break;
     case 'theme-toggle': setTheme(theme() === 'dark' ? 'light' : 'dark'); if ('closeAfter' in d) closeSheet(); break;
-    case 'theme-set': setTheme(d.theme === 'light' ? 'light' : 'dark'); if (state.route === 'connections') render(); break;
+    case 'theme-set': setTheme(d.theme === 'dark' ? 'dark' : 'light'); if (state.route === 'connections') render(); break;
     case 'nav-toggle': {
       const min = !document.documentElement.classList.contains('nav-min');
       setNavMin(min);

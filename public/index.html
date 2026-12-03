@@ -10,8 +10,8 @@
   <meta name="apple-mobile-web-app-title" content="AI Office">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <script>
-    // Tema ilk boyamadan önce: Dark (varsayılan) ya da Light; tercih cihazda (aio-theme)
-    (function () { var t = 'dark'; try { t = localStorage.getItem('aio-theme') === 'light' ? 'light' : 'dark'; } catch (e) {}
+    // Tema ilk boyamadan önce: Light (varsayılan, 2026-12-03) ya da Dark; tercih cihazda (aio-theme), koyuyu seçen koyuda kalır
+    (function () { var t = 'light'; try { t = localStorage.getItem('aio-theme') === 'dark' ? 'dark' : 'light'; } catch (e) {}
       document.documentElement.dataset.theme = t;
       // Gömülü oturum (War Room penceresi, Grid bölmesi): sohbet her temada açık; zemin ilk boyamadan açık olsun (yoksa önce lacivert görünüp beyazlıyordu)
       if (/[?&]pane=/.test(location.search)) document.documentElement.classList.add('embed');
