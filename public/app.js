@@ -372,10 +372,10 @@ function renderNav() {
   $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
     : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}${n.addon ? '<small class="nav-addon-t">add-on</small>' : ''}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
-  // Telefon: My Sessions · Home · + · Plan · More (My Projects, Search, Settings More'da). Bekleyen sayısı My Sessions'ta.
+  // Telefon: Home · War Room · + · Plan · More (Search, Settings More'da). Bekleyen sayısı War Room'da.
   const tabs = [
-    { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
     { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
+    { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
     { fab: true },
     { id: 'plan', label: 'Plan', icon: 'todo', on: cur === 'plan' },
     { act: 'more', label: 'More', icon: 'menu', on: ['projects', 'memory', 'skills', 'addons', 'guide', 'connections'].includes(cur) || isAddon(cur) },
@@ -1876,7 +1876,7 @@ function loadLater(force = false) {
   state.laterAt = Date.now();
   api('/api/later').then((r) => {
     state.later = r;
-    paintOvTidy();
+    paintOvTidy(); paintSetup();
     if (state.route === 'home') hmPaintProjects(); // Home'daki proje kartlarında Later sayısı
     const v = $('#later-list'); if (v && !v.contains(document.activeElement)) v.innerHTML = laterList();
     planCounts();
@@ -1897,6 +1897,48 @@ function laterRuleNote() {
   if (tools.some((t) => t.on && !t.current)) return `<div class="later-on"><span>There is a newer version of the rule (for example, items are now written in your language).</span><button class="btn sm primary" type="button" data-act="later-rule">Update</button></div>`;
   return on ? `<p class="later-note">Your agents add things here on their own. <button class="linkish" type="button" data-act="later-rule">Change</button></p>`
     : `<div class="later-on"><span>Let your agents add what you leave for later here, on their own.</span><button class="btn sm primary" type="button" data-act="later-rule">Turn on</button></div>`;
+}
+/** Later kuralı: null = bilinmiyor / eklenecek araç yok, 'on' | 'old' (eski metin) | 'off' */
+function laterRuleState() {
+  const tools = laterTools();
+  if (!state.later || !tools.length) return null;
+  return tools.some((t) => t.on && !t.current) ? 'old' : tools.some((t) => t.on) ? 'on' : 'off';
+}
+/**
+ * Shared memory ve Later kuralı: hoş geldin penceresinden sonra da görünsün diye Settings → General'da her zaman, Home'da (biri kapalıyken)
+ * şerit olarak. Düğmeler mevcut pencereleri açar (mem-search, later-rule).
+ */
+function setupItems() {
+  const m = state.memSearch, lr = laterRuleState();
+  return [
+    { k: 'mem', ic: 'layers', c: '#06b6d4', t: 'Shared memory', known: !!m, on: !!m?.on,
+      d: m?.on ? 'Claude Code and Codex share one memory of your past work.' : 'One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today.',
+      btn: m?.on ? `<button class="btn sm ghost" type="button" data-act="mem-search">Manage</button>` : `<button class="btn sm primary" type="button" data-act="mem-search">Turn on</button>` },
+    { k: 'later', ic: 'pin', c: '#0ea5e9', t: 'Later list', known: lr !== null, on: lr === 'on' || lr === 'old',
+      d: lr === 'old' ? 'On, with an older version of the rule. Update it so items are written in your language.' : lr === 'on' ? 'Your agents add what you leave for later to each project’s Later list.' : 'Let your agents add what you leave for later to each project’s Later list, on their own.',
+      btn: lr === 'old' ? `<button class="btn sm primary" type="button" data-act="later-rule">Update</button>` : lr === 'on' ? `<button class="btn sm ghost" type="button" data-act="later-rule">Change</button>` : `<button class="btn sm primary" type="button" data-act="later-rule">Turn on</button>` },
+  ];
+}
+let setupAsked = false; // bir kez sor (hata olursa döngüye girmesin; durum gelince paintSetup yeniden çizer)
+function setupSec() {
+  if (!setupAsked) { setupAsked = true; if (!state.memSearch) loadMemSearch(); if (!state.later) loadLater(); }
+  return `<section class="st-panel"><div class="st-ph"><div><b>Memory & agents</b><small>What your AI tools share and keep track of</small></div></div>
+    ${setupItems().map((x) => `<div class="st-frow st-setup"><div class="st-lbl"><b><span class="hm-ico" style="--c:${x.c}">${icon(x.ic, 'sm')}</span>${x.t}</b><small>${!x.known ? (x.k === 'later' && state.later ? 'Add an account first' : 'Checking…') : x.on ? '<span class="st-on">On</span>' : 'Off'}</small></div>
+      <div class="st-ctl st-setup-c"><p>${x.d}</p>${x.known ? x.btn : ''}</div></div>`).join('')}
+  </section>`;
+}
+/** Home'da: Shared memory ya da Later kapalıyken tek satırlık şerit; × o cihazda gizler (ikisi de açılınca kendiliğinden kalkar) */
+function hmSetupHTML() {
+  if (store.get('aio-setup-hide') === '1') return '';
+  const off = setupItems().filter((x) => x.known && !x.on);
+  if (!off.length) return '';
+  return `<div class="hm-setup"><span class="hm-setup-t">${icon('sparkles', 'sm')}<b>Finish setting up</b><span class="dim hide-mobile">${off.map((x) => x.t).join(' and ')} ${off.length === 1 ? 'is' : 'are'} off.</span></span>
+    <span class="hm-setup-a">${off.map((x) => `<button class="btn sm" type="button" data-act="${x.k === 'mem' ? 'mem-search' : 'later-rule'}">${icon(x.ic, 'sm')}${x.k === 'mem' ? 'Turn on shared memory' : 'Turn on Later list'}</button>`).join('')}
+    <button class="btn sm icon ghost" type="button" data-act="setup-hide" aria-label="Hide" data-tip="Hide on this device. It stays in Settings → General.">${icon('x', 'sm')}</button></span></div>`;
+}
+function paintSetup() {
+  const h = $('#hm-setup'); if (h) h.innerHTML = hmSetupHTML();
+  if (state.route === 'connections' && state.connTab === 'general' && !document.querySelector('.st-body')?.contains(document.activeElement)) render();
 }
 // ---------- Plan → Later: projelerin "## Later" maddeleri, projeye göre; üstte arama (iş bitince ajan satırı siler) ----------
 state.laterQ = '';
@@ -2585,7 +2627,7 @@ function viewOverview() {
   const running = ss.filter((s) => wrState(s) === 'working').sort((a, b) => b.updated_at - a.updated_at);
   const h = new Date().getHours();
   const name = (d.owner || '').split(/\s+/)[0];
-  loadUsage(); loadLater(); loadTodos();
+  loadUsage(); loadLater(); loadTodos(); if (!state.memSearch) loadMemSearch();
   // Okyanus paleti (kullanıcı seçimi 2026-12-02; taslak aioffice-home-palet.html): üstte ışık, bölüm başlıklarında renkli ikon kareleri
   const ico = (ic, c) => `<span class="hm-ico" style="--c:${c}">${icon(ic, 'sm')}</span>`;
   return `<div class="wr navy ov hm">
@@ -2597,6 +2639,7 @@ function viewOverview() {
           <button class="hm-search" type="button" data-act="search">${icon('search', 'sm')}<span>Search sessions…</span><kbd>⌘K</kbd></button></div>
           <div class="hm-limit" id="hm-limit">${hmLimitWarn()}</div></div>
       </div>
+      <div id="hm-setup">${hmSetupHTML()}</div>
       ${hmComposerHTML()}
       ${needs.length ? `<section class="panel hm-sec hm-needs"><div class="hm-sh">${ico('alert', '#ea7a0c')}<h2>Needs you</h2><span class="hm-n warn">${needs.length}</span><span class="spacer"></span><span class="hm-hint hide-mobile">Press <kbd>N</kbd> for the next one</span><button class="linkish hm-more" type="button" data-go="war">War Room ›</button></div>
         <div class="hm-rows">${needs.slice(0, 5).map(hmNeedRow).join('')}</div></section>` : ''}
@@ -3052,7 +3095,7 @@ function sessionShell(s) {
           <button class="btn icon ghost sh-back" type="button" data-act="session-back" aria-label="Back">${icon('back')}</button>
           <div class="sh-titles">
             <h1 id="s-title" title="Click to rename">${esc(s.title)}</h1>
-            <div class="sh-meta"><span id="s-status"></span>${sidChip(s)}<span id="s-ctx" class="sh-ctx" hidden></span><span class="sh-who">${provMark(s.provider)}${esc(a?.label || PROVIDERS[s.provider].name)}${a?.auth === 'api' ? ' (API)' : ''}</span><span>${esc(modeLabel(s))}</span>${s.cwd ? `<span class="sh-dir" title="${esc(s.cwd)}">${esc(base(s.cwd))}</span>` : ''}</div>
+            <div class="sh-meta"><span id="s-status"></span>${sidChip(s)}<span id="s-ctx" class="sh-ctx" hidden></span><span class="sh-who">${provMark(s.provider)}${esc(a?.label || PROVIDERS[s.provider].name)}${a?.auth === 'api' ? ' (API)' : ''}</span><span class="sh-mode">${esc(modeLabel(s))}</span>${s.cwd ? `<span class="sh-dir" title="${esc(s.cwd)}">${esc(base(s.cwd))}</span>` : ''}</div>
           </div>
           <button class="btn sm icon ghost ctx-toggle" type="button" data-act="ctx" aria-label="Details" data-tip="Details: model, account, folder, permissions, where it started">${icon('info', 'sm')}</button>
           <button class="btn sm icon ghost to-grid" type="button" data-act="to-grid" aria-label="Show in the grid" title="Show this session in the 4-up grid">${icon('panes', 'sm')}</button>
@@ -3076,9 +3119,9 @@ function sessionShell(s) {
           <span class="s-previews" id="s-previews"></span>
           <span class="spacer"></span>
           ${EMBED ? '' : versionPill(s, 'id="s-version"')}
-          <button class="tool-pill" type="button" data-act="transfer" title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}New version</button>
-          ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}Compact</button>` : ''}
-          <button class="tool-pill" type="button" data-act="archive" title="${s.archived ? 'Move back to the lists' : 'Hide from the lists; still searchable'}">${icon('archive', 'sm')}${s.archived ? 'Unarchive' : 'Archive'}</button>
+          <button class="tool-pill" type="button" data-act="transfer" aria-label="New version" title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}<span class="tp-t">New version</span></button>
+          ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" aria-label="Compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}<span class="tp-t">Compact</span></button>` : ''}
+          <button class="tool-pill" type="button" data-act="archive" aria-label="${s.archived ? 'Unarchive' : 'Archive'}" title="${s.archived ? 'Move back to the lists' : 'Hide from the lists; still searchable'}">${icon('archive', 'sm')}<span class="tp-t">${s.archived ? 'Unarchive' : 'Archive'}</span></button>
         </div>
       </div>
       <div class="thread-wrap">
@@ -4014,7 +4057,7 @@ function viewConnections() {
   const head = (h, p, btn = '') => `<div class="st-h"><div><h2>${h}</h2><p>${p}</p></div>${btn}</div>`;
   const body = t === 'accounts' ? `${head('Accounts', 'The AI accounts sessions run with. The default one is picked first in New session.', `<button class="btn primary" type="button" data-act="add-account">${icon('plus', 'sm')}Add account</button>`)}<div class="st-grid">${accountsSec()}</div>`
     : t === 'hosts' ? `${head('Devices', 'Where sessions run, and the phones and computers that can follow them.', `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button>`)}<div class="st-grid">${hostsSec()}${devicesSec()}</div>`
-    : t === 'general' ? `${head('General', 'How AI Office behaves on this Mac and this device.')}${foldersSec()}`
+    : t === 'general' ? `${head('General', 'How AI Office behaves on this Mac and this device.')}<div class="st-stack">${setupSec()}${foldersSec()}</div>`
     : `${head('Privacy & security', 'Your sign-in key, what leaves this Mac, and what keeps it safe.')}${signInKeyHTML()}${privacySec()}${safeSec()}`;
   return `<div class="wr navy wr-setpage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('gear')}</span><div><h1>Settings</h1><small class="hide-mobile">Your AI accounts, devices, and how AI Office behaves on this Mac.</small></div></div></header>
     <div class="st">${nav}<div class="st-body">${body}</div></div></div>`;
@@ -4173,6 +4216,7 @@ function sheetTelemetry() {
 async function sheetWelcome() {
   api('/api/settings', { method: 'PATCH', body: { welcomed: true } }).catch(() => {});
   if (!state.memSearch) await loadMemSearch();
+  if (!state.later) { try { state.later = await api('/api/later'); } catch { /* yoksa kutu çıkmaz */ } }
   const tm = state.data?.settings?.telemetry || {};
   const dev = !!state.data?.settings?.from_git, memOn = !!state.memSearch?.on;
   openSheet(`${sheetHead('Welcome to AI Office 👋', 'All your AI sessions in one place, on your Mac and your phone.')}<div class="sheet-body welcome">
@@ -4186,6 +4230,9 @@ async function sheetWelcome() {
     : `<label class="welcome-mem">${icon('layers')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-mem" ${dev ? '' : 'checked'}> <b>Turn on shared memory</b> <span class="dim">(recommended)</span></span>
       <small>One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today. Sets it up in Claude Code and Codex: an <code>ai-office</code> entry, searching without asking each time, and a 3-line reminder in your <code>CLAUDE.md</code> / <code>AGENTS.md</code>. Turn it off anytime in Memory.</small>
       ${dev ? `<small><b>Unticked here:</b> this AI Office runs from a git checkout. Ticking it moves Claude Code and Codex from your main AI Office to this one (port ${esc(location.port)}).</small>` : ''}</span></label>`}
+    ${laterRuleState() === 'off' ? `<label class="welcome-mem">${icon('pin')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-later" ${dev ? '' : 'checked'}> <b>Turn on the Later list</b> <span class="dim">(recommended)</span></span>
+      <small>When you leave something for later, your agents note it in that project’s Later list, and it shows up in Plan and on Home. Adds a short rule to ${laterTools().map((t) => `<code>${esc(home(t.path))}</code>`).join(' and ')}; the rest of the file stays as it is. Turn it off anytime in Settings → General.</small>
+      ${dev ? '<small><b>Unticked here:</b> this AI Office runs from a git checkout, and the rule goes into your real rule files.</small>' : ''}</span></label>` : ''}
     ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Privacy & security</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
   </div><div class="sheet-foot"><button class="btn ghost" type="button" data-act="welcome-guide">Open the guide</button><button class="btn primary" type="button" data-act="welcome-done">Get started</button></div>`);
 }
@@ -4197,8 +4244,12 @@ function wdRowHTML() {
 }
 /** Hoş geldin kapanırken: Shared memory işaretliyse bağla (Get started ya da Open the guide; × ile kapatmak bağlamaz) */
 async function welcomeDone() {
-  const on = $('#welcome-mem')?.checked;
+  const on = $('#welcome-mem')?.checked, later = $('#welcome-later')?.checked;
   closeSheet();
+  if (later) {
+    try { const r = await api('/api/later/rule', { method: 'POST', body: { on: true, tools: laterTools().map((t) => t.tool) } }); loadLater(true); if (r.changed.length && !on) toast('Later list is on. Your agents add what you leave for later.'); }
+    catch (e) { toast(`Later list: ${e.message}`, false); }
+  }
   if (!on) return;
   try {
     const r = await api('/api/memory/search-connect', { method: 'POST', body: { on: true, ...memOpts } }); // Shared memory penceresindeki önerilenlerle aynı
@@ -4428,6 +4479,7 @@ function guideSteps() {
     { done: ses, t: 'Start a session', d: 'Code works in a folder; Chat just talks.', btn: `<button class="btn sm${acc ? ' primary' : ''}" type="button" data-act="new-task">New session</button>` },
     { done: (state.todos || []).length > 0, t: 'Add a to-do', d: 'Your own task list. Press <kbd>T</kbd> anywhere to add one.', btn: `<button class="btn sm" type="button" data-act="todo-quick">Add a to-do</button>`, wait: !state.todos },
     { done: !!state.memSearch?.on, t: 'Turn on shared memory', d: 'Claude Code and Codex find your past work.', btn: `<button class="btn sm" type="button" data-act="mem-search">Turn on</button>`, wait: !state.memSearch },
+    { done: ['on', 'old'].includes(laterRuleState()), t: 'Turn on the Later list', d: 'Agents note what you leave for later in each project.', btn: `<button class="btn sm" type="button" data-act="later-rule">Turn on</button>`, wait: laterRuleState() === null },
     { done: !!(state.devices?.devices?.length || state.devices?.current), t: 'Connect your phone', d: 'Follow and approve from anywhere.', btn: `<button class="btn sm" type="button" data-act="device-pair">Connect</button>`, wait: !state.devices },
   ];
   const n = steps.filter((x) => x.done).length;
@@ -5734,6 +5786,7 @@ document.addEventListener('click', async (e) => {
     case 'library-conversations': libraryView='conversations';state.memTab='archive';render();break;
     case 'ask-browse': closeSheet(); libraryView = 'conversations'; state.memTab = 'archive'; if (state.route === 'memory') render(); else go('memory'); break;
     case 'mem-search': openMemSearch(); break;
+    case 'setup-hide': store.set('aio-setup-hide', '1'); paintSetup(); toast('Hidden on this device. Shared memory and the Later list stay in Settings → General.'); break;
     case 'mem-search-on': setMemSearch(true, t); break;
     case 'mem-search-off': setMemSearch(false, t); break;
     case 'library-back': libraryView='files';render();break;
@@ -6394,6 +6447,7 @@ const memTry = { q: '', text: '', busy: false };
 async function loadMemSearch() {
   try { state.memSearch = await api('/api/memory/search-state'); } catch (e) { toast(e.message, false); }
   document.querySelectorAll('.ms-dot').forEach((d) => d.classList.toggle('on', !!state.memSearch?.on));
+  paintSetup();
   const w = $('#mem-what'); if (w && state.memOverview) w.outerHTML = memWhatHTML();
 }
 async function openMemSearch() {

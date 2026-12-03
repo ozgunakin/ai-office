@@ -736,6 +736,10 @@ details.tool-d .body pre { margin: 0; padding: 9px 11px; background: var(--surfa
 @media (max-width: 860px) {
   .session-head.sh { gap: 6px; padding-block: max(6px, env(safe-area-inset-top, 0px)) 8px; }
   .sh-tools { padding-left: 0; margin-inline: -2px; }
+  /* Telefonda sağdaki düğmeler (New version, Compact, Archive) sadece ikon: satır ekrana sığsın, sağa taşmasın */
+  .sh-tools .tp-t { display: none; }
+  .sh-tools .tool-pill:has(.tp-t) { width: 34px; padding: 0; justify-content: center; }
+  .sh-meta .sid, .sh-meta .sh-mode { display: none; }
   .sh-row .label { display: none; }
   .sh-titles h1 { font-size: 15px; }
   .tool-pill select { max-width: 140px; }
@@ -1099,6 +1103,7 @@ details.tool-d > summary .tool-open { flex: 0 1 auto; min-width: 0; }
 @media (max-width: 860px) {
   /* Üst bant olmadığı için iPhone'un durum çubuğu payı sayfanın kendisinde */
   .page { padding-top: max(16px, env(safe-area-inset-top, 0px)); }
+  .wr-head ~ .page { padding-top: 16px; } /* başlık (wr-head) payı zaten almış; ikinci kez boşluk olmasın */
   .hero .page-head { flex-wrap: nowrap; }
   .hero .hero-btn { min-height: 34px; padding: 4px 12px; font-size: 13.5px; }
 }
@@ -3494,7 +3499,13 @@ html[data-theme="light"] .wr-mempage { --ga1: #2a78d6; --ga2: #eb6834; --ga3: #1
 .hm-pmore { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 10px; padding: 7px; border: 1px dashed var(--line); border-radius: 9px; background: transparent; color: var(--muted); font: 600 12.5px var(--font-ui); cursor: pointer; }
 .hm-pmore:hover { color: var(--text); border-color: var(--sea); }
 [data-hmprojopen] .svg { transition: transform .15s; }
-@media (max-width: 860px) { .hm-pfind { width: auto; flex: 1; } .hm-pfind input { font-size: 16px; } }
+@media (max-width: 860px) {
+  /* Telefonda arama Projects başlığının altında kendi satırında (yan yana sağa taşıyordu) */
+  .hm-sh:has(.hm-pfind) { flex-wrap: wrap; }
+  .hm-pfind { width: auto; flex: 1 1 100%; }
+  .hm-pfind input { font-size: 16px; }
+  .hm-cnt { white-space: nowrap; }
+}
 .hm-pmore.open .svg { transform: rotate(180deg); }
 /* Home görev kutusu: proje ve klasör sol üstte, yazı alanının üstünde */
 .hn-where { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
@@ -3989,7 +4000,12 @@ html[data-theme="dark"] .hm-aurora { opacity: 0.8; }
 .war-shell .wr-pj-item > .svg { width: 16px; height: 16px; margin: 0 2px; }
 html[data-theme="light"] .war-shell .wr-side { background: var(--surface); }
 .war-shell .wr-projpage .wr-head > .btn:first-child { display: none; } /* War Room içinde geri düğmesi yok: projeler soldaki kanallarda */
-@media (max-width: 860px) { .war-shell #wr-nav { order: -1; padding: 10px 12px 0; } .war-shell .war-logo { width: 18px; height: 18px; } }
+@media (max-width: 860px) {
+  /* Telefonda kanal şeridi en üstte: iPhone'un durum çubuğu payı şeritte, altındaki başlıkta değil */
+  .war-shell #wr-nav { order: -1; padding: max(10px, env(safe-area-inset-top, 0px)) 12px 0; }
+  .war-shell .wr-head { padding-top: 10px; }
+  .war-shell .war-logo { width: 18px; height: 18px; }
+}
 .hmp-nums { display: flex; gap: 10px; font-size: 11.5px; color: var(--dim); }
 .hmp-nums b { color: var(--text); font-weight: 650; }
 /* War Room → Live temaya uyar (kullanıcı isteği): açık temada açık pano (Okyanus tonunda hafif zemin), koyu temada lacivert */
@@ -4430,7 +4446,8 @@ html[data-theme="dark"] .ask-how-h { color: #67e8f9; }
 .gd-start { padding: 20px 22px; border-color: color-mix(in srgb, #06b6d4 25%, var(--line-soft));
   background: radial-gradient(520px 220px at 0% 0%, rgba(2, 132, 199, 0.22), transparent 70%), radial-gradient(520px 240px at 100% 0%, rgba(20, 184, 166, 0.16), transparent 70%), var(--surface); }
 .gd-bar i { background: linear-gradient(90deg, #0284c7, #06b6d4, #14b8a6); }
-.gd-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.gd-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1280px) { .gd-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .gd-step { align-items: flex-start; padding: 14px; gap: 12px; }
 .gd-step > div { gap: 3px; }
 .gd-step-act { display: block; margin-top: 8px; }
@@ -4613,3 +4630,21 @@ html.nav-rail .nav-btn:is(:hover, :focus-visible) .nav-addon-t { display: inline
   .ao-sheet .ao-add { display: flex; flex-direction: column; flex: 1; }
   .ao-sheet .ao-add .addon-src-hint { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 }
+
+/* Settings → General → Memory & agents; Home → Finish setting up (hoş geldin penceresinden sonra da görünür) */
+.st-stack { display: grid; gap: 14px; }
+.st-setup .st-lbl { display: grid; gap: 3px; align-content: start; }
+.st-setup .st-lbl b { display: inline-flex; align-items: center; gap: 8px; }
+.st-setup .st-lbl small { padding-left: 30px; }
+.st-setup .hm-ico { width: 22px; height: 22px; border-radius: 7px; }
+.st-setup .hm-ico .svg { width: 13px; height: 13px; }
+.st-setup-c { display: flex; align-items: center; gap: 14px; }
+.st-setup-c p { margin: 0; flex: 1; min-width: 0; }
+.st-setup-c .btn { flex: none; }
+.st-on { color: #0f9f8f; font-weight: 700; }
+.hm-setup { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 10px 12px 10px 14px; margin-bottom: 14px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, #06b6d4 35%, var(--line-soft)); background: linear-gradient(90deg, color-mix(in srgb, #0284c7 10%, var(--surface)), color-mix(in srgb, #14b8a6 8%, var(--surface))); }
+.hm-setup-t { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; font-size: 13.5px; }
+.hm-setup-t .svg { color: #0891b2; flex: none; }
+.hm-setup-a { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 860px) { .st-setup-c { flex-direction: column; align-items: flex-start; gap: 8px; } }
