@@ -95,7 +95,7 @@ cmd_start() {
   echo "AI Office is running at http://localhost:$p"
   local cmd="ai-office"; [ "$BREW" = 1 ] || cmd="$(command -v ai-office || echo "$APP_DIR/bin/ai-office")"
   echo "On this Mac it opens without a key: $cmd open"
-  echo "Phone, tablet or another computer: Settings → Hosts & Devices → Connect a device"
+  echo "Phone, tablet or another computer: Settings → Devices → Connect a device"
   echo "The sign-in key (recovery, scripts) is in $DATA_DIR/token; print it with: $cmd token"
 }
 
@@ -236,7 +236,7 @@ cmd_uninstall() {
   return 0
 }
 
-# Anonim kullanım istatistiği (Settings → Security & privacy ile aynı): on | off | status | show
+# Anonim kullanım istatistiği (Settings → Privacy & security ile aynı): on | off | status | show
 cmd_telemetry() {
   local p; p="$(port)"
   answering "$p" || die "AI Office is not running. Start it with: ai-office start"
@@ -279,7 +279,7 @@ ai-office: AI Office on this Mac
   ai-office doctor      check what AI Office needs
   ai-office uninstall   remove the service (your data is kept)
   ai-office link        put ai-office on your PATH (~/.local/bin)
-  ai-office telemetry [on|off|status|show]   anonymous usage stats (also in Settings → Security & privacy)
+  ai-office telemetry [on|off|status|show]   anonymous usage stats (also in Settings → Privacy & security)
   ai-office version
 EOF
 }

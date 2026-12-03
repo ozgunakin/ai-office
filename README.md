@@ -117,7 +117,7 @@ claude auth status    # shows "loggedIn": true
 - Not signed in: run `claude` once and sign in in the browser.
 - Then `ai-office restart` so it picks up the account.
 
-**API key:** in the app, **Settings → Model Accounts → Add account → Claude → API key**. The key is stored in the macOS Keychain (service `ai-office`), never in the database or in this folder.
+**API key:** in the app, **Settings → Accounts → Add account → Claude → API key**. The key is stored in the macOS Keychain (service `ai-office`), never in the database or in this folder.
 
 ### 5. ChatGPT, Gemini, Kimi (optional)
 
@@ -129,9 +129,9 @@ npx codex login
 
 Check: `npx codex login status` says you are logged in. Restart AI Office so it adds the ChatGPT account.
 
-**Gemini / Kimi:** in the app, **Settings → Model Accounts → Set up** next to the model shows what you need (an API key from Google AI Studio or the Kimi Platform, or a Kimi Code plan). Both are built in; nothing to install.
+**Gemini / Kimi:** in the app, **Settings → Accounts → Set up** next to the model shows what you need (an API key from Google AI Studio or the Kimi Platform, or a Kimi Code plan). Both are built in; nothing to install.
 
-More accounts (a second Claude or ChatGPT subscription) can be added any time in **Settings → Model Accounts → Add account**; AI Office opens the browser sign-in for you.
+More accounts (a second Claude or ChatGPT subscription) can be added any time in **Settings → Accounts → Add account**; AI Office opens the browser sign-in for you.
 
 ### 6. Use it from your phone with Tailscale
 
@@ -145,7 +145,7 @@ Tailscale puts your Mac and phone on a private network. AI Office only listens o
    /Applications/Tailscale.app/Contents/MacOS/Tailscale status      # the phone appears in the list
    ```
 4. **Restart AI Office** (`ai-office restart`). The log now also shows `ai-office: http://100.x.y.z:4320`. (If Tailscale started after AI Office, it is picked up within 30 seconds anyway.)
-5. **In AI Office,** open **Settings → Hosts & Devices → Connect a device**. On the phone, scan the QR code with the camera and tap the link. On a tablet or another computer, open `http://100.x.y.z:4320` (your Mac's Tailscale address; with MagicDNS on, `http://<mac-name>:4320` works too) and type the 8-character code.
+5. **In AI Office,** open **Settings → Devices → Connect a device**. On the phone, scan the QR code with the camera and tap the link. On a tablet or another computer, open `http://100.x.y.z:4320` (your Mac's Tailscale address; with MagicDNS on, `http://<mac-name>:4320` works too) and type the 8-character code.
 6. **iPhone:** Share → **Add to Home Screen** to use it like an app. Android: browser menu → **Add to Home screen**.
 
 If the phone cannot connect:
@@ -162,7 +162,7 @@ If the phone cannot connect:
 
 ### 7. Done
 
-Open the app, check **Settings → Model Accounts** (each account shows a green status) and start a session with **New session**.
+Open the app, check **Settings → Accounts** (each account shows a green status) and start a session with **New session**.
 
 ---
 
@@ -231,9 +231,33 @@ In the app, **Settings** can set an optional projects folder: new projects get a
 
 AI Office also lists Claude Code and Codex sessions you started elsewhere (Terminal, VS Code, the desktop apps, and other apps such as Conductor or Cowork), labelled with the app they came from. It reads their own history files on this Mac, never writes to them, and sorts each session into a project by the folder it ran in, or for sessions started in your home folder, by the files it edited. Sessions you move by hand stay where you put them.
 
+## Add-ons
+
+Add-ons are pages you or your team write (a pipeline dashboard, a cost report, anything). Their code is not part of AI Office: it lives in a git repository or a folder, added on the **Add-ons** page (menu, under Skills) with **Add source**.
+
+- **Source:** a git address (`ssh://`, `https://`, `git@host:path`, `codecommit::region://repo`) is cloned into `~/.ai-office/addons/` with your own git access; a folder on this Mac is read in place. Every folder in the source (or the source itself) with an `addon.json` is an add-on. Only the Mac's sign-in key can add sources or turn add-ons on (they run code on this Mac); connected devices cannot.
+- **Versions:** with tags, the newest tag is used; otherwise the default branch. **Check for updates** fetches and shows the commits and changed files; nothing is taken until you press **Update**. Server code is loaded again after a restart; the page after a reload.
+- **On / off:** every add-on starts off. Turning one on loads it and runs its access check (*Turn on anyway* skips it). Pin an add-on (the pin on its card) to show it in the menu under Add-ons, on this device; unpinned ones open from their card's *Open*.
+
+`addon.json`:
+
+```json
+{ "id": "costs", "name": "Cloud costs", "version": "1.0.0", "api": 1,
+  "description": "…", "needs": "…", "icon": "<path d=\"…\"/>",
+  "server": "server.js", "page": "page.js", "style": "style.css" }
+```
+
+`id` is lowercase letters, digits and dashes and must not be an AI Office page name; the page opens at `#<id>`. `icon` is the inside of a 24×24 SVG. All three files are optional.
+
+- **`server.js`**: `export default function setup(ai)`, optionally returning `{ check, start, stop }`. `ai.router` is an Express router mounted at `/api/addon/<id>/` (only while the add-on is on). Also `ai.wrap`, `ai.fail(status, message)`, `ai.db` (the AI Office SQLite database; use your own table names), `ai.json`, `ai.settings` (`all()` / `set(key, value)`; prefix your keys), `ai.projects`, `ai.broadcast(event)` (to the page's `onEvent`), `ai.startSession({ account_id, model, permission, cwd, title, text })` (a visible agent session with a first message) and `ai.fileLink(rootFolder, file)` (a signed, expiring link). The same tools are on `globalThis.aioffice` while modules load (`broadcast(id, event)` there).
+- **`page.js`**: an ES module with `export default { view, after, onEvent, badge }`: `view()` returns the page's HTML, `after()` runs after it is drawn, `onEvent(event)` gets the server's broadcasts, `badge()` returns a count for the menu. It uses `window.AIO`: `call(path, opts)` (signed-in fetch), `esc`, `icon`, `toast`, `go`, `store`, `$`, `home`, `ago`, `render`, `renderNav`, `state`, `openSheet`, `closeSheet`, `sheetHead`, `browseBtn`, `provChip`, `getModels`, `modelOptions`, `syncPills`, `CODEX_SANDBOX`, `PERM_MODES`, and `newSession({ project, cwd, title, text })` (opens the New session window filled in; the user presses Start). The API version is `AIO.api` (1).
+- **`style.css`**: added to the page while the add-on is on.
+
+Code: `server/addons.js`, the Add-ons part of `public/app.js`, `test/addons.test.mjs`.
+
 ## Security notes
 
-- Every API call needs the sign-in key or a device key. Keep `~/.ai-office/token` private. **Settings → Security** shows it on this Mac (hidden until *Show*; *Copy*); connected devices cannot see it (`GET /api/token` refuses device keys). **Change sign-in key** makes a new one: connected devices and open file links stop working, this browser stays signed in. A connected device not used for 30 days is signed out.
+- Every API call needs the sign-in key or a device key. Keep `~/.ai-office/token` private. **Settings → Privacy & security** shows it on this Mac (hidden until *Show*; *Copy*); connected devices cannot see it (`GET /api/token` refuses device keys). **Change sign-in key** makes a new one: connected devices and open file links stop working, this browser stays signed in. A connected device not used for 30 days is signed out.
 - **On this Mac** the browser gets the sign-in key by itself (`POST /api/local-key`), only when the request comes from this Mac (localhost or the Mac's own address), from AI Office's own page (`Origin`), without proxy headers (a local tunnel or Tailscale Serve would be refused), and from a program owned by the macOS user running AI Office (checked with `lsof`; other users on a shared Mac get the sign-in screen). **Sign out** stops it in that tab.
 - **Device codes** are 8 characters (no 0/O or 1/I), work once and expire after 2 minutes; wrong codes are limited to 20 a minute per address.
 - Your conversations are stored in plain text in `~/.ai-office` (database and backups). The folder is only readable by you, but it is included in Time Machine and cloud backups of your home folder.
@@ -244,16 +268,17 @@ AI Office also lists Claude Code and Codex sessions you started elsewhere (Termi
 - **Search conversations** is separate. Choose *Refresh conversations* explicitly to index local transcripts; no background conversation scan or analysis runs. Cloud-only Claude chats require importing `conversations.json`.
 - **Background** can stop only tasks Claude Code started and the app's own `com.ocsbase.*` services; it never touches the Claude apps or system processes.
 - **Open** links for session files are signed and expire after 2 hours. They reach the session's folder, or for a file elsewhere its own folder (a file directly in your home folder opens alone); never hidden files or `~/Library`. Everything except images and PDFs opens in a sandbox, so a file cannot reach the app or its sign-in key.
+- **Add-ons** run their own code on this Mac with your access. AI Office loads only sources you add on this Mac with the sign-in key, never updates them on its own, and serves an add-on's page and API only while it is on. Git addresses that run commands (`ext::`) or read local paths (`file://`) are refused.
 - Sessions continued in Terminal, VS Code or the desktop app are read back from the provider's own history files; AI Office never writes to them.
 
 ## Usage statistics
 
 AI Office sends simple anonymous usage numbers so we can see what is useful and what to improve. It counts what is done, never what is written.
 
-- **Sent:** app version, macOS version and chip; that the app was used that day; which pages and features are used, how often and for how many minutes; which kinds of AI accounts are connected (for example a Claude subscription) and how many; provider, mode and model name of new sessions (unknown model names become `other`); error codes; whether a phone is connected.
+- **Sent:** app version, macOS version and chip; that the app was used that day; which pages and features are used, how often and for how many minutes (an add-on page by its id, like `addon:costs`); which kinds of AI accounts are connected (for example a Claude subscription) and how many; provider, mode and model name of new sessions (unknown model names become `other`); error codes; whether a phone is connected.
 - **Never sent:** messages and replies, file and folder paths, project and repository names, email addresses, account names, API keys, device names.
 - Counts are kept on this Mac (`usage_counts` in the database) and sent about once an hour to PostHog (EU cloud), tied only to a random ID for this install. IP addresses are not used for location.
-- The welcome window (first start) says so. Turn it off in **Settings → Security & privacy**, with `ai-office telemetry off`, or with `AI_OFFICE_TELEMETRY=0` / `DO_NOT_TRACK=1`. Turning it off deletes counts not sent yet. **Show data sent** (or `ai-office telemetry show`) shows exactly what went out; **New ID** starts a new random ID.
+- The welcome window (first start) says so. Turn it off in **Settings → Privacy & security**, with `ai-office telemetry off`, or with `AI_OFFICE_TELEMETRY=0` / `DO_NOT_TRACK=1`. Turning it off deletes counts not sent yet. **Show data sent** (or `ai-office telemetry show`) shows exactly what went out; **New ID** starts a new random ID.
 - Off while running from a git checkout, so development use is not counted. `AI_OFFICE_TELEMETRY=1` turns it on there; those events carry `internal: true` so they can be filtered out.
 - Code: `server/telemetry.js` (only listed page, feature, provider and model names are counted).
 

@@ -43,6 +43,7 @@ import { DONE_DAYS, todosRepo } from './todos.js';
 import { queueInfo, queueRoutes, queueStopped } from './queue.js';
 import { backgroundSchedules, scheduleRoutes } from './schedules.js';
 import { mountCompare } from './compare.js';
+import { addonRoutes, initAddons, loadEnabled, publicAddons } from './addons.js';
 import { markWelcomed, resetInstallId, setTelemetry, startTelemetry, telemetryInfo, telemetryState, trackError, trackFeature, trackPage, trackSession } from './telemetry.js';
 import { parseLater, addLater, removeLater, hasRule, ruleCurrent, addRule, removeRule, LATER_RULE } from './later.js';
 import { allMemory, carryFor, folderMemory, collectPrompt, isMemoryFile, projectMemory, syncPrompt, unfiledMemory } from './project-memory.js';
@@ -107,7 +108,9 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Oturum dosyaları: imzalı, süreli linkle (giriş anahtarı linke girmez); bkz. files.js
 const files = fileLinks(() => crypto.createHmac('sha256', TOKEN).update('aio-files-v1').digest());
-app.get('/files/:token/*', files.serve((id) => sessionsRepo.get(id)));
+// 'addon': eklentinin verdiği dosya linki (bir oturuma ait değil; kök klasör imzalı linkin içinde, bkz. addons.js fileLink)
+const ADDON_FILES = { id: 'addon', mode: 'agent', cwd: null };
+app.get('/files/:token/*', files.serve((id) => (id === 'addon' ? ADDON_FILES : sessionsRepo.get(id))));
 
 // Bu Mac'te açılan tarayıcı anahtar sormadan girer: ana anahtarı buradan alır. Şartlar localSignInGuard ve samePeerUser'da (devices.js).
 app.post('/api/local-key', async (req, res) => {
@@ -343,6 +346,7 @@ app.get('/api/overview', wrap(async (req, res) => {
     accounts: accountsRepo.list().map(publicAccount),
     projects: projectsRepo.list().map((p) => ({ ...p, places: placesRepo.list(p.id).map((x) => ({ path: x.path, branch: x.branch })), home: projectHome(p) })),
     settings: publicSettings(),
+    addons: publicAddons(),
     sessions,
     owner: OWNER,
     hosts: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), via: TS_IP ? `Tailscale · ${TS_IP}` : 'local only', status: 'online', agents: ['Claude Code', 'Codex', 'Gemini CLI', 'Kimi Code'] }],
@@ -452,7 +456,8 @@ function publicSettings() {
   return {
     work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null, telemetry: telemetryState(),
     // Hoş geldin penceresi bir kez (telemetri notlu eski pencereyi görenler de görmüş sayılır)
-    welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1',
+    // Daha önce AI Office'te oturum açılmışsa (ADIN sürümünden geçiş, eski kurulum) pencere çıkmaz; dışarıdan bulunan oturumlar sayılmaz
+    welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1' || !!db.prepare("SELECT 1 FROM sessions WHERE origin = 'office' LIMIT 1").get(),
     from_git: FROM_GIT,
   };
 }
@@ -1222,10 +1227,11 @@ app.post('/api/places/file/undo', wrap(async (req, res) => {
 // "Projesi olmayan yer" önerisi: bir daha sorma
 app.post('/api/places/dismiss', wrap(async (req, res) => { dismissPlace(expandPath(req.body?.path, 'Folder')); res.json({ ok: true }); }));
 
-// Skills: Claude Code ve Codex'in kendi skill klasörleri (server/skills.js; sadece okur, yazma sadece kullanıcı basınca)
+// Skills: araçların (Claude Code, Codex, Gemini CLI, Kimi Code) kendi skill klasörleri (server/skills.js; sadece okur, yazma sadece kullanıcı basınca)
 registerSkillRoutes(app, { wrap, fail,
   dirs: () => { const accts = accountsRepo.list(), of = (prov, defs) => [...new Set([...defs, ...accts.filter((a) => a.provider === prov && a.config_dir).map((a) => a.config_dir)])].filter((d) => fs.existsSync(d));
-    return { claude: of('claude', [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.claude-api')]), codex: of('openai', [process.env.CODEX_HOME || path.join(os.homedir(), '.codex')]) }; },
+    return { claude: of('claude', [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.claude-api')]), codex: of('openai', [process.env.CODEX_HOME || path.join(os.homedir(), '.codex')]),
+      gemini: of('gemini', [path.join(os.homedir(), '.gemini')]), kimi: of('kimi', [process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code')]) }; },
   projects: () => projectsRepo.list().filter((p) => !p.archived_at).map((p) => ({ id: p.id, name: p.name, folders: [...new Set([projectHome(p).path, ...placesRepo.list(p.id).map((x) => x.path)].filter(Boolean))] })) });
 
 // Oturumlar
@@ -1565,6 +1571,22 @@ app.get('/api/folders', wrap(async (req, res) => {
   res.json([...set].slice(0, 60));
 }));
 
+// ---------- Eklentiler (kişinin ya da şirketin kendi sayfaları; kod bir git reposunda ya da klasörde, bkz. addons.js) ----------
+/** Eklentinin açtığı oturum: görünür bir ajan oturumu, ilk mesajla (Pipelines → Fix gibi) */
+async function addonSession({ account_id, model, permission, cwd, title, text, project_id = null }) {
+  const a = accountsRepo.get(account_id);
+  if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
+  const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: a.provider, account_id: a.id, mode: 'agent', cwd: cwd ? resolveCwd(cwd) : null,
+    title: String(title || 'Add-on session').slice(0, 120), permission: agentPermission(a.provider, permission), project_id, model: pickedModel(model) });
+  const l = await ensureLive(s);
+  if (text) l.send(String(text));
+  broadcastBoard({ type: 'new', id: s.id });
+  setTimeout(reassign, 2000); // klasöre göre projeye yerleşsin
+  return { id: s.id };
+}
+initAddons(app, { wrap, fail, broadcast: broadcastBoard, startSession: addonSession, fileLink: (root, file) => files.link({ ...ADDON_FILES, cwd: root }, file) });
+addonRoutes(app, { wrap });
+
 // ---------- Başlat ----------
 function listenOn(h) {
   app.listen(PORT, h, () => console.log(`ai-office: http://${h}:${PORT}`)).on('error', (e) => console.error(`${h}:${PORT} → ${e.message}`));
@@ -1585,6 +1607,7 @@ if (!FROM_GIT) {
     .then((r) => console.log(`shared memory: address updated to port ${PORT}${r.some((x) => !x.ok) ? ` (failed: ${r.filter((x) => !x.ok).map((x) => x.label).join(', ')})` : ''}`))
     .catch((e) => console.error('shared memory update:', e.message));
 }
+loadEnabled().catch((e) => console.error('add-ons:', e.message)); // açık eklentilerin sunucu tarafı
 startTelemetry(); // anonim kullanım sayıları: biten günler saatte bir kontrolde gider (kapatılabilir)
 
 const shutdown = () => { for (const l of live.values()) l.close(); process.exit(0); };

@@ -1,24 +1,28 @@
-// Skills: araçların kendi klasörlerinden okunur (sahte HOME), aynı skill iki araçta tek satır, çağrı sözdizimi, kopya + Undo, kullanım sayısı
+// Skills: araçların kendi klasörlerinden okunur (sahte HOME), aynı skill araçlarda tek satır, çağrı sözdizimi, açma (bağlantı) / kapama + Undo, kullanım sayısı
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copySkill, copyTarget, inSkill, listSkills, parseClaudeUsage, parseCodexUsage, parseFrontmatter, removeCopy, skillFiles, skillUsage, stripFrontmatter } from '../server/skills.js';
+import { disableSkill, enableSkill, enableTarget, importSkill, inSkill, listSkills, parseClaudeUsage, parseCodexUsage, parseFrontmatter, restoreSkill, skillFiles, skillUsage, stripFrontmatter, toolOnly } from '../server/skills.js';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-skills-'));
 const skill = (dir, name, desc, extra = '') => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${desc}\n${extra}---\n\n# ${name}\n\nBody of ${name}.\n`); };
-const claude = path.join(HOME, '.claude'), codex = path.join(HOME, '.codex'), proj = path.join(HOME, 'work', 'app');
+const claude = path.join(HOME, '.claude'), codex = path.join(HOME, '.codex'), gemini = path.join(HOME, '.gemini'), kimi = path.join(HOME, '.kimi-code'), proj = path.join(HOME, 'work', 'app');
 skill(path.join(claude, 'skills', 'insights-usage'), 'insights-usage', 'Weekly usage analysis');
 skill(path.join(codex, 'skills', 'insights-usage'), 'insights-usage', 'Weekly usage analysis');
 skill(path.join(codex, 'skills', 'release-notes'), 'release-notes', '"Turn commits into notes"');
 skill(path.join(codex, 'skills', '.system', 'imagegen'), 'imagegen', 'Built in');
 skill(path.join(claude, 'skills', 'synced', 'org1', 'pdf'), 'pdf', 'PDF work');
+skill(path.join(claude, 'skills', 'synced', 'org1', 'chrome-browser'), 'chrome-browser', 'Drive Chrome', 'x: 1\n');
+fs.appendFileSync(path.join(claude, 'skills', 'synced', 'org1', 'chrome-browser', 'SKILL.md'), 'Use the mcp__claude-in-chrome__ tools.\n');
+skill(path.join(gemini, 'skills', 'g-notes'), 'g-notes', 'Gemini notes');
 skill(path.join(claude, 'plugins', 'synced', 'org1', 'design', 'skills', 'ux-copy'), 'ux-copy', 'Write UX copy');
 skill(path.join(proj, '.claude', 'skills', 'etl-fix'), 'etl-fix', '>\n  Read the failed log\n  and propose a fix\n');
 fs.writeFileSync(path.join(proj, '.claude', 'skills', 'etl-fix', 'notes.md'), 'extra');
 fs.mkdirSync(path.join(claude, 'skills', 'not-a-skill'), { recursive: true }); // SKILL.md yok: sayılmaz
-const opts = { home: HOME, claudeDirs: [claude], codexDirs: [codex], projects: [{ id: 'p1', name: 'App', folders: [proj] }] };
+const opts = { home: HOME, claudeDirs: [claude], codexDirs: [codex], geminiDirs: [gemini], kimiDirs: [kimi], projects: [{ id: 'p1', name: 'App', folders: [proj] }] };
+const homes = { claude: path.join(claude, 'skills'), openai: path.join(codex, 'skills'), gemini: path.join(gemini, 'skills'), kimi: path.join(kimi, 'skills') };
 
 test('frontmatter: quoted, folded and missing', () => {
   assert.deepEqual(parseFrontmatter('---\nname: "a b"\ndescription: >\n  one\n  two\n---\nx'), { name: 'a b', description: 'one two' });
@@ -26,13 +30,18 @@ test('frontmatter: quoted, folded and missing', () => {
   assert.equal(stripFrontmatter('---\nname: a\n---\n# A\n'), '# A\n');
 });
 
-test('lists every source; same skill in both tools is one row with both tools', () => {
+test('lists every source; same skill in several tools is one row', () => {
   const items = listSkills(opts);
   const by = Object.fromEntries(items.map((i) => [i.qname, i]));
-  assert.deepEqual(Object.keys(by).sort(), ['anthropic-skills:pdf', 'design:ux-copy', 'etl-fix', 'imagegen', 'insights-usage', 'release-notes']);
+  assert.deepEqual(Object.keys(by).sort(), ['anthropic-skills:chrome-browser', 'anthropic-skills:pdf', 'design:ux-copy', 'etl-fix', 'g-notes', 'imagegen', 'insights-usage', 'release-notes']);
   assert.deepEqual(by['insights-usage'].tools, ['claude', 'openai']);
-  assert.deepEqual(by['insights-usage'].copies.map((c) => c.invoke), ['/insights-usage', '$insights-usage']);
-  assert.equal(by['design:ux-copy'].copies[0].invoke, '/design:ux-copy');
+  assert.deepEqual([by['insights-usage'].avail.claude.kind, by['insights-usage'].avail.openai.kind], ['original', 'same']); // aynı içerik
+  assert.deepEqual([by['insights-usage'].avail.claude.call, by['insights-usage'].avail.openai.call], ['/insights-usage', '$insights-usage']);
+  assert.equal(by['design:ux-copy'].avail.claude.call, '/design:ux-copy');
+  assert.deepEqual(by['g-notes'].tools, ['gemini']);
+  assert.deepEqual([by['anthropic-skills:pdf'].source, by['design:ux-copy'].source, by.imagegen.source, by['etl-fix'].source, by['release-notes'].source], ['claudeai', 'plugin', 'builtin', 'project', 'mine']);
+  assert.deepEqual(by['anthropic-skills:chrome-browser'].toolOnly, ['Claude in Chrome']);
+  assert.deepEqual(by['anthropic-skills:pdf'].toolOnly, []);
   assert.equal(by['release-notes'].description, 'Turn commits into notes');
   assert.equal(by['etl-fix'].scope, 'p1');
   assert.equal(by['etl-fix'].description, 'Read the failed log and propose a fix');
@@ -51,23 +60,81 @@ test('files and the read/edit check stay inside skill folders', () => {
   assert.equal(inSkill(path.join(etl.copies[0].dir, '..', '..', 'settings.json'), items), false);
 });
 
-test('copy goes to the other tool (project skill stays in the project), refuses to overwrite, Undo removes it', () => {
-  const items = listSkills(opts);
-  const rn = items.find((i) => i.name === 'release-notes');
-  const homes = { home: HOME, claudeHome: claude, codexHome: codex };
-  assert.equal(copyTarget(rn, 'claude', homes), path.join(claude, 'skills', 'release-notes'));
-  assert.equal(copyTarget(rn, 'openai', homes), null); // zaten orada
-  assert.equal(copyTarget(items.find((i) => i.name === 'etl-fix'), 'openai', homes), path.join(proj, '.agents', 'skills', 'etl-fix'));
-  const pc = copySkill(items.find((i) => i.name === 'etl-fix'), 'openai', homes);
-  removeCopy(pc.to);
-  assert.equal(fs.existsSync(path.join(proj, '.agents')), false); // kopya için açılan boş klasörler de gider
-  const r = copySkill(rn, 'claude', homes);
-  assert.ok(fs.existsSync(path.join(r.to, 'SKILL.md')));
-  assert.throws(() => copySkill(rn, 'claude', homes), /already exists/);
-  assert.equal(listSkills(opts).find((i) => i.name === 'release-notes').tools.length, 2);
-  removeCopy(r.to);
+test('turning a tool on links the original (no copy); off removes the link, an own version goes to the Trash and Undo brings it back', () => {
+  let items = listSkills(opts);
+  const pdf = items.find((i) => i.name === 'pdf');
+  assert.equal(enableTarget(pdf, 'openai', { home: HOME, homes }), path.join(codex, 'skills', 'pdf'));
+  assert.equal(enableTarget(pdf, 'claude', { home: HOME, homes }), null); // asıl orada
+  assert.equal(enableTarget(items.find((i) => i.name === 'etl-fix'), 'openai', { home: HOME, homes }), path.join(proj, '.agents', 'skills', 'etl-fix'));
+  const r = enableSkill(pdf, 'openai', { home: HOME, homes });
+  assert.equal(fs.realpathSync(r.to), fs.realpathSync(pdf.origin.dir));
+  items = listSkills(opts);
+  const pdf2 = items.find((i) => i.name === 'pdf');
+  assert.equal(items.filter((i) => i.name === 'pdf').length, 1); // bağlantı asılın satırına katıldı
+  assert.deepEqual([pdf2.avail.openai.kind, pdf2.avail.openai.call], ['same', '$pdf']);
+  assert.throws(() => enableSkill(pdf2, 'openai', { home: HOME, homes }), /Already there/);
+  assert.throws(() => disableSkill(pdf2, 'claude', { home: HOME }), /comes from/);
+  disableSkill(pdf2, 'openai', { home: HOME });
   assert.equal(fs.existsSync(r.to), false);
-  assert.throws(() => removeCopy(path.join(claude, 'skills', 'insights-usage')), /Only a copy/); // elle oluşturulanı silmez
+  assert.ok(fs.existsSync(path.join(pdf.origin.dir, 'SKILL.md'))); // asıl yerinde
+  // Proje: açarken açılan boş klasörler kapatınca gider
+  const etl = items.find((i) => i.name === 'etl-fix');
+  enableSkill(etl, 'openai', { home: HOME, homes });
+  disableSkill(listSkills(opts).find((i) => i.name === 'etl-fix'), 'openai', { home: HOME });
+  assert.equal(fs.existsSync(path.join(proj, '.agents')), false);
+  // Aracın kendi sürümü (içeriği farklı, bağlantı değil): "own"; kapatınca Çöp'e, Undo geri
+  skill(path.join(codex, 'skills', 'chrome-browser'), 'chrome-browser', 'Drive the browser with Codex tools');
+  items = listSkills(opts);
+  const cb = items.find((i) => i.name === 'chrome-browser');
+  assert.equal(items.filter((i) => i.name === 'chrome-browser').length, 1);
+  assert.equal(cb.avail.openai.kind, 'own');
+  const off = disableSkill(cb, 'openai', { home: HOME });
+  assert.ok(off.trashed.startsWith(path.join(HOME, '.Trash')));
+  assert.equal(fs.existsSync(path.join(codex, 'skills', 'chrome-browser')), false);
+  restoreSkill(off.trashed);
+  assert.ok(fs.existsSync(path.join(codex, 'skills', 'chrome-browser', 'SKILL.md')));
+  assert.throws(() => restoreSkill(off.trashed), /Only a skill/);
+  // Kendi ~/.claude/skills/pdf'in claude.ai'nin pdf'iyle aynı araçta: ayrı skill kalır
+  skill(path.join(claude, 'skills', 'pdf'), 'pdf', 'My own pdf');
+  assert.equal(listSkills(opts).filter((i) => i.name === 'pdf').length, 2);
+  fs.rmSync(path.join(claude, 'skills', 'pdf'), { recursive: true });
+  fs.rmSync(path.join(codex, 'skills', 'chrome-browser'), { recursive: true });
+});
+
+test('shared folder (~/.agents/skills): ChatGPT, Gemini and Kimi all see it, the original is never removed; toolOnly from content', () => {
+  skill(path.join(HOME, '.agents', 'skills', 'shared-one'), 'shared-one', 'Shared');
+  const it = listSkills(opts).find((i) => i.name === 'shared-one');
+  assert.deepEqual(it.tools, ['openai', 'gemini', 'kimi']);
+  assert.deepEqual([it.avail.openai.kind, it.avail.gemini.kind, it.avail.kimi.call], ['original', 'same', '/skill:shared-one']);
+  assert.throws(() => disableSkill(it, 'gemini', { home: HOME }), /all read/); // ortak asıl tek araç için silinmez
+  assert.ok(fs.existsSync(path.join(HOME, '.agents', 'skills', 'shared-one', 'SKILL.md')));
+  fs.rmSync(path.join(HOME, '.agents'), { recursive: true });
+  assert.deepEqual(toolOnly('Take a screenshot with computer use', 'claude'), ['computer use']);
+  assert.deepEqual(toolOnly('Plain instructions for spreadsheets', 'claude'), []);
+  assert.deepEqual(toolOnly('Call image_gen to draw', 'openai'), ['Codex’s own tools']);
+});
+
+test('adding skills from a folder: one skill or a folder of skills; copy into a project, link into the library; clashes skipped', () => {
+  const ext = path.join(HOME, 'Downloads', 'shared-skill');
+  skill(ext, 'weekly-report', 'Weekly report');
+  fs.mkdirSync(path.join(ext, '.git'), { recursive: true });
+  const pdir = path.join(proj, '.claude', 'skills');
+  const r = importSkill(ext, pdir, { home: HOME });
+  assert.deepEqual(r.added.map((x) => x.to), [path.join(pdir, 'weekly-report')]);
+  assert.equal(fs.lstatSync(r.added[0].to).isSymbolicLink(), false); // projeye kopya
+  assert.equal(fs.existsSync(path.join(r.added[0].to, '.git')), false);
+  assert.equal(listSkills(opts).find((i) => i.name === 'weekly-report').scope, 'p1');
+  assert.throws(() => importSkill(ext, pdir, { home: HOME }), /already there/);
+  assert.throws(() => importSkill(path.join(HOME, 'work'), pdir, { home: HOME }), /No skill there/);
+  // Bir klasör dolusu skill, kütüphaneye bağlantı
+  const lib = path.join(HOME, 'repos', 'team-skills');
+  skill(path.join(lib, 'a-skill'), 'a-skill', 'A'); skill(path.join(lib, 'b-skill'), 'b-skill', 'B');
+  const r2 = importSkill(lib, path.join(claude, 'skills'), { home: HOME, link: true });
+  assert.deepEqual(r2.added.map((x) => x.name).sort(), ['a-skill', 'b-skill']);
+  assert.ok(fs.lstatSync(r2.added[0].to).isSymbolicLink());
+  assert.ok(listSkills(opts).some((i) => i.name === 'a-skill' && i.scope === 'general' && i.avail.claude));
+  fs.rmSync(r.added[0].to, { recursive: true });
+  r2.added.forEach((x) => fs.unlinkSync(x.to));
 });
 
 const iso = (ms) => new Date(ms).toISOString();

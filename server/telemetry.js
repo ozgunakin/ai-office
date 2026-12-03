@@ -21,8 +21,10 @@ const KEEP_DAYS = 30; // uzun süre internetsiz kalan Mac: daha eski günler gö
 const BATCH = 200;
 
 /** Arayüzden sayılan sayfalar (My Sessions'ın listesi ve Plan'ın sütunları ayrı; eski War Room alt görünümleri eski sürümlerden gelebilir) */
-export const PAGES = ['home', 'project', 'projects', 'plan:todo', 'plan:later', 'plan:sched', 'grid', 'warroom', 'warroom:list', 'warroom:board', 'warroom:later', 'warroom:scheduled', 'warroom:todo', 'todo', 'memory', 'artifacts', 'skills', 'connections', 'guide', 'session', 'compare'];
+export const PAGES = ['home', 'project', 'projects', 'plan:todo', 'plan:later', 'plan:sched', 'grid', 'warroom', 'warroom:list', 'warroom:board', 'warroom:later', 'warroom:scheduled', 'warroom:todo', 'todo', 'memory', 'artifacts', 'skills', 'addons', 'connections', 'guide', 'session', 'compare'];
 /** Sunucuda sayılan özellikler */
+// Eklenti sayfaları adıyla sayılır (addon:<id>; kullanıcı kararı 2026-12-03)
+export const ADDON_PAGE = /^addon:[a-z][a-z0-9-]{1,39}$/;
 export const FEATURES = ['ask_memory', 'memory_search', 'memory_tool', 'compare', 'schedule_created', 'schedule_run', 'todo_created', 'phone_paired', 'memory_graph'];
 const PROVIDERS = ['claude', 'openai', 'gemini', 'kimi'];
 const MCP_TOOLS = ['search_memory', 'read_session', 'read_note', 'list_projects'];
@@ -97,7 +99,7 @@ function bump(event, props = {}, { count = 1, minutes = 0, t = Date.now() } = {}
 
 /** Sayfa: açıldı (view) ya da açıkken geçen bir dakika (minute). device: Mac ya da bağlı telefon. */
 export function trackPage(page, { minute = false, phone = false, t } = {}) {
-  if (!PAGES.includes(page)) return;
+  if (!PAGES.includes(page) && !ADDON_PAGE.test(page)) return;
   bump('page_used', { page, device: phone ? 'phone' : 'mac' }, minute ? { count: 0, minutes: 1, t } : { t });
 }
 export function trackSession({ provider, mode, model, via = 'manual' }, t) {

@@ -353,6 +353,7 @@ const NAV = [
   { id: 'memory', label: 'Memory', icon: 'layers' },
   { id: 'artifacts', label: 'Artifacts', icon: 'artifact' }, // oturumların ürettiği sayfalar: claude.ai'de yayınlananlar ve yerel HTML (2026-12-01)
   { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
+  { id: 'addons', label: 'Add-ons', icon: 'puzzle' }, // kişinin ya da şirketin kendi sayfaları; açık olanlar altında (2026-12-03)
   { sep: 'Manage' },
   { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
   { id: 'guide', label: 'Guide', icon: 'book' }, // nasıl kullanılır (2026-11-29: menüye geldi, eskiden sadece Get started'dan açılıyordu)
@@ -365,16 +366,19 @@ function renderNav() {
   syncNavRail();
   const cur = state.war ? 'war' : state.route === 'project' ? 'projects' : state.route === 'session' ? 'warroom' : state.route; // Chat menüden kalktı (2026-12-01): oturumdayken My Sessions seçili
   const w = waitingCount();
-  $('#nav-items').innerHTML = NAV.map((n) => n.sep
+  // Açık eklentiler Add-ons'un hemen altında (kişi kartından menüden kaldırabilir)
+  const addons = addonList().filter((a) => addonInMenu(a.id)).map((a) => ({ id: a.id, label: a.name, addon: a }));
+  const items = NAV.flatMap((n) => (n.id === 'addons' ? [n, ...addons] : [n]));
+  $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
-    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}">${icon(n.icon)}<span class="nav-t">${n.label}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ' nav-addon' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
   // Telefon: My Sessions · Home · + · Plan · More (My Projects, Search, Settings More'da). Bekleyen sayısı My Sessions'ta.
   const tabs = [
     { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war' },
     { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
     { fab: true },
     { id: 'plan', label: 'Plan', icon: 'todo', on: cur === 'plan' },
-    { act: 'more', label: 'More', icon: 'menu', on: ['projects', 'memory', 'skills', 'guide', 'connections'].includes(cur) },
+    { act: 'more', label: 'More', icon: 'menu', on: ['projects', 'memory', 'skills', 'addons', 'guide', 'connections'].includes(cur) || isAddon(cur) },
   ];
   $('#tabbar').innerHTML = tabs.map((t) => t.fab
     ? '<button type="button" data-act="new-task" aria-label="New session"><span class="fab">' + icon('plus', 'lg') + '</span></button>'
@@ -382,7 +386,7 @@ function renderNav() {
 }
 
 // ---------- Yönlendirme ----------
-const ROUTES = ['home', 'project', 'projects', 'plan', 'grid', 'warroom', 'memory', 'artifacts', 'skills', 'connections', 'guide', 'session', 'compare'];
+const ROUTES = ['home', 'project', 'projects', 'plan', 'grid', 'warroom', 'memory', 'artifacts', 'skills', 'addons', 'connections', 'guide', 'session', 'compare'];
 function go(route, opts = {}) {
   if (state.route === 'home' && route !== 'home') hmLeft(); // "Since you left" için
   if (route !== 'memory') mmFlow.full = false;
@@ -405,10 +409,9 @@ function go(route, opts = {}) {
   }
   if (route === 'office' || route === 'overview') route = 'home'; // eski adresler (Office kaldırıldı, Overview'ın adı Home)
   if (route === 'days' || route === 'todo') route = 'plan'; // Days ve To-do sayfaları Plan'a katıldı
-  if (route === 'settings') { state.connTab = 'folders'; route = 'connections'; } // eski Settings sayfası: artık Settings → Folders
-  if (!ROUTES.includes(route)) route = 'home';
+  if (route === 'settings') { state.connTab = 'general'; route = 'connections'; } // eski Settings sayfası: artık Settings → General (projeler klasörü)
+  if (!ROUTES.includes(route) && !isAddon(route)) route = 'home';
   if (route !== 'session') stopStream();
-  if (route === 'grid' && state.route !== 'grid') state.beforeGrid = { route: state.route, session: state.sessionId, project: state.projectId };
   if (!FRAME_ROUTES.includes(route)) stopGridStream();
   if (route !== state.route || route !== 'warroom') wrClose();
   if (route !== 'warroom') wrFocus(false);
@@ -450,7 +453,7 @@ function render() {
   const act = document.activeElement;
   const focusId = act && v.contains(act) && act.id ? act.id : null;
   const sel = focusId && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
-  const page = ({ home: viewOverview, project: viewProject, projects: viewProjects, plan: viewPlan, grid: viewGrid, warroom: viewWarRoom, connections: viewConnections, guide: viewGuide, artifacts: viewArtifacts, memory: viewMemory, skills: viewSkills, compare: viewCompare }[state.route] || viewOverview)();
+  const page = isAddon(state.route) ? viewAddon(state.route) : ({ home: viewOverview, project: viewProject, projects: viewProjects, plan: viewPlan, grid: viewGrid, warroom: viewWarRoom, connections: viewConnections, guide: viewGuide, artifacts: viewArtifacts, memory: viewMemory, skills: viewSkills, addons: viewAddons, compare: viewCompare }[state.route] || viewOverview)();
   v.innerHTML = state.war && ['warroom', 'project', 'projects'].includes(state.route) ? warShell(page) : page;
   syncPills(v);
   if (state.route === 'office' && state.officeView === 'session') afterSessions();
@@ -463,6 +466,7 @@ function render() {
   if (state.route === 'compare') afterCompare();
   if (state.route === 'connections' && state.connTab === 'hosts') loadDevices();
   if (state.route === 'skills') afterSkills();
+  if (isAddon(state.route) && addonOn(state.route)) afterAddon(state.route);
   // Files: her çizimde (sekme açılınca ve 30 sn'lik yenilemede) diskten tazele
   if (state.route === 'memory') { if(libraryView==='conversations') loadArchive(); else { loadLibrary(); loadMemoryOverview(); } }
   v.scrollTop = y;
@@ -478,6 +482,7 @@ async function refresh() {
   $('#me-name').textContent = owner;
   $('#me-initials').textContent = owner.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toLocaleUpperCase()).join('');
   $('#me-host').textContent = state.data.hosts[0]?.name || '';
+  loadAddonClients(); // açık eklentilerin sayfaları (rozet ve canlı olaylar için; bir kez)
   baselineSeen(); // ilk kez görülen oturumlar (yeni bulunan dış oturumlar dahil) o anki haliyle görülmüş sayılır
   // 4'lü görünüm: bölmeler (iframe) baştan yüklenmesin, sadece üst çubukları tazelenir
   if (state.route === 'grid' && $('#panes')) { renderNav(); paintGridChrome(); }
@@ -928,11 +933,11 @@ function renderSessionPreviews() {
  */
 function previewGroup() {
   const pg = $('#s-preview'), el = $('#s-previews'); if (!pg || !el || !state.current) return;
-  const page = pv.sid === state.current.id && pv.files.length ? (pv.open && pv.file) || pv.files[0] : null;
+  const page = pv.sid === state.current.id && (pv.files.length || pv.links.length) ? (pv.open ? (pv.url ? pvUrlName(pv.url) : pv.file) : pv.last?.url ? pvUrlName(pv.last.url) : pv.files[0]) : null;
   const servers = sessionPreviews(state.current);
   if ((page ? 1 : 0) + servers.length < 2) { pg.hidden = !page; return; }
   pg.hidden = true;
-  el.innerHTML = `<details class="tb-menu"><summary class="tool-pill pv-pill${pv.open ? ' on' : ''}">${icon('globe', 'sm')}Previews · ${(page ? 1 : 0) + servers.length}${icon('down', 'sm')}</summary><div class="tb-list">
+  el.innerHTML = `<details class="tb-menu"><summary class="tool-pill pv-pill${pv.open && !pv.url ? ' on' : ''}">${icon('globe', 'sm')}Previews · ${(page ? 1 : 0) + servers.length}${icon('down', 'sm')}</summary><div class="tb-list">
     ${page ? `<button type="button" data-pg="open">${icon('file', 'sm')}${esc(base(page))}<small>page this session wrote</small></button>` : ''}
     ${servers.map((p) => (p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${icon('globe', 'sm')}${esc(p.name)}<small>:${p.port} · shared</small></a>`
     : `<button type="button" data-pv-open="${p.port}">${icon('globe', 'sm')}${esc(p.name)}<small>:${p.port} · share with your devices</small></button>`)).join('')}</div></details>`;
@@ -1012,6 +1017,8 @@ function setDraft(id, text) { if (!id) return; const keep = !!String(text || '')
 // Başka sekme ya da bölme taslak yazdıysa burada da güncel olsun
 window.addEventListener('storage', (e) => { if (e.key === 'aio-drafts') try { state.drafts = new Map(Object.entries(JSON.parse(e.newValue || '{}'))); } catch { /* bozuk */ } });
 state.railMore = 0; // Recent'e eklenen eski oturum sayısı (Show more)
+state.railTab = store.get('aio-rail-tab') === 'projects' ? 'projects' : 'recent'; // sağ listenin sekmesi: Recent | Projects (cihazda)
+state.railProj = null; // Projects sekmesinde içine girilen proje ('__none' = projesiz oturumlar)
 const saveSeen = () => store.set('aio-seen', JSON.stringify(state.seen));
 /** İlk açılışta (ya da ilk kez görülen oturumda) mevcut hal "görüldü" sayılır; sadece bundan sonraki değişiklikler okunmamış olur */
 function baselineSeen() {
@@ -1039,15 +1046,16 @@ window.addEventListener('storage', (e) => {
 /** Rafdaki oturumlar: seni bekleyenler (onay, hata, yeni cevap), çalışanlar, son kullanılanlar */
 function railGroups() {
   const cur = state.sessionId;
-  const recent = Date.now() - 6 * 3600 * 1000;
   const ss = (state.data?.sessions || []).filter((s) => !s.archived && (isCurrent(s) || s.id === cur));
   // Working: çalışanlar ve seni bekleyenler (onay, hata; "Needs you" rozetiyle en üstte). Yeni cevap gelenler Recent'te kalır.
   const working = ss.filter((s) => isWaiting(s) || s.live === 'running');
-  const rest = ss.filter((s) => !working.includes(s) && (s.id === cur || s.pinned || isUnread(s) || s.updated_at > recent));
   const byTime = (a, b) => b.updated_at - a.updated_at;
-  // Recent: son 6 saat + sabitlenenler + açık oturum (en fazla 12); "Show more" ile daha eskiler 10'ar 10'ar eklenir
-  const recentList = rest.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || byTime(a, b)).slice(0, 12);
-  const older = ss.filter((s) => !working.includes(s) && !recentList.includes(s)).sort(byTime);
+  // Recent: hep son 10 (sabitlenenler önde) + açık oturum; "Show more" ile daha eskiler 10'ar 10'ar eklenir
+  const rest = ss.filter((s) => !working.includes(s)).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || byTime(a, b));
+  const recentList = rest.slice(0, 10);
+  const open = rest.find((s) => s.id === cur);
+  if (open && !recentList.includes(open)) recentList.push(open);
+  const older = rest.filter((s) => !recentList.includes(s)).sort(byTime);
   const urgency = (s) => (s.live === 'waiting' ? 0 : isWaiting(s) ? 1 : 2);
   return [
     { key: 'working', title: 'Working', list: working.sort((a, b) => urgency(a) - urgency(b) || byTime(a, b)) },
@@ -1065,19 +1073,52 @@ function railState(s) {
 /** Listenin üstü (bir kez çizilir; yazarken liste yenilense de kutu kaybolmaz): New session ve arama (oturum ya da proje adı) */
 function railTop() {
   return `<button class="btn sm rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
+    <div class="rail-tabs" id="rail-tabs" role="tablist"></div>
     <label class="rail-find">${icon('search', 'sm')}<input id="rail-q" type="search" placeholder="Search sessions or projects" value="${esc(state.railQ || '')}" aria-label="Search sessions or projects" autocomplete="off"></label>
     <div id="rail-list"></div>`;
 }
-function railRow(s) {
+function railRow(s, noProj = false) {
   const [cls, label] = railState(s);
-  const p = project(s.project_id);
+  const p = noProj ? null : project(s.project_id);
   return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--dim)'}">
       ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}${esc(label)}${p ? ` · ${esc(p.name)}` : ''}${originName(s) ? ` · ${esc(originName(s))}` : ''}</small></span></button>`;
 }
+const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
+function railTabs() {
+  const n = wrProjectKeys().length;
+  const tab = (k, label, extra = '') => `<button class="${state.railTab === k ? 'on' : ''}" type="button" role="tab" aria-selected="${state.railTab === k}" data-act="rail-tab" data-id="${k}">${label}${extra}</button>`;
+  return tab('recent', 'Recent') + tab('projects', 'Projects', n ? ` <span class="n">${n}</span>` : '');
+}
+/** Projects sekmesi: önce projeler (sayı, son hareket, bekleyen/çalışan rozeti); tıklayınca o projenin oturumları, geri ile projelere */
+function railProjects() {
+  const q = railFold((state.railQ || '').trim());
+  const ss = wrSessions();
+  const byTime = (a, b) => b.updated_at - a.updated_at;
+  const pname = (k) => (k === '__none' ? 'No project' : project(k)?.name || '');
+  const logo = (k) => pjLogo(k === '__none' ? null : project(k), 'war-logo');
+  const k = state.railProj;
+  if (k != null && (k === '__none' || project(k))) {
+    const list = wrInProject(ss, k).filter((s) => !q || railFold(`${s.title} ${originName(s)}`).includes(q)).sort(byTime);
+    const head = `<div class="rail-crumb"><button class="btn icon sm" type="button" data-act="rail-out" title="All projects" aria-label="All projects">${icon('back', 'sm')}</button>${logo(k)}<b title="${esc(pname(k))}">${esc(pname(k))}</b>${k !== '__none' ? `<button class="btn icon sm" type="button" data-openproject="${esc(k)}" title="Open the project page" aria-label="Open the project page">${icon('ext', 'sm')}</button>` : ''}</div>`;
+    const empty = q ? '<p class="rail-empty">No session matches.</p>'
+      : `<p class="rail-empty">No sessions yet.</p>${k !== '__none' ? `<button class="btn sm" type="button" data-act="new-in-project" data-id="${esc(k)}">${icon('plus', 'sm')}New session here</button>` : ''}`;
+    return head + (list.length ? list.map((s) => railRow(s, true)).join('') : empty);
+  }
+  const rows = wrProjectKeys().map((key) => {
+    const list = wrInProject(ss, key).sort(byTime);
+    if (q && !railFold(pname(key)).includes(q) && !list.some((s) => railFold(s.title).includes(q))) return '';
+    const w = list.filter(isWaiting).length, r = list.filter((s) => s.live === 'running').length, u = list.filter(isUnread).length;
+    const pill = w ? `<span class="rail-pill w">${w} needs you</span>` : r ? `<span class="rail-pill r">${r} working</span>` : u ? `<span class="rail-pill u">${u} new</span>` : '';
+    const sub = list.length ? `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${ago(list[0].updated_at)}` : 'No sessions yet';
+    return `<button class="rail-item rail-proj" type="button" data-act="rail-in" data-id="${esc(key)}" title="${esc(pname(key))}">${logo(key)}<span class="rail-text"><b>${esc(pname(key))}</b><small>${sub}</small></span>${pill}<span class="rail-chev">›</span></button>`;
+  }).join('');
+  return rows || `<p class="rail-empty">${q ? 'No project matches.' : 'No projects yet.'}</p>`;
+}
 function railBody() {
+  if (state.railTab === 'projects') return railProjects();
   // Ctrl+1…9 kısayolları çalışmaya devam eder; numaralar rafta yazmaz (kullanıcı kararı 2026-10-27)
   // Arama: bütün (arşivlenmemiş) oturumlarda, oturum ya da proje adında; tek liste
-  const fold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
+  const fold = railFold;
   const q = fold((state.railQ || '').trim());
   if (q) {
     const hits = (state.data?.sessions || []).filter((s) => !s.archived && fold(`${s.title} ${project(s.project_id)?.name || ''} ${originName(s)}`).includes(q))
@@ -1095,7 +1136,7 @@ function stripBody() {
 }
 function paintRail() {
   if (state.route !== 'session') return;
-  const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
+  const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-tabs').innerHTML = railTabs(); $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
   const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
 }
 function switchSession(id) {
@@ -1145,7 +1186,6 @@ function viewGrid() {
   if (!state.grid.slice(0, state.gridN).some((id) => gridSession(id))) fillGrid();
   return `<div class="grid-page wr navy wr-gridpage">
     <div class="grid-head wr-head">
-      <button class="btn sm icon ghost" type="button" data-act="grid-exit" aria-label="Exit grid" title="Exit grid">${icon('back', 'sm')}</button>
       <div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1>Grid</h1><small>${state.gridN} sessions side by side</small></div></div>
       <div class="seg" role="group" aria-label="Panes">${[2, 4].map((n) => `<button type="button" class="${state.gridN === n ? 'on' : ''}" data-gridn="${n}" aria-pressed="${state.gridN === n}">${n}</button>`).join('')}</div>
       <span class="spacer"></span>
@@ -1687,9 +1727,9 @@ function pjCards() {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-pjgo]'); if (!b || e.target.closest('[data-wrpop]')) return; e.preventDefault(); e.stopPropagation(); wrOpen(b.dataset.pjgo); }, true);
 document.addEventListener('input', (e) => { if (e.target.id === 'pj-q') { state.pjQ = e.target.value; paintProjects(); } });
-// ---------- Proje sayfası (#project-<id>): başlıkta klasör, Open in, Run, ⋯; sekmeler Sessions · Plan · Files & memory · Artifacts ----------
+// ---------- Proje sayfası (#project-<id>): başlıkta klasör, Open in, Run, ⋯; sekmeler Sessions · Plan · Skills · Files & memory · Artifacts ----------
 state.projTab = 'sessions';
-const PJ_TABS = [['sessions', 'Sessions'], ['plan', 'Plan'], ['files', 'Files & memory'], ['art', 'Artifacts']];
+const PJ_TABS = [['sessions', 'Sessions'], ['plan', 'Plan'], ['skills', 'Skills'], ['files', 'Files & memory'], ['art', 'Artifacts']];
 const projOn = (pid) => state.route === 'project' && state.projectId === pid;
 function viewProject() {
   const id = state.projectId, none = id === '__none', p = project(id);
@@ -1699,8 +1739,8 @@ function viewProject() {
   const active = ss.filter((s) => !s.archived), archived = ss.filter((s) => s.archived);
   if (none || !PJ_TABS.some(([k]) => k === state.projTab)) state.projTab = 'sessions';
   const tab = state.projTab, dir = p?.home?.path || '';
-  if (p) { loadLater(); loadSchedules(); if (!state.artifacts) loadArtifacts(); }
-  const cnt = p ? { sessions: active.length, plan: laterItems().filter((x) => x.project_id === id).length + (state.schedules || []).filter((x) => x.project_id === id).length, art: (state.artifacts?.items || []).filter((a) => a.session?.project === id).length } : {};
+  if (p) { loadLater(); loadSchedules(); if (!state.artifacts) loadArtifacts(); if (!state.skills) loadSkills().then(() => { if (projOn(id)) render(); }); }
+  const cnt = p ? { sessions: active.length, plan: laterItems().filter((x) => x.project_id === id).length + (state.schedules || []).filter((x) => x.project_id === id).length, skills: (state.skills || []).filter((it) => it.scope === id).length, art: (state.artifacts?.items || []).filter((a) => a.session?.project === id).length } : {};
   const openIn = dir ? `<details class="tb-menu"><summary class="btn sm ghost" title="Open ${esc(home(dir))}">${icon('ext', 'sm')}<span>Open in</span></summary><div class="tb-list">
       <button type="button" data-openin="vscode" data-path="${esc(dir)}">${icon('code', 'sm')}VS Code</button>
       <button type="button" data-openin="terminal" data-path="${esc(dir)}">${icon('terminal', 'sm')}Terminal</button>
@@ -1744,6 +1784,7 @@ function projSessions(id, p, active, archived) {
 function wrProjSide(pid) {
   const p = project(pid); if (!p) return '';
   if (state.projTab === 'plan') return projPlan(pid);
+  if (state.projTab === 'skills') return projSkills(pid);
   if (state.projTab === 'files') return projFiles(pid);
   if (state.projTab === 'art') return projArt(pid);
   return `<div id="wr-runbox">${runBox(pid)}</div>${laterBox(pid)}${schBox(pid)}${artBox(pid)}`;
@@ -2396,7 +2437,7 @@ const SCH_TEMPLATES = [
 function schTemplate(i) {
   const t = SCH_TEMPLATES[i], accounts = (state.data?.accounts || []).filter((a) => a.enabled);
   if (!t) return;
-  if (!accounts.length) { toast('Add an account first (Settings → Model Accounts)', false); return; }
+  if (!accounts.length) { toast('Add an account first (Settings → Accounts)', false); return; }
   const first = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0]).id;
   schFlow = { id: null, name: t.name, prompt: t.prompt, project: '', cwd: '', cwdTouched: false, account: first, model: null, mode: 'agent', perm: 'readonly',
     kind: t.kind, time: t.time, days: t.days || [1], every: 6, cron: '0 9 * * 1-5', missed: 'run', notify: 'needs', enabled: true, prev: null };
@@ -2628,7 +2669,7 @@ function hmProjects(ss) {
   const q = (state.hmProjQ || '').trim().toLocaleLowerCase('tr').replace(/ı/g, 'i');
   const all = (state.data.projects || []).filter((p) => !state.data.archivedProjects?.some((a) => a.id === p.id)).sort((a, b) => (by.get(b.id)?.last || 0) - (by.get(a.id)?.last || 0));
   const hits = q ? all.filter((p) => p.name.toLocaleLowerCase('tr').replace(/ı/g, 'i').includes(q)) : all;
-  const SHOW = 6, open = state.hmProjOpen || q;
+  const SHOW = state.hmProjCols || 6, open = state.hmProjOpen || q; // kapalıyken tek sıra: ekrana sığan kart sayısı (hmFitProjects)
   const ps = open ? hits : hits.slice(0, SHOW);
   if (!hits.length) return `<p class="ov2-empty">No project matches “${esc(state.hmProjQ)}”.</p>`;
   const more = !q && all.length > SHOW ? `<button class="hm-pmore${state.hmProjOpen ? ' open' : ''}" type="button" data-hmprojopen>${state.hmProjOpen ? 'Show less' : `Show all ${all.length} projects`}${icon('down', 'sm')}</button>` : '';
@@ -2645,6 +2686,13 @@ function hmProjects(ss) {
   }).join('')}</div>${more}`;
 }
 function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
+/** Satıra kaç kart sığıyor (auto-fill boş sütunları da sayar); değiştiyse şerit o kadar kartla yeniden çizilir */
+function hmFitProjects() {
+  const g = $('#hm-projs .hm-projs'); if (!g) return;
+  const n = getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length;
+  const cols = n < 3 ? 6 : n; // telefon ve dar ekran: alt alta 6 kart (eskisi gibi)
+  if (n && cols !== state.hmProjCols) { state.hmProjCols = cols; hmPaintProjects(); }
+}
 /** Continue: son oturumlar, projeye göre süzgeç (state.hmProj); altta son 14 gündeki diğerleri */
 state.hmProj = 'all';
 function hmContinueHTML(ss) {
@@ -2679,7 +2727,7 @@ function hmComposerHTML() {
   const a = acct(draft.accts[0]), p = a.provider, agent = draft.mode === 'agent';
   const models = state.models?.[a.id];
   if (!models) getModels(a.id).then(() => hmPaintComposer());
-  // Proje seçiliyse projenin klasörü; "No project"ta varsayılan klasör (Settings → Folders'taki projeler klasörü, yoksa ev klasörü)
+  // Proje seçiliyse projenin klasörü; "No project"ta varsayılan klasör (Settings → General'taki projeler klasörü, yoksa ev klasörü)
   if (agent && !draft.cwdTouched) draft.cwd = home(draft.project ? suggestedFolder(draft.project).path : workDir() || '~');
   const pr = project(draft.project);
   return `<section class="panel hm-new" id="home-new">
@@ -2858,7 +2906,7 @@ function ovFitProjects() {
   btn.hidden = cards.length <= limit;
   btn.textContent = state.ovProjAll ? 'Show fewer' : `Show ${cards.length - limit} more`;
 }
-function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); }
+function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); hmFitProjects(); }
 
 // ---------- Home → Tokens: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); önbellekten okunan ayrı, çubuklar yeni girdi + çıktı ----------
 const ovTok = () => store.get('aio-ov-chart') === 'tokens';
@@ -2914,7 +2962,7 @@ document.addEventListener('click', (e) => {
   store.set('aio-ov-chart', b.dataset.ovchart);
   render();
 });
-window.addEventListener('resize', () => { if (state.route === 'home') { ovCharts(); ovFitProjects(); } });
+window.addEventListener('resize', () => { if (state.route === 'home') { ovCharts(); ovFitProjects(); hmFitProjects(); } });
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-ovwr], [data-ovall], [data-projmore]');
   if (!t) return;
@@ -3700,64 +3748,295 @@ async function sendMessage({ now = false } = {}) {
 }
 
 // ---------- Settings (model hesapları, hostlar, cihazlar, klasörler) ----------
+// ---------- Eklentiler: kişinin ya da şirketin kendi sayfaları (sunucu: server/addons.js) ----------
+// Kod AI Office'te durmaz: bir git reposunda ya da bu Mac'teki bir klasörde. Settings → Add-ons'tan kaynak eklenir, eklenti açılır.
+// Açık eklentinin sayfası (page.js) giriş anahtarıyla alınır ve modül olarak yüklenir; window.AIO eklentinin kullanabileceği araçlar.
+const addonList = () => state.data?.addons?.addons || [];
+const addonSources = () => state.data?.addons?.sources || [];
+const addonMeta = (id) => addonList().find((a) => a.id === id);
+const addonOn = (id) => addonMeta(id)?.on === true;
+const isAddon = (route) => !!addonMeta(route)?.page;
+const addonIcon = (a, cls = '') => (a?.icon ? `<svg class="svg ${cls}" viewBox="0 0 24 24" aria-hidden="true">${a.icon}</svg>` : icon('puzzle', cls));
+// Menüde: sabitlenen (pin) açık eklentiler (cihazda; ADIN sürümüyle aynı anahtar, geçişte sabitlenenler kalır). Sabitlenmeyen Add-ons sayfasındaki Open ile açılır.
+const addonPins = () => { try { const v = JSON.parse(store.get('aio-addon-pins') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const addonInMenu = (id) => addonOn(id) && !!addonMeta(id)?.page && addonPins().includes(id);
+const addonMods = {}; // id → { mod, failed }
+const addonBadge = (id) => { try { return Number(addonMods[id]?.mod?.badge?.()) || 0; } catch { return 0; } };
+/** Açık eklentinin sayfasını yükle (bir kez; güncellemeden sonra sayfa yenilenince yeni hali) */
+async function loadAddonClient(id) {
+  if (addonMods[id]) return addonMods[id];
+  const slot = (addonMods[id] = { mod: null, failed: null, loading: true });
+  try {
+    const r = await api(`/api/addons/${id}/client`);
+    if (r.style) { const st = document.createElement('style'); st.dataset.addon = id; st.textContent = r.style; document.head.append(st); }
+    if (r.page) {
+      const url = URL.createObjectURL(new Blob([r.page], { type: 'text/javascript' }));
+      try { slot.mod = (await import(url)).default || {}; } finally { URL.revokeObjectURL(url); }
+    } else slot.mod = {};
+  } catch (e) { slot.failed = e.message; console.error(`add-on ${id}:`, e); }
+  slot.loading = false;
+  return slot;
+}
+/** Açılışta ve listede değişiklik olunca: açık eklentilerin sayfaları (rozet ve canlı olaylar için) */
+function loadAddonClients() {
+  for (const a of addonList()) if (a.on && a.page && !addonMods[a.id]) loadAddonClient(a.id).then(() => { if (state.route === a.id) render(); else renderNav(); });
+}
+function viewAddon(id) {
+  const a = addonMeta(id), slot = addonMods[id];
+  if (!a?.on) return viewAddonOff(a);
+  if (!slot || slot.loading) { if (!slot) loadAddonClient(id).then(() => { if (state.route === id) render(); }); return '<div class="page"><div class="loading">Loading…</div></div>'; }
+  if (slot.failed || typeof slot.mod?.view !== 'function') {
+    return `<div class="page"><div class="page-head"><div><h1>${esc(a.name)}</h1></div></div><section class="panel panel-pad addon-off"><p>This add-on's page did not load${slot.failed ? `: ${esc(slot.failed)}` : ''}.</p></section></div>`;
+  }
+  try { return slot.mod.view(); } catch (e) { console.error(e); return `<div class="page"><section class="panel panel-pad addon-off"><p>${esc(a.name)} failed: ${esc(e.message)}</p></section></div>`; }
+}
+function afterAddon(id) { try { addonMods[id]?.mod?.after?.(); } catch (e) { console.error(e); } }
+function viewAddonOff(a) {
+  return `<div class="page"><div class="page-head"><div><h1>${esc(a?.name || 'Add-on')}</h1>${a?.description ? `<p>${esc(a.description)}</p>` : ''}</div></div>
+    <section class="panel panel-pad addon-off"><p>${esc(a?.name || 'This add-on')} is an add-on and it is off on this Mac.</p>
+      <button class="btn primary" type="button" data-ao="open">${icon('puzzle', 'sm')}Turn it on in Add-ons</button></section></div>`;
+}
+
+// Eklentinin kullanabileceği araçlar (sürüm: api). Eklentiler bunların dışındaki iç adlara dayanmamalı.
+// Uygulama başlarken kurulur (dosyanın sonundaki tanımlar o zaman hazır); eklenti sayfaları ondan sonra yüklenir.
+const exposeAddonApi = () => { window.AIO = Object.freeze({
+  api: 1, call: (p, o) => api(p, o), esc, icon, toast, go, store, $, home, ago, render, renderNav,
+  get state() { return state; },
+  openSheet, closeSheet, sheetHead, browseBtn, provChip, getModels, modelOptions, syncPills, CODEX_SANDBOX, PERM_MODES,
+  /** Yeni oturum penceresi, dolu: { project, cwd, title, text } (mesaj gönderilmez, kişi Start'a basar) */
+  newSession(o = {}) {
+    saveDraft();
+    Object.assign(draft, { project: o.project || '', mode: 'agent', cwd: o.cwd || '', cwdTouched: !!o.cwd, title: String(o.title || '').slice(0, 120), text: o.text || '' });
+    closeSheet(); sheetNew();
+  },
+}); };
+
+// ---------- Add-ons sayfası (menüde Skills'in altında) ----------
+const aoUi = { check: {}, upd: {}, busy: false, input: '', kind: 'git' }; // check: eklenti → erişim; upd: kaynak → güncelleme bilgisi
+function viewAddons() {
+  const src = addonSources(), list = addonList(), on = list.filter((a) => a.on).length;
+  return `<div class="wr navy wr-addonspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('puzzle')}</span><div><h1>Add-ons</h1><small class="hide-mobile">Pages you or your team write, kept in your own repository.</small></div></div>
+    ${list.length ? `<span class="wr-acts"><span class="dim ao-count">${on} of ${list.length} on</span></span>` : ''}</header>
+    <div class="ao-page">${src.length ? addonsBody() : addonsEmpty()}</div></div>`;
+}
+/** Hiç kaynak yokken: ne işe yaradığı, üç örnek, üç adım ve ekleme kutusu (Okyanus tonlarında) */
+function addonsEmpty() {
+  // Ne yapabildiği (hazır eklenti gibi görünmesin: üründe hazır eklenti yok)
+  const ex = [
+    ['panes', '#0284c7', 'Its own page in the menu', 'Whatever your team needs to see every day, next to your sessions and projects.'],
+    ['shield', '#06b6d4', 'Runs with your access', 'It reads your systems with the git and cloud sign-ins already on this Mac. Nothing passes through us.'],
+    ['sparkles', '#14b8a6', 'Hands work to an agent', 'A button can open a session with the context filled in. Nothing runs until you press Start.'],
+  ];
+  const steps = [['Add a source', 'A git repository your team shares, or a folder on this Mac.'], ['Turn on what you need', 'Each add-on starts off and checks your access first.'],
+    ['Pin it to the menu', 'Press the pin on its card. Only pinned add-ons show in the menu.'], ['Open it from the menu', 'It sits under Add-ons, next to your other pages.']];
+  return `<section class="ao-hero">
+      <div class="ao-hero-t"><span class="ao-hero-ic">${icon('puzzle', 'lg')}</span>
+        <div><h2>Bring your team's own tools into AI Office</h2><p>Add-ons are pages you or your team write: a dashboard, a report, a checklist. Their code lives in your repository, not in AI Office, and they run with your own access on this Mac.</p></div></div>
+      ${addonForm(true)}
+    </section>
+    <div class="ao-ex">${ex.map(([ic, c, t, d]) => `<div class="ao-ex-card" style="--c:${c}"><span class="hm-ico">${icon(ic)}</span><b>${t}</b><p>${d}</p></div>`).join('')}</div>
+    <section class="panel ao-steps">
+      <div class="ao-steps-h"><h3>How it works</h3><p class="muted">Writing one is a folder with <code>addon.json</code>, a page and an optional server part. See <b>Add-ons</b> in AI Office's README.</p></div>
+      <ol>${steps.map(([t, d], i) => `<li><span class="ao-n">${i + 1}</span><b>${t}</b><small>${d}</small></li>`).join('')}</ol></section>`;
+}
+function addonsBody() {
+  const src = addonSources(), list = addonList();
+  const form = addonForm(false);
+  const srcRows = src.map((s) => {
+    const u = aoUi.upd[s.id];
+    const n = list.filter((a) => a.source === s.id).length;
+    const status = u?.busy ? `${icon('refresh', 'sm')}Checking…` : u?.error ? `<span class="bad">${esc(u.error)}</span>`
+      : u?.update ? `<b>New version: ${esc(u.latest)}</b>` : u ? `Up to date${u.current ? ` · ${esc(u.current)}` : ''}` : s.ref ? esc(s.ref) : s.sha ? esc(s.sha) : '';
+    return `<div class="addon-src">
+      <span class="addon-src-ic">${icon(s.kind === 'git' ? 'branch' : 'folder', 'sm')}</span>
+      <div class="addon-src-t"><b>${esc(s.url || s.path)}</b><small>${s.kind === 'git' ? 'Git' : 'Folder'} · ${n} add-on${n === 1 ? '' : 's'}${status ? ` · ${status}` : ''}</small></div>
+      ${s.kind === 'git' ? (u?.update ? `<button class="btn sm primary" type="button" data-ao="update" data-id="${s.id}">Review update</button>` : `<button class="btn sm ghost" type="button" data-ao="check-upd" data-id="${s.id}" ${u?.busy ? 'disabled' : ''}>Check for updates</button>`) : ''}
+      <button class="btn sm icon ghost" type="button" data-ao="remove-src" data-id="${s.id}" title="Remove this source" aria-label="Remove this source">${icon('x', 'sm')}</button>
+    </div>`;
+  }).join('');
+  return `${list.length ? `<div class="addons-grid">${list.map(addonCard).join('')}</div>` : ''}
+    <section class="panel panel-pad addons-sources"><h3>Sources</h3>${srcRows ? `<div class="addon-src-list">${srcRows}</div>` : ''}${form}</section>`;
+}
+/** Kaynak ekleme: önce türü seç (git ya da klasör), ona göre örnek, açıklama ve klasör seçici. Sunucu yine adrese bakıp türü kendisi anlar. */
+function addonForm(big) {
+  const git = aoUi.kind !== 'folder';
+  const ex = git ? ['ssh://git@github.com/team/addons.git', 'https://github.com/team/addons.git'] : ['~/work/addons'];
+  return `<div class="ao-add${big ? ' big' : ''}">
+    <div class="ao-kind" role="radiogroup" aria-label="Where are the add-ons?">
+      <button type="button" class="${git ? 'on' : ''}" role="radio" aria-checked="${git}" data-ao="kind" data-v="git">${icon('branch', 'sm')}<span><b>Git repository</b><small>Your team shares it</small></span></button>
+      <button type="button" class="${git ? '' : 'on'}" role="radio" aria-checked="${!git}" data-ao="kind" data-v="folder">${icon('folder', 'sm')}<span><b>Folder on this Mac</b><small>While you write one</small></span></button>
+    </div>
+    <form class="addon-src-form" id="ao-src-form">
+      <input class="input" id="ao-src" placeholder="${git ? 'Paste the address you use with git clone' : 'Pick a folder or type its path, like ~/work/addons'}" value="${esc(aoUi.input)}" autocomplete="off" spellcheck="false" aria-label="${git ? 'Git address' : 'Folder'}">
+      ${git ? '' : browseBtn('ao-src')}
+      <button class="btn primary" type="submit" ${aoUi.busy ? 'disabled' : ''}>${icon('plus', 'sm')}${aoUi.busy ? (git ? 'Cloning…' : 'Adding…') : 'Add source'}</button></form>
+    <div class="ao-eg"><span>${git ? 'For example' : 'Like'}</span>${ex.map((x) => `<button type="button" class="ao-chip" data-ao="example" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <p class="muted addon-src-hint">${git
+      ? 'AI Office clones it with your own git access, the same as running <code>git clone</code> in Terminal. New versions are shown to you, never taken on their own.'
+      : 'A folder that holds add-on folders (each with an <code>addon.json</code>). It is read in place, so your changes show up after a reload. Handy while you write an add-on.'}</p>
+  </div>`;
+}
+function addonCard(a) {
+  const c = aoUi.check[a.id];
+  const badge = a.on && addonBadge(a.id) ? `<span class="count">${addonBadge(a.id)}</span>` : '';
+  const line = c?.busy ? `<div class="addon-check">${icon('refresh', 'sm')}Checking access…</div>`
+    : c ? `<div class="addon-check ${c.ok ? 'ok' : 'bad'}"><span class="dot"></span>${esc(c.detail || (c.ok ? 'OK' : 'No access'))}${!c.ok && c.failedOn ? ` <button class="btn sm ghost" type="button" data-ao="force" data-id="${a.id}">Turn on anyway</button>` : ''}</div>` : '';
+  const inMenu = addonInMenu(a.id);
+  return `<section class="panel addon-box ${a.on ? 'on' : ''}">
+    <div class="addon-top"><span class="addon-ic">${addonIcon(a, 'lg')}</span>
+      <div class="addon-name"><b>${esc(a.name)}${badge}</b><span class="addon-state"><span class="dot"></span>${a.on ? 'On' : 'Off'}${a.version ? ` · ${esc(a.version)}` : ''}</span></div>
+      ${a.on && a.page ? `<button class="btn sm icon ghost addon-pin${inMenu ? ' on' : ''}" type="button" data-ao="menu" data-id="${a.id}" aria-pressed="${inMenu}" title="${inMenu ? 'Remove from the menu' : 'Pin to the menu'}" aria-label="${inMenu ? 'Remove from the menu' : 'Pin to the menu'}">${icon('pin', 'sm')}</button>` : ''}
+      <label class="toggle" title="${a.on ? 'Turn off' : 'Turn on'}"><input type="checkbox" data-ao-toggle="${a.id}" ${a.on ? 'checked' : ''} ${c?.busy || (a.error && !a.on) ? 'disabled' : ''} aria-label="${esc(a.name)} on"><i></i></label></div>
+    ${a.description ? `<p class="addon-d">${esc(a.description)}</p>` : ''}
+    ${a.needs ? `<p class="addon-needs">Needs: ${esc(a.needs)}</p>` : ''}
+    ${a.error ? `<div class="addon-check bad"><span class="dot"></span>${esc(a.error)}</div>` : line}
+    <div class="addon-foot">
+      ${a.check || !a.on ? `<button class="btn sm ghost" type="button" data-ao="check" data-id="${a.id}" ${c?.busy || a.error ? 'disabled' : ''}>${icon('shield', 'sm')}Check access</button>` : ''}
+      <span class="spacer"></span>
+      ${a.on && a.page ? `<button class="btn sm primary" type="button" data-go="${a.id}" aria-label="Open ${esc(a.name)}">Open</button>` : ''}
+    </div>
+  </section>`;
+}
+const aoSet = (r) => { if (r?.addons && r.sources) state.data.addons = { addons: r.addons, sources: r.sources }; };
+async function aoToggle(id, on, force = false) {
+  const a = addonMeta(id);
+  aoUi.check[id] = { busy: true }; render();
+  try {
+    const r = await api(`/api/addons/${id}`, { method: 'POST', body: { on, force } });
+    aoSet(r);
+    if (r.access) aoUi.check[id] = { ...r.access, failedOn: !r.access.ok }; else delete aoUi.check[id];
+    if (addonOn(id) === on) {
+      if (on && a.page && !addonPins().includes(id)) toast(`${a.name} is on. Pin it to see it in the menu.`, true, { label: 'Pin', fn: () => { store.set('aio-addon-pins', JSON.stringify([...addonPins(), id])); render(); } });
+      else toast(on ? `${a.name} is on` : `${a.name} is off`, true, on && a.page ? { label: 'Open', fn: () => go(id) } : null);
+    }
+    if (on) loadAddonClients();
+  } catch (e) { delete aoUi.check[id]; toast(e.message, false); }
+  render();
+}
+async function aoUpdateSheet(id) {
+  const s = addonSources().find((x) => x.id === id), u = aoUi.upd[id];
+  if (!s || !u?.update) return;
+  openSheet(`${sheetHead('Update add-ons', esc(s.url || s.path))}
+    <div class="sheet-body">
+      <p>From <b>${esc(u.current || '—')}</b> to <b>${esc(u.latest)}</b>. Add-ons run code on this Mac: take the update only from a source you trust.</p>
+      ${u.log?.length ? `<div class="field">Changes<pre class="addon-diff">${esc(u.log.join('\n'))}</pre></div>` : ''}
+      ${u.files?.length ? `<div class="field">Files<pre class="addon-diff">${esc(u.files.join('\n'))}</pre></div>` : ''}
+      <div class="sheet-acts"><button class="btn" type="button" data-close>Not now</button><button class="btn primary" type="button" data-ao="update-go" data-id="${id}">Update</button></div>
+    </div>`, { wide: true });
+}
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'ao-src-form') return;
+  e.preventDefault();
+  const v = $('#ao-src').value.trim();
+  if (!v) return;
+  aoUi.input = v; aoUi.busy = true; render();
+  try { aoSet(await api('/api/addons/sources', { method: 'POST', body: { source: v } })); aoUi.input = ''; toast('Source added. Turn on the add-ons you want.'); }
+  catch (er) { toast(er.message, false); }
+  aoUi.busy = false; render();
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'ao-src') aoUi.input = e.target.value; }); // yeniden çizimde yazılan kaybolmasın
+document.addEventListener('change', (e) => {
+  const t = e.target.closest?.('[data-ao-toggle]');
+  if (t) { t.disabled = true; aoToggle(t.dataset.aoToggle, t.checked); }
+});
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-ao]');
+  if (!t || t.disabled) return;
+  e.preventDefault();
+  const id = t.dataset.id;
+  switch (t.dataset.ao) {
+    case 'open': go('addons'); break;
+    case 'example': { const i = $('#ao-src'); if (i) { i.value = t.dataset.v; aoUi.input = t.dataset.v; i.focus(); i.select(); } break; }
+    case 'kind': if (aoUi.kind !== t.dataset.v) { aoUi.kind = t.dataset.v; aoUi.input = ''; render(); $('#ao-src')?.focus(); } break;
+    case 'force': aoToggle(id, true, true); break;
+    case 'menu': {
+      const pins = addonPins(), pin = !pins.includes(id);
+      store.set('aio-addon-pins', JSON.stringify(pin ? [...pins, id] : pins.filter((x) => x !== id)));
+      render(); toast(pin ? `${addonMeta(id)?.name} is in the menu` : 'Removed from the menu');
+      break;
+    }
+    case 'check':
+      aoUi.check[id] = { busy: true }; render();
+      try { aoUi.check[id] = await api(`/api/addons/${id}/check`); } catch (er) { aoUi.check[id] = { ok: false, detail: er.message }; }
+      render(); break;
+    case 'check-upd':
+      aoUi.upd[id] = { busy: true }; render();
+      try { aoUi.upd[id] = await api(`/api/addons/sources/${id}/check`, { method: 'POST' }); } catch (er) { aoUi.upd[id] = { error: er.message }; }
+      render(); break;
+    case 'update': aoUpdateSheet(id); break;
+    case 'update-go':
+      t.disabled = true;
+      try {
+        const r = await api(`/api/addons/sources/${id}/update`, { method: 'POST' });
+        aoSet(r); delete aoUi.upd[id]; closeSheet();
+        toast(r.restart ? 'Updated. Restart AI Office (ai-office restart) and reload this page to use the new version.' : 'Updated. Reload this page to use the new version.');
+      } catch (er) { t.disabled = false; toast(er.message, false); }
+      render(); break;
+    case 'remove-src': {
+      const s = addonSources().find((x) => x.id === id);
+      if (!confirm(`Remove ${s?.url || s?.path}? Its add-ons turn off. Their settings stay, in case you add it again.`)) return;
+      try { aoSet(await api(`/api/addons/sources/${id}`, { method: 'DELETE' })); toast('Source removed'); } catch (er) { toast(er.message, false); }
+      render(); break;
+    }
+    default: break;
+  }
+});
+
+// Settings (2026-12-03, taslak aioffice-settings.html): solda bölümler, sağda okunur genişlikte içerik. Eski Folders + Appearance → General.
+const CONN_SECS = [['accounts', 'key', '#0284c7', 'Accounts'], ['hosts', 'phone', '#06b6d4', 'Devices'], ['general', 'sliders', '#14b8a6', 'General'], ['security', 'shield', '#6366f1', 'Privacy & security']];
+const ACCT_EMPTY = { claude: 'Sign in with a Claude subscription or add an Anthropic API key to use Claude chat and Claude Code.', openai: 'Sign in with your ChatGPT subscription to use ChatGPT chat and Codex.',
+  gemini: 'Add a Gemini API key to use Gemini chat and Gemini CLI. Google sign-in comes later.', kimi: 'Add a Kimi account to use Kimi chat and Kimi Code: sign in with a Kimi plan that includes Kimi Code, or add a Kimi Platform API key.' };
 function viewConnections() {
   const d = state.data;
   if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
-  const t = state.connTab;
-  return `<div class="page">
-    <div class="page-head"><div><h1>Settings</h1><p>Model accounts, the machines and phones you use, and where your projects live.</p></div><span class="spacer"></span>
-      ${t === 'accounts' ? `<button class="btn primary" type="button" data-act="add-account">${icon('plus', 'sm')}Add account</button>` : ''}
-      ${t === 'hosts' ? `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button>` : ''}
-    </div>
-    <div class="seg conn-seg" role="tablist">
-      <button type="button" class="${t === 'accounts' ? 'on' : ''}" data-ctab="accounts"><span class="lbl-l">Model Accounts</span><span class="lbl-s">Accounts</span> <span class="dim num">${d.accounts.length}</span></button>
-      <button type="button" class="${t === 'hosts' ? 'on' : ''}" data-ctab="hosts"><span class="lbl-l">Hosts & Devices</span><span class="lbl-s">Devices</span></button>
-      <button type="button" class="${t === 'folders' ? 'on' : ''}" data-ctab="folders">Folders</button>
-      <button type="button" class="${t === 'appearance' ? 'on' : ''}" data-ctab="appearance"><span class="lbl-l">Appearance</span><span class="lbl-s">Look</span></button>
-      <button type="button" class="${t === 'security' ? 'on' : ''}" data-ctab="security"><span class="lbl-l">Security & privacy</span><span class="lbl-s">Security</span></button>
-    </div>
-    ${t === 'accounts' ? Object.entries(PROVIDERS).map(([pk, p]) => {
-      const list = d.accounts.filter((a) => a.provider === pk);
-      const rd = provReadiness(pk);
-      return `<section class="panel prov-group">
-        <div class="prov-group-head">${provMark(pk)}<div><b>${p.name}</b><small>${p.maker} · ${list.length} ${list.length === 1 ? 'account' : 'accounts'}</small></div>${rd ? `<span class="prov-ready ${rd.k}"><span class="dot"></span>${rd.t}</span>` : ''}<span class="spacer"></span><button class="btn sm ${rd?.k === 'ok' ? 'ghost' : ''}" type="button" data-setup="${pk}">${icon('sparkles', 'sm')}Set up</button><button class="btn sm ghost" type="button" data-act="add-account" data-prov="${pk}">${icon('plus', 'sm')}Account</button></div>
-        ${list.map((a) => {
-          const st = state.acctStatus[a.id];
-          return `<div class="acct">
-            <div class="an"><b>${esc(a.label)}${a.is_default ? '<span class="default-pill">default</span>' : ''}</b><small>${esc(a.email || (a.auth === 'api' ? 'API key in Keychain' : a.custom_dir ? 'Separate sign-in' : 'Signed in on this Mac'))}</small></div>
-            <div class="kind">${icon(a.auth === 'api' ? 'key' : 'lock', 'sm')}${a.auth === 'api' ? 'API key' : 'Subscription'}${a.plan ? ` · ${esc(a.plan)}` : ''}</div>
-            <div class="acct-status ${st ? (st.ok ? 'ok' : 'bad') : ''}"><span class="dot"></span>${st ? esc(st.detail) : 'Checking…'}</div>
-            <div class="acts">
-              ${st && !st.ok && a.custom_dir ? `<button class="btn sm" type="button" data-signin="${a.id}">Sign in</button>` : ''}
-              ${!a.is_default ? `<button class="btn sm icon ghost" type="button" data-delacct="${a.id}" aria-label="Remove ${esc(a.label)}" title="Remove">${icon('x', 'sm')}</button>` : ''}
-              <label class="toggle" title="Enabled"><input type="checkbox" data-acct-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label)} enabled"><i></i></label>
-            </div>
-          </div>`;
-        }).join('') || `<div class="acct"><div class="an"><small>${{ claude: 'Sign in with a Claude subscription or add an Anthropic API key to use Claude chat and Claude Code.', openai: 'Sign in with your ChatGPT subscription to use ChatGPT chat and Codex.',
-          gemini: 'Add a Gemini API key to use Gemini chat and Gemini CLI. Google sign-in comes later.', kimi: 'Add a Kimi account to use Kimi chat and Kimi Code: sign in with a Kimi plan that includes Kimi Code, or add a Kimi Platform API key.' }[pk] || ''}
-          Not sure how? <b>Set up</b> shows what you need.</small></div></div>`}
-      </section>`;
-    }).join('') : ''}
-    ${t === 'hosts' ? `<div class="hd-sec"><div class="hd-h"><h2>Hosts</h2><span class="meta">where sessions run</span></div>
-    <div class="hosts">${d.hosts.map((h) => `<article class="host">
-        <div class="host-top"><span class="host-icon">${icon('laptop', 'lg')}</span><div style="min-width:0"><b>${esc(h.name)}</b><small>This Mac · ${esc(h.via)}</small></div><span class="status online"><span class="dot"></span>Online</span></div>
-        <div class="host-tags">${h.agents.map((x) => `<span class="chip">${icon('bolt', 'sm')}${esc(x)}</span>`).join('')}</div>
-      </article>`).join('')}
-      <div class="host add" style="cursor:default"><span style="display:grid;gap:8px;justify-items:center">${icon('plus', 'lg')}<b style="color:var(--text)">More hosts</b><span style="font-size:13px">Servers and customer machines come in the next phase.</span></span></div>
-    </div>
-    <div class="hd-h"><h2>Phones, tablets & computers</h2><span class="meta">connected with a code</span></div>
-    ${devicesSec()}</div>` : ''}
-    ${t === 'folders' ? foldersSec() : ''}
-    ${t === 'appearance' ? `<section class="panel panel-pad appear"><div class="section-title"><h2>Theme</h2><span class="meta">on this device</span></div>
-      <div class="seg" role="group" aria-label="Theme">${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></section>` : ''}
-    ${t === 'security' ? `<div class="trust">
-      <div class="trust-item">${icon('lock')}<div><b>Private network only</b>The office listens on localhost and your Tailscale address; nothing is exposed to the internet. Everyone on your tailnet can reach the address, so device keys and the sign-in key are what keep them out (your Tailscale admin can limit it to your own devices).</div></div>
-      <div class="trust-item">${icon('key')}<div><b>API keys in Keychain</b>Claude API keys are stored in the macOS Keychain and passed only to that account's sessions.</div></div>
-      <div class="trust-item">${icon('shield')}<div><b>Sign-in key</b>On this Mac, AI Office opens without it. Every other device needs its own key from Connect a device under Hosts & Devices, or the sign-in key from ~/.ai-office/token. A device not used for 30 days is signed out.
-        ${signInKeyHTML()}</div></div>
-      <div class="trust-item">${icon('hand')}<div><b>Approvals</b>Claude Code and Codex show approval requests here when an action needs your permission.</div></div>
-    </div>${privacySec()}` : ''}
-  </div>`;
+  if (state.connTab === 'folders' || state.connTab === 'appearance') state.connTab = 'general';
+  const t = CONN_SECS.some(([k]) => k === state.connTab) ? state.connTab : 'accounts';
+  const count = { accounts: d.accounts.length, hosts: state.devices?.devices?.length || 0 };
+  const nav = `<nav class="st-nav" aria-label="Settings">${CONN_SECS.map(([k, ic, c, l]) => `<button type="button" class="${t === k ? 'on' : ''}" data-ctab="${k}" aria-current="${t === k}"><span class="st-ic" style="--c:${c}">${icon(ic, 'sm')}</span>${l}${count[k] ? `<small>${count[k]}</small>` : ''}</button>`).join('')}</nav>`;
+  const head = (h, p, btn = '') => `<div class="st-h"><div><h2>${h}</h2><p>${p}</p></div>${btn}</div>`;
+  const body = t === 'accounts' ? `${head('Accounts', 'The AI accounts sessions run with. The default one is picked first in New session.', `<button class="btn primary" type="button" data-act="add-account">${icon('plus', 'sm')}Add account</button>`)}<div class="st-grid">${accountsSec()}</div>`
+    : t === 'hosts' ? `${head('Devices', 'Where sessions run, and the phones and computers that can follow them.', `<button class="btn primary" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button>`)}<div class="st-grid">${hostsSec()}${devicesSec()}</div>`
+    : t === 'general' ? `${head('General', 'How AI Office behaves on this Mac and this device.')}${foldersSec()}`
+    : `${head('Privacy & security', 'Your sign-in key, what leaves this Mac, and what keeps it safe.')}${signInKeyHTML()}${privacySec()}${safeSec()}`;
+  return `<div class="wr navy wr-setpage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('gear')}</span><div><h1>Settings</h1><small class="hide-mobile">Your AI accounts, devices, and how AI Office behaves on this Mac.</small></div></div></header>
+    <div class="st">${nav}<div class="st-body">${body}</div></div></div>`;
+}
+function accountsSec() {
+  const d = state.data;
+  return Object.entries(PROVIDERS).map(([pk, p]) => {
+    const list = d.accounts.filter((a) => a.provider === pk);
+    const rd = provReadiness(pk);
+    return `<section class="st-panel">
+      <div class="st-ph st-ph-prov">${provMark(pk)}<div><b>${p.name}</b><small>${p.maker} · ${list.length ? `${list.length} ${list.length === 1 ? 'account' : 'accounts'}` : 'no account'}</small></div>${rd ? `<span class="prov-ready ${rd.k}"><span class="dot"></span>${rd.t}</span>` : ''}<span class="spacer"></span>
+        ${list.length ? `<button class="btn sm ghost" type="button" data-setup="${pk}">${icon('sparkles', 'sm')}Set up</button>` : ''}<button class="btn sm ghost" type="button" data-act="add-account" data-prov="${pk}">${icon('plus', 'sm')}Account</button></div>
+      ${list.map((a) => {
+        const st = state.acctStatus[a.id];
+        return `<div class="st-row acct2">
+          <div class="st-main"><b>${esc(a.label)}${a.is_default ? '<span class="default-pill">default</span>' : ''}</b><small>${esc(a.email || (a.auth === 'api' ? 'API key in Keychain' : a.custom_dir ? 'Separate sign-in' : 'Signed in on this Mac'))}</small>
+            <div class="st-meta"><span>${icon(a.auth === 'api' ? 'key' : 'lock', 'sm')}${a.auth === 'api' ? 'API key' : 'Subscription'}${a.plan ? ` · ${esc(a.plan)}` : ''}</span><span class="acct-status ${st ? (st.ok ? 'ok' : 'bad') : ''}"><span class="dot"></span>${st ? esc(st.detail) : 'Checking…'}</span></div></div>
+          ${st && !st.ok && a.custom_dir ? `<button class="btn sm" type="button" data-signin="${a.id}">Sign in</button>` : ''}
+          ${!a.is_default ? `<button class="btn sm icon ghost" type="button" data-delacct="${a.id}" aria-label="Remove ${esc(a.label)}" title="Remove">${icon('x', 'sm')}</button>` : ''}
+          <label class="toggle" title="Enabled"><input type="checkbox" data-acct-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label)} enabled"><i></i></label>
+        </div>`;
+      }).join('') || `<div class="st-row st-empty"><p>${ACCT_EMPTY[pk] || ''}</p><button class="btn sm" type="button" data-setup="${pk}">${icon('sparkles', 'sm')}Set up</button></div>`}
+    </section>`;
+  }).join('');
+}
+/** Bu Mac (oturumların çalıştığı yer) ve kurulu araçlar */
+function hostsSec() {
+  return (state.data.hosts || []).map((h) => `<section class="st-panel">
+    <div class="st-ph"><span class="st-dv">${icon('laptop')}</span><div><b>${esc(h.name)}</b><small>This Mac · sessions run here · ${esc(h.via)}</small></div><span class="spacer"></span><span class="status online"><span class="dot"></span>Online</span></div>
+    ${h.agents.length ? `<div class="st-row"><div class="st-main"><small>Installed tools</small><div class="st-tools">${h.agents.map((x) => `<span>${esc(x)}</span>`).join('')}</div></div></div>` : ''}
+  </section>`).join('');
+}
+/** Güvenlik özeti: dört kısa satır (eski dört kart) */
+function safeSec() {
+  const items = [['globe', '#0284c7', 'Private network only', 'Listens on this Mac and your Tailscale address; nothing is open to the internet. Device keys and the sign-in key keep others on your tailnet out.'],
+    ['key', '#06b6d4', 'API keys in Keychain', 'Stored in the macOS Keychain and passed only to that account’s sessions.'],
+    ['hand', '#14b8a6', 'You approve risky steps', 'Claude Code and Codex ask here before an action that needs your permission.'],
+    ['clock', '#6366f1', 'Idle devices sign out', 'A connected device not used for 30 days has to connect again.']];
+  return `<section class="st-panel"><div class="st-ph"><div><b>How your data stays safe</b></div></div>
+    <div class="st-safe">${items.map(([ic, c, b, t]) => `<div><span class="st-sic" style="--c:${c}">${icon(ic, 'sm')}</span><span><b>${b}</b><small>${t}</small></span></div>`).join('')}</div></section>`;
 }
 
 /** Proje seçenekleri (Move to project ve Edit session pencerelerinde ortak): projeler, projeden çıkar, yeni proje */
@@ -3815,46 +4094,42 @@ function suggestedFolder(pid) {
 }
 const insideWorkDir = (p) => { const wd = workDir(); return !!(wd && p && (p === wd || p.startsWith(`${wd}/`))); };
 
-/** Settings → Folders: projeler klasörü ve projelerin klasörleri */
+/** Settings → General: projeler klasörü ve projelerin klasörleri */
 function foldersSec() {
   const st = state.data?.settings || {};
   const ps = state.data?.projects || [];
-  return `<div class="folders-sec">
-    <section class="panel panel-pad settings-sec">
-      <div class="section-title"><h2>Projects folder</h2><span class="meta">optional</span></div>
-      <p class="muted">If you keep your work in one place, pick it here. New projects get a folder inside it, named after the project
-        (for example <code>${esc(home(st.work_dir || '~/projects'))}/${esc(slug(ps[0]?.name || 'my-project'))}</code>), created with the first session.
-        Sessions started inside it, from any app, are sorted into the project with that folder name. You can still give any project its own folder.</p>
-      <form class="set-row" id="settings-form">
-        <input class="input" id="work-dir" value="${esc(home(st.work_dir || ''))}" placeholder="e.g. ~/projects" autocomplete="off" spellcheck="false" aria-label="Projects folder">
-        ${browseBtn('work-dir')}
-        <button class="btn primary" type="submit">Save</button>
-        ${st.work_dir ? '<button class="btn ghost" type="button" data-act="clear-workdir">Clear</button>' : ''}
-      </form>
-      <span class="hint">${st.work_dir ? (st.work_dir_exists ? 'Folder found on this Mac.' : 'This folder does not exist yet; it is created with the first session.') : 'Not set: you pick a folder for each project, and sessions are sorted by the folders you add to projects.'}</span>
-    </section>
-  </div>`;
+  return `<section class="st-panel">
+    <div class="st-frow"><div class="st-lbl"><b>Projects folder</b><small>Optional</small></div>
+      <div class="st-ctl"><form class="set-row" id="settings-form">
+          <input class="input" id="work-dir" value="${esc(home(st.work_dir || ''))}" placeholder="e.g. ~/projects" autocomplete="off" spellcheck="false" aria-label="Projects folder">
+          ${browseBtn('work-dir')}
+          <button class="btn primary" type="submit">Save</button>
+          ${st.work_dir ? '<button class="btn ghost" type="button" data-act="clear-workdir">Clear</button>' : ''}
+        </form>
+        <p>New projects get a folder inside it, named after the project (for example <code>${esc(home(st.work_dir || '~/projects'))}/${esc(slug(ps[0]?.name || 'my-project'))}</code>), created with the first session. Sessions started inside it, from any app, are sorted into that project. Any project can still have its own folder.</p>
+        <span class="hint">${st.work_dir ? (st.work_dir_exists ? 'Folder found on this Mac.' : 'This folder does not exist yet; it is created with the first session.') : 'Not set: you pick a folder for each project, and sessions are sorted by the folders you add to projects.'}</span></div></div>
+    <div class="st-frow"><div class="st-lbl"><b>Theme</b><small>This device</small></div>
+      <div class="st-ctl"><div class="seg" role="group" aria-label="Theme">${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></div></div>
+  </section>`;
 }
-// ---------- Gizlilik: anonim kullanım istatistiği (Settings → Security & privacy; sunucuda telemetry.js) ----------
+// ---------- Gizlilik: anonim kullanım istatistiği (Settings → Privacy & security; sunucuda telemetry.js) ----------
 const TELEMETRY_OFF = { env: 'Turned off on this Mac by AI_OFFICE_TELEMETRY=0 or DO_NOT_TRACK.', dev: 'Off while AI Office runs from a git checkout (development).', no_token: 'Not set up in this build.' };
 const TELEMETRY_SENT = ['App version, macOS version and chip (Apple Silicon or Intel)', 'That AI Office was used that day', 'Which pages and features are used, how often and for how many minutes',
   'Which kinds of AI accounts are connected (for example a Claude subscription or a ChatGPT account) and how many', 'Provider, mode and model name of new sessions', 'Error codes', 'Whether a phone is connected'];
 const TELEMETRY_NEVER = ['Your messages and the replies', 'File and folder paths', 'Project and repository names', 'Email addresses, account names and API keys', 'Device and computer names'];
 function privacySec() {
   const tm = state.telemetry;
-  if (!tm) { if (!state.telemetryLoading) loadTelemetry(); return '<div class="loading">Loading…</div>'; }
+  if (!tm) { if (!state.telemetryLoading) loadTelemetry(); return '<section class="st-panel"><div class="st-row"><div class="loading">Loading…</div></div></section>'; }
   const forced = TELEMETRY_OFF[tm.reason];
-  return `<section class="panel panel-pad settings-sec tm-sec">
-    <div class="section-title"><h2>Usage statistics</h2><span class="meta">anonymous</span></div>
-    <div class="set-row tm-row"><span>Share anonymous usage stats</span><span class="spacer"></span>
+  return `<section class="st-panel tm-sec">
+    <div class="st-ph"><div><b>Usage statistics</b><small>Anonymous. Counted on this Mac, sent about once an hour, tied only to a random ID for this install.</small></div><span class="spacer"></span>
       <label class="toggle" title="Share anonymous usage stats"><input type="checkbox" data-telemetry-toggle ${tm.on && !forced ? 'checked' : ''} ${forced ? 'disabled' : ''} aria-label="Share anonymous usage stats"><i></i></label></div>
-    ${forced ? `<span class="hint">${forced}</span>` : ''}
-    <p class="muted">Simple numbers help us see what is useful and what to improve. They are counted on this Mac and sent about once an hour, tied only to a random ID for this install.</p>
-    <div class="trust">
-      <div class="trust-item">${icon('check')}<div><b>What is sent</b><ul class="tm-list">${TELEMETRY_SENT.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
-      <div class="trust-item">${icon('lock')}<div><b>Never sent</b><ul class="tm-list">${TELEMETRY_NEVER.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+    ${forced ? `<div class="st-row"><span class="hint">${forced}</span></div>` : ''}
+    <div class="st-cols">
+      <div class="st-col sent"><h4>${icon('check', 'sm')}What is sent</h4><ul>${TELEMETRY_SENT.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+      <div class="st-col never"><h4>${icon('lock', 'sm')}Never sent</h4><ul>${TELEMETRY_NEVER.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
     </div>
-    <div class="set-row tm-row"><span class="muted tm-id">Install ID <code>${esc(tm.id)}</code></span><span class="spacer"></span>
+    <div class="st-foot"><span class="tm-id">Install ID <code>${esc(tm.id)}</code></span><span class="spacer"></span>
       <button class="btn sm ghost" type="button" data-act="telemetry-reset">New ID</button>
       <button class="btn sm" type="button" data-act="telemetry-show">Show data sent</button></div>
   </section>`;
@@ -3893,10 +4168,10 @@ async function sheetWelcome() {
     : `<label class="welcome-mem">${icon('layers')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-mem" ${dev ? '' : 'checked'}> <b>Turn on shared memory</b> <span class="dim">(recommended)</span></span>
       <small>One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today. Sets it up in Claude Code and Codex: an <code>ai-office</code> entry, searching without asking each time, and a 3-line reminder in your <code>CLAUDE.md</code> / <code>AGENTS.md</code>. Turn it off anytime in Memory.</small>
       ${dev ? `<small><b>Unticked here:</b> this AI Office runs from a git checkout. Ticking it moves Claude Code and Codex from your main AI Office to this one (port ${esc(location.port)}).</small>` : ''}</span></label>`}
-    ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Security & privacy</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
+    ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Privacy & security</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
   </div><div class="sheet-foot"><button class="btn ghost" type="button" data-act="welcome-guide">Open the guide</button><button class="btn primary" type="button" data-act="welcome-done">Get started</button></div>`);
 }
-/** Proje klasörü (Settings → Folders'taki "Projects folder"): hoş geldin penceresinde ve Guide'da; "Choose a folder" penceresiyle seçilir */
+/** Proje klasörü (Settings → General'taki "Projects folder"): hoş geldin penceresinde ve Guide'da; "Choose a folder" penceresiyle seçilir */
 function wdRowHTML() {
   const wd = workDir();
   return `${icon('folder')}<div><b>Projects folder</b><small>${wd ? `New projects get a folder inside <code>${esc(home(wd))}</code>.` : 'Where you keep your work, e.g. <code>~/projects</code>. New projects get a folder inside it. Optional.'}</small></div>
@@ -3920,33 +4195,31 @@ async function welcomeDone() {
 let usagePage = null;
 function noteUsage(minute = false) {
   if (EMBED || !state.token || !state.data?.settings?.telemetry?.active) return;
-  const page = state.route === 'warroom' && ['list', 'board'].includes(state.wrProj) ? `warroom:${state.wrProj}` : state.route === 'plan' ? `plan:${state.planCol}` : state.route;
+  const page = state.route === 'warroom' && ['list', 'board'].includes(state.wrProj) ? `warroom:${state.wrProj}` : state.route === 'plan' ? `plan:${state.planCol}` : isAddon(state.route) ? `addon:${state.route}` : state.route;
   const send = (body) => api('/api/usage', { method: 'POST', body }).catch(() => {});
   if (page !== usagePage) { usagePage = page; send({ page }); }
   if (minute) send({ page, minute: true });
 }
 setInterval(() => { if (!document.hidden) noteUsage(true); }, 60_000);
 
-// ---------- Cihazlar: telefon, tablet ya da başka bilgisayar bağlama (Settings → Hosts & Devices); ana giriş anahtarı da çalışmaya devam eder ----------
+// ---------- Cihazlar: telefon, tablet ya da başka bilgisayar bağlama (Settings → Devices); ana giriş anahtarı da çalışmaya devam eder ----------
 const DEVICE_ACTIVE = 3 * 60 * 1000; // son görülme en çok dakikada bir yazılıyor; açık uygulama 30 sn'de bir istek atar
 function devicesSec() {
   const dv = state.devices;
-  const rows = !dv ? '<div class="loading">Loading…</div>'
+  const rows = !dv ? '<div class="st-row"><div class="loading">Loading…</div></div>'
     : dv.devices.length ? dv.devices.map((x) => {
       const on = x.last_seen && Date.now() - x.last_seen < DEVICE_ACTIVE;
-      return `<article class="host dev">
-        <div class="host-top"><span class="host-icon">${icon(/iPhone|iPad|Android/.test(x.name) ? 'phone' : 'laptop', 'lg')}</span>
-          <div style="min-width:0"><b>${esc(x.name)}</b><small>${x.id === dv.current ? 'This device · ' : ''}Added ${ago(x.created_at)}${addedBy(x.added_by)}</small></div></div>
-        <div class="host-foot"><span class="status ${on ? 'online' : 'offline'}"><span class="dot"></span>${on ? 'Active now' : `Seen ${ago(x.last_seen) || 'never'}`}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-act="device-remove" data-id="${x.id}">Remove</button></div>
-      </article>`;
+      return `<div class="st-row"><span class="st-dv">${icon(/iPhone|iPad|Android/.test(x.name) ? 'phone' : 'laptop')}</span>
+        <div class="st-main"><b>${esc(x.name)}</b><small>${x.id === dv.current ? 'This device · ' : ''}Added ${ago(x.created_at)}${addedBy(x.added_by)}</small></div>
+        <span class="status ${on ? 'online' : 'offline'}"><span class="dot"></span>${on ? 'Active now' : `Seen ${ago(x.last_seen) || 'never'}`}</span>
+        <button class="btn sm ghost st-danger" type="button" data-act="device-remove" data-id="${x.id}">Remove</button></div>`;
     }).join('')
-      : `<button class="host add dev-empty" type="button" data-act="device-pair"><span style="display:grid;gap:8px;justify-items:center">${icon('phone', 'lg')}<b style="color:var(--text)">Connect a device</b>
-          <span style="font-size:13px">Scan a QR code with a phone or tablet, or type a short code on another computer. No key to copy.</span></span></button>`;
-  return `<div id="dev-sec" class="dev-sec">
-    <p class="muted dev-intro">Each one has its own key, so a lost phone can be removed without signing out anywhere else. A connected device can connect another one, for example when your Mac is not with you.
-      This Mac signs in by itself; browsers signed in with the key from <code>~/.ai-office/token</code> are not listed here.</p>
-    <div class="hosts">${rows}</div>
-  </div>`;
+      : `<div class="st-row st-empty"><p>No phone or other computer yet. Scan a QR code with a phone or tablet, or type a short code on another computer. No key to copy.</p><button class="btn sm" type="button" data-act="device-pair">${icon('phone', 'sm')}Connect a device</button></div>`;
+  return `<section class="st-panel" id="dev-sec">
+    <div class="st-ph"><div><b>Connected devices</b><small>Each one has its own key: remove a lost phone without signing out anywhere else. A connected device can connect another one.</small></div></div>
+    ${rows}
+    <div class="st-foot"><span>This Mac signs in by itself; browsers signed in with the key from <code>~/.ai-office/token</code> are not listed. A device not used for 30 days is signed out.</span></div>
+  </section>`;
 }
 /** Cihazı kim ekledi: 'mac', 'key' ya da ekleyen cihazın adı (eski kayıtlarda boş) */
 const addedBy = (by) => (!by ? '' : by === 'mac' ? ' from this Mac' : by === 'key' ? ' with the sign-in key' : ` from ${esc(by)}`);
@@ -3955,15 +4228,16 @@ async function loadDevices() {
   const el = $('#dev-sec');
   if (el) el.outerHTML = devicesSec();
 }
-// Ana anahtar Settings → Security'de: gizli durur, Show / Copy ile. Bağlı cihazda gösterilmez (sunucu da vermez, GET /api/token → 403).
+// Ana anahtar Settings → Privacy & security'de: gizli durur, Show / Copy ile. Bağlı cihazda gösterilmez (sunucu da vermez, GET /api/token → 403).
 function signInKeyHTML() {
   const k = state.keyInfo;
-  if (!k) { if (!state.keyLoading) loadKeyInfo(); return ''; }
-  if (k.device) return '<p class="hint key-hint">To see or change the key, open Settings → Security on your Mac.</p>';
-  return `<div class="trust-act key-act"><code class="key-val" id="key-val">${state.keyShown ? esc(k.token) : '•'.repeat(16)}</code>
-    <button class="btn sm ghost" type="button" data-act="key-show">${state.keyShown ? 'Hide' : 'Show'}</button>
-    <button class="btn sm ghost" type="button" data-act="key-copy">${icon('copy', 'sm')}Copy</button></div>
-    <div class="trust-act"><button class="btn sm" type="button" data-act="rotate-key">Change sign-in key</button></div>`;
+  const ph = `<div class="st-ph"><div><b>Sign-in key</b><small>For browsers that are not on this Mac and not connected with a code. This Mac opens without it.</small></div></div>`;
+  if (!k) { if (!state.keyLoading) loadKeyInfo(); return `<section class="st-panel">${ph}</section>`; }
+  if (k.device) return `<section class="st-panel">${ph}<div class="st-row"><p class="hint">To see or change the key, open Settings → Privacy & security on your Mac.</p></div></section>`;
+  return `<section class="st-panel">${ph}<div class="st-row st-key"><code class="key-val" id="key-val">${state.keyShown ? esc(k.token) : '•'.repeat(20)}</code>
+    <button class="btn sm ghost" type="button" data-act="key-show">${icon('eye', 'sm')}${state.keyShown ? 'Hide' : 'Show'}</button>
+    <button class="btn sm ghost" type="button" data-act="key-copy">${icon('copy', 'sm')}Copy</button>
+    <button class="btn sm" type="button" data-act="rotate-key">Change sign-in key</button></div></section>`;
 }
 async function loadKeyInfo() {
   state.keyLoading = true;
@@ -4039,7 +4313,7 @@ async function sheetPair() {
     const left = $('#pair-left');
     if (run !== pairRun || !left) return;
     if (s?.status === 'paired') {
-      openSheet(`${sheetHead('Device connected')}<div class="sheet-body"><p>${icon('check', 'sm')} <b>${esc(s.device?.name || 'Device')}</b> is signed in. You can remove it any time under Settings → Hosts & Devices.</p></div>
+      openSheet(`${sheetHead('Device connected')}<div class="sheet-body"><p>${icon('check', 'sm')} <b>${esc(s.device?.name || 'Device')}</b> is signed in. You can remove it any time under Settings → Devices.</p></div>
         <div class="sheet-foot"><button class="btn primary" type="button" data-close>Done</button></div>`);
       loadDevices();
       return;
@@ -4070,7 +4344,7 @@ async function saveWorkDir(value) {
 // ---------- Guide (2026-11-30): canlı başlangıç adımları, "How do I…?" (Show me ile ilgili ekrana), çizimli ekran kartları, What's new, kısayollar; arama hepsini süzer ----------
 const GUIDE_HOW = [
   { q: 'Start something without opening a window', a: 'Type the task in the box on <b>Home</b>, pick the model and folder, press <kbd>⌘</kbd><kbd>↵</kbd>.', go: 'home', k: 'new task home start composer' },
-  { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Hosts & Devices → Connect a device</b>). <b>War Room</b> shows Allow / Deny on every session that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
+  { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Devices → Connect a device</b>). <b>War Room</b> shows Allow / Deny on every session that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
   { q: 'Find something I worked on before', a: 'Press <b>Shared memory</b>: ask in plain words, or switch to <b>Search conversations</b>. <kbd>⌘K</kbd> searches session titles.', askmem: 'all', k: 'find search past earlier memory ask conversation' },
   { q: 'Let Claude Code and Codex remember my past work', a: 'Turn on <b>Shared memory</b>. Sessions anywhere on this Mac can then search your notes and past conversations.', act: 'mem-search', btn: 'Shared memory', k: 'shared memory mcp remember codex claude code' },
   { q: 'See what I have been working on', a: '<b>Memory → Memory Graph</b> maps your work into areas, systems, decisions and open work, each with its source.', act: 'guide-graph', k: 'graph map knowledge memory overview' },
@@ -4080,6 +4354,9 @@ const GUIDE_HOW = [
   { q: 'Run a task on a schedule', a: '<b>Plan → Scheduled</b>: pick a session or write a prompt and set when it runs.', act: 'guide-sched', k: 'schedule cron daily recurring timer' },
   { q: 'Keep a long session fast', a: 'When a session grows, <b>New version</b> continues in a fresh one with a handover note; <b>Compact</b> shrinks it in place.', act: 'guide-chat', k: 'long slow tokens context compact new version' },
   { q: 'Leave work for later', a: 'Agents keep a “Later” list in each project; you find it in <b>Plan → Later</b> and on Home under <b>For agents</b>, and start any item with <b>Start</b>.', go: 'plan', k: 'later todo for agents backlog' },
+  { q: 'Add my team’s own tools', a: '<b>Add-ons</b>: add your team’s git repository (or a folder), turn on what you need and pin it to the menu.', go: 'addons', k: 'add-ons addons plugin extension team tools dashboard repository' },
+  { q: 'Find a page a session made', a: '<b>Artifacts</b> lists pages published to claude.ai and HTML pages your sessions wrote, with their project and session.', go: 'artifacts', k: 'artifact page html publish claude.ai' },
+  { q: 'Use a Claude skill in ChatGPT too', a: 'In <b>Skills</b>, turn the skill on for the other tool. It is linked, or that tool gets its own version when it needs one.', go: 'skills', k: 'skills codex chatgpt gemini kimi share link' },
   { q: 'Preview a page or dev server on my phone', a: 'A session that writes a page shows <b>Preview</b>; a running dev server shows <b>Share preview</b> for your devices.', act: 'guide-chat', k: 'preview dev server vite share phone' },
 ];
 const GUIDE_SCREENS = [
@@ -4090,14 +4367,18 @@ const GUIDE_SCREENS = [
   { icon: 'session', t: 'Chat', go: 'session', art: 'chat', d: 'One session: messages, approvals, changes, previews and the tools around it.' },
   { icon: 'panes', t: 'Grid', go: 'grid', art: 'grid', d: 'Watch and drive up to four sessions side by side.' },
   { icon: 'layers', t: 'Memory', go: 'memory', art: 'memory', d: 'Your assistants’ notes per project (Memory Files) and a map of your work (Memory Graph).' },
-  { icon: 'bolt', t: 'Skills', go: 'skills', art: 'skills', d: 'The skills Claude and Codex can use, read from their own folders.' },
+  { icon: 'bolt', t: 'Skills', go: 'skills', art: 'skills', d: 'The skills your AI tools can use, read from their own folders; turn one on for another tool.' },
+  { icon: 'artifact', t: 'Artifacts', go: 'artifacts', art: 'artifacts', d: 'Pages your sessions made: published to claude.ai, or written as HTML in your folders.' },
+  { icon: 'puzzle', t: 'Add-ons', go: 'addons', art: 'addons', d: 'Pages your team writes, from your own repository; pin them to the menu.' },
 ];
 const GUIDE_NEW = [
+  ['Add-ons', 'Your team’s own pages, loaded from your repository; pin the ones you use to the menu.'],
+  ['Skills', 'Turn a skill on for every AI tool you use, not just the one it was written for.'],
+  ['Artifacts', 'Every page your sessions published or wrote, in one place.'],
   ['War Room and Plan', 'War Room puts what needs you first and lists every session and project on the left; each project has its own page there; to-dos, Later and scheduled tasks live together in Plan.'],
   ['Memory Graph', 'A map of your work, built on request from your notes and conversations.'],
   ['Shared memory', 'One memory for Claude Code and Codex; ask it or search your past conversations.'],
   ['Home', 'Start a task right from Home; see what changed since you left.'],
-  ['Sign-in', 'This Mac opens without a key; other devices connect with a short code.'],
 ];
 const GUIDE_KEYS = [[['⌘', 'K'], 'Search sessions'], [['T'], 'Add a to-do'], [['N'], 'Next session that needs you'], [['/'], 'Search the board'], [['⌘', '↵'], 'Start or send'], [['Esc'], 'Close']];
 /** Ekranın küçük şematik çizimi (sadece kutular; renkler temadan) */
@@ -4111,6 +4392,8 @@ function guideArt(k) {
     chat: b(6, 8, 60, 8, 'ga-t') + b(40, 24, 50, 10, 'ga-s') + b(6, 40, 70, 8) + b(6, 52, 60, 8) + b(6, 64, 76, 12, 'ga-o') + b(6, 82, 88, 10),
     grid: b(5, 8, 43, 40) + b(52, 8, 43, 40, 'ga-w') + b(5, 52, 43, 40, 'ga-o') + b(52, 52, 43, 40),
     memory: `<svg viewBox="0 0 100 60" preserveAspectRatio="none" class="ga-svg"><path d="M20 20L45 30L75 15M45 30L60 48M20 20L25 45M75 15L80 40"/><circle cx="20" cy="20" r="4" class="c1"/><circle cx="45" cy="30" r="5" class="c2"/><circle cx="75" cy="15" r="4" class="c3"/><circle cx="60" cy="48" r="3" class="c1"/><circle cx="25" cy="45" r="3" class="c2"/><circle cx="80" cy="40" r="3" class="c3"/></svg>`,
+    artifacts: b(5, 10, 28, 38, 'ga-s') + b(36, 10, 28, 38) + b(67, 10, 28, 38, 'ga-n') + b(5, 54, 28, 38) + b(36, 54, 28, 38, 'ga-w') + b(67, 54, 28, 38),
+    addons: b(5, 10, 18, 82) + b(27, 10, 68, 30, 'ga-s') + b(27, 46, 32, 46, 'ga-w') + b(63, 46, 32, 46, 'ga-n'),
     skills: b(5, 10, 22, 82) + b(31, 10, 64, 10, 'ga-t') + b(31, 26, 30, 14) + b(65, 26, 30, 14) + b(31, 46, 30, 14) + b(65, 46, 30, 14, 'ga-s') + b(31, 66, 30, 14) + b(65, 66, 30, 14),
   };
   return `<div class="ga">${arts[k] || ''}</div>`;
@@ -4131,8 +4414,9 @@ function guideSteps() {
   ];
   const n = steps.filter((x) => x.done).length;
   return `<section class="panel gd-start"><div class="gd-start-h"><div><h2>${n === steps.length ? 'You’re all set' : 'Get set up'}</h2><p>${n} of ${steps.length} done</p></div><div class="gd-bar"><i style="width:${n / steps.length * 100}%"></i></div></div>
-    <div class="gd-steps">${steps.map((x, i) => `<div class="gd-step${x.done ? ' done' : ''}"><span class="gd-n">${x.done ? icon('check', 'sm') : i + 1}</span><div><b>${x.t}</b><small>${x.d}</small></div>${x.done || x.wait ? '' : x.btn}</div>`).join('')}</div></section>`;
+    <div class="gd-steps">${steps.map((x, i) => `<div class="gd-step${x.done ? ' done' : ''}"><span class="gd-n">${x.done ? icon('check', 'sm') : i + 1}</span><div><b>${x.t}</b><small>${x.d}</small>${x.done || x.wait ? '' : `<span class="gd-step-act">${x.btn}</span>`}</div></div>`).join('')}</div></section>`;
 }
+const gdHead = (ic, c) => `<span class="hm-ico" style="--c:${c}">${icon(ic)}</span>`;
 const guideHit = (q, ...parts) => !q || parts.join(' ').toLowerCase().replace(/<[^>]+>/g, '').includes(q);
 function guideBody() {
   const q = (state.guideQ || '').trim().toLowerCase();
@@ -4143,19 +4427,18 @@ function guideBody() {
   const show = (h) => h.go ? `data-go="${h.go}"` : h.askmem ? `data-askmem="${h.askmem}"` : `data-act="${h.act}"`;
   if (!how.length && !scr.length && !nw.length && !keys.length) return `<p class="gd-empty">Nothing matches “${esc(state.guideQ)}”.</p>`;
   return `${q ? '' : guideSteps()}
-    ${scr.length ? `<section class="gd-sec"><h2>The screens</h2><div class="gd-screens">${scr.map((g) => `<button type="button" class="gd-scr" data-go="${g.go}">${guideArt(g.art)}<span class="gd-st">${icon(g.icon, 'sm')}<b>${g.t}</b></span><small>${g.d}</small></button>`).join('')}</div></section>` : ''}
-    ${how.length ? `<section class="gd-sec"><h2>How do I…?</h2><div class="gd-how">${how.map((h) => `<div class="gd-q"><b>${h.q}</b><p>${h.a}</p><button class="btn sm ghost" type="button" ${show(h)}>${h.btn || 'Show me'} ›</button></div>`).join('')}</div></section>` : ''}
+    ${scr.length ? `<section class="gd-sec"><h2>${gdHead('panes', '#0284c7')}The screens</h2><div class="gd-screens">${scr.map((g) => `<button type="button" class="gd-scr" data-go="${g.go}">${guideArt(g.art)}<span class="gd-st">${icon(g.icon, 'sm')}<b>${g.t}</b></span><small>${g.d}</small></button>`).join('')}</div></section>` : ''}
+    ${how.length ? `<section class="gd-sec"><h2>${gdHead('book', '#14b8a6')}How do I…?</h2><div class="gd-how">${how.map((h) => `<div class="gd-q"><b>${h.q}</b><p>${h.a}</p><button class="btn sm ghost" type="button" ${show(h)}>${h.btn || 'Show me'} ›</button></div>`).join('')}</div></section>` : ''}
     <div class="gd-two">
-      ${nw.length ? `<section class="gd-sec"><h2>What’s new</h2><div class="panel gd-list">${nw.map(([t, d]) => `<div><span class="gd-dot"></span><b>${t}</b><small>${d}</small></div>`).join('')}</div></section>` : ''}
-      ${keys.length ? `<section class="gd-sec"><h2>Shortcuts</h2><div class="panel gd-keys">${keys.map(([k, d]) => `<div><span>${k.map((x) => `<kbd>${x}</kbd>`).join('')}</span><small>${d}</small></div>`).join('')}</div></section>` : ''}
+      ${nw.length ? `<section class="gd-sec"><h2>${gdHead('sparkles', '#6366f1')}What’s new</h2><div class="panel gd-list">${nw.map(([t, d]) => `<div><span class="gd-dot"></span><b>${t}</b><small>${d}</small></div>`).join('')}</div></section>` : ''}
+      ${keys.length ? `<section class="gd-sec"><h2>${gdHead('bolt', '#06b6d4')}Shortcuts</h2><div class="panel gd-keys">${keys.map(([k, d]) => `<div><span>${k.map((x) => `<kbd>${x}</kbd>`).join('')}</span><small>${d}</small></div>`).join('')}</div></section>` : ''}
     </div>`;
 }
 function paintGuide() { const el = $('#guide-body'); if (el) el.innerHTML = guideBody(); }
 function viewGuide() {
-  return `<div class="page gd">
-    <div class="page-head"><div><h1>Guide</h1><p>How AI Office works, and how to get things done.</p></div><span class="spacer"></span>
+  return `<div class="wr navy wr-guidepage gd"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('book')}</span><div><h1>Guide</h1><small class="hide-mobile">How AI Office works, and how to get things done.</small></div></div>
       <label class="gd-find">${icon('search', 'sm')}<input id="guide-q" type="search" placeholder="Search the guide…" value="${esc(state.guideQ || '')}" aria-label="Search the guide" autocomplete="off"></label>
-      <button class="btn ghost" type="button" data-act="welcome-again">Show the welcome again</button></div>
+      <span class="wr-acts"><button class="btn ghost sm" type="button" data-act="welcome-again">${icon('sparkles', 'sm')}Show the welcome again</button></span></header>
     <div id="guide-body" class="gd-body">${guideBody()}</div>
   </div>`;
 }
@@ -4274,7 +4557,7 @@ const sheetHead = (title, sub) => `<div class="sheet-head"><div><h2>${title}</h2
 
 // Yeni oturum
 const draft = { accts: [], mode: 'agent', cwd: '', claudePerm: 'acceptEdits', codexSandbox: 'workspace-write', geminiMode: 'autoEdit', kimiMode: 'default', // yeni oturum varsayılanı: düzenlemeler sormadan (Kimi'de karşılığı yok)
-  text: store.get('aio-new-text') || '', title: '', project: '', models: { claude: '', openai: '', gemini: '', kimi: '' } };
+  text: store.get('aio-new-text') || '', title: '', project: '', skill: '', skillCall: '', models: { claude: '', openai: '', gemini: '', kimi: '' } };
 /** Klasör önerileri: önce seçili projenin oturumları, sonra son oturumlar, sonra bilinen klasörler (geçici klasörler hariç). */
 function recentFolders(projectId) {
   const ss = (state.data?.sessions || []).filter((s) => s.cwd && s.mode === 'agent' && !s.archived).sort((a, b) => b.updated_at - a.updated_at);
@@ -4329,8 +4612,25 @@ function newMemNote() {
   projMemFor(pid, () => { const el = $('#new-memnote'); if (el && draft.project === pid) el.innerHTML = newMemNote(); });
   return memDueHtml(pid, ' first');
 }
+/** New session → Skill: o aracın açık skill'leri (genel + seçili projenin); proje skill'leri önde */
+function nsSkills(prov) {
+  const ok = (state.skills || []).filter((it) => it.avail?.[prov] && (it.scope === 'general' || it.scope === draft.project)).sort((a, b) => a.name.localeCompare(b.name));
+  return [ok.filter((it) => it.scope !== 'general'), ok.filter((it) => it.scope === 'general')];
+}
+/** Seçili skill'in çağrısı mesajın başında (Claude "/ad", Codex "$ad"…): araç, proje ya da skill değişince eskisi çıkar, yenisi girer */
+function nsSyncSkill(prov) {
+  const it = draft.skill ? state.skills?.find((x) => x.id === draft.skill) : null;
+  const call = it && draft.mode === 'agent' && !draft.compare && it.avail?.[prov] && (it.scope === 'general' || it.scope === draft.project) ? it.avail[prov].call.trim() : '';
+  if (!call) draft.skill = '';
+  if (draft.skillCall === call) return;
+  let t = draft.text || '';
+  if (draft.skillCall && t.startsWith(draft.skillCall)) t = t.slice(draft.skillCall.length).replace(/^ /, '');
+  draft.text = call ? `${call} ${t}` : t;
+  draft.skillCall = call;
+}
 async function sheetNew() {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
+  if (!state.skills) await loadSkills().catch(() => {});
   // Tek hesap: aynı görevi birden çok modele birden göndermek yok
   if (draft.accts.length !== 1 || !accounts.some((a) => a.id === draft.accts[0])) draft.accts = accounts[0] ? [accounts[0].id] : [];
   const provs = new Set(draft.accts.map((id) => acct(id)?.provider));
@@ -4349,6 +4649,10 @@ async function sheetNew() {
   const p = a?.provider;
   const agent = draft.mode === 'agent';
   const perm = p && agent ? NS_PERM[p] : null;
+  nsSyncSkill(p);
+  const [pjSkills, genSkills] = p && agent && !draft.compare ? nsSkills(p) : [[], []];
+  const skillSel = pjSkills.length || genSkills.length ? `<label class="ns-sel" title="Start with a skill: its call goes at the start of the message"><small>Skill</small><select id="new-skill" aria-label="Skill"><option value="">None</option>${[[project(draft.project)?.name, pjSkills], ['General', genSkills]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((it) => `<option value="${it.id}" ${draft.skill === it.id ? 'selected' : ''}>${esc(it.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>` : '';
+  const nSel = 1 + (perm && !draft.compare ? 1 : 0) + (skillSel ? 1 : 0);
   openSheet(`${sheetHead('New session')}
     <form class="sheet-body ns-body" id="new-form">
       <div class="ns-who">
@@ -4372,9 +4676,10 @@ async function sheetNew() {
       </div>` : ''}
       <div id="new-memnote">${newMemNote()}</div>
       ${cmpPermNote()}
-      <div class="ns-two ${perm && !draft.compare ? '' : 'one'}">
+      <div class="ns-two ${nSel === 1 ? 'one' : nSel === 3 ? 'three' : ''}">
         ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
           : `<button class="ns-sel ns-newproj" type="button" data-act="ns-new-project" title="Group this session with related ones"><small>Project</small><span>${icon('plus', 'sm')}New project</span></button>`}
+        ${skillSel}
         ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       </div>
       <p class="error" id="new-error" hidden style="color:var(--bad);margin:0"></p>
@@ -4440,7 +4745,7 @@ async function startNew() {
     }
   } catch (e) { err.textContent = e.message; err.hidden = false; $('#new-go').disabled = false; if (!created.length) return; }
   closeSheet();
-  draft.text = ''; draft.title = ''; store.del('aio-new-text'); clearUploads('new');
+  draft.text = ''; draft.title = ''; draft.skill = ''; draft.skillCall = ''; store.del('aio-new-text'); clearUploads('new');
   await refresh();
   askNotify();
   if (created.length === 1) { if (state.route === 'warroom') wrOpen(created[0].id); else go('session', { session: created[0].id }); }
@@ -4993,7 +5298,9 @@ function sheetMore() {
       <button class="result" type="button" data-act="todo-quick"><span class="ri">${icon('todo')}</span><span><div class="rt">Add to-do</div><div class="rs">Something small you will do yourself${todoOpen().length ? ` · ${todoOpen().length} open` : ''}</div></span><span></span></button>
       <button class="result" type="button" data-act="search"><span class="ri">${icon('search')}</span><span><div class="rt">Search</div><div class="rs">Titles, messages and commands in every session</div></span><span></span></button>
       <button class="result" type="button" data-go="memory"><span class="ri">${icon('layers')}</span><span><div class="rt">Memory</div><div class="rs">What your assistants keep in their files</div></span><span></span></button>
-      <button class="result" type="button" data-go="skills"><span class="ri">${icon('bolt')}</span><span><div class="rt">Skills</div><div class="rs">What Claude Code and Codex know how to do</div></span><span></span></button>
+      <button class="result" type="button" data-go="skills"><span class="ri">${icon('bolt')}</span><span><div class="rt">Skills</div><div class="rs">What your AI tools know how to do</div></span><span></span></button>
+      <button class="result" type="button" data-go="addons"><span class="ri">${icon('puzzle')}</span><span><div class="rt">Add-ons</div><div class="rs">${addonList().filter((a) => a.on).map((a) => esc(a.name)).join(', ') || 'Your team\'s own pages'}</div></span><span></span></button>
+      ${addonList().filter((a) => addonInMenu(a.id)).map((a) => `<button class="result" type="button" data-go="${a.id}"><span class="ri">${addonIcon(a)}</span><span><div class="rt">${esc(a.name)}${addonBadge(a.id) ? ` <span class="count">${addonBadge(a.id)}</span>` : ''}</div><div class="rs">Add-on</div></span><span></span></button>`).join('')}
       <button class="result" type="button" data-act="theme-toggle" data-close-after><span class="ri">${icon(theme() === 'dark' ? 'sun' : 'moon')}</span><span><div class="rt">${theme() === 'dark' ? 'Light theme' : 'Dark theme'}</div><div class="rs">Switch every page to the ${theme() === 'dark' ? 'light' : 'dark'} look</div></span><span></span></button>
       <button class="result" type="button" data-go="connections"><span class="ri">${icon('gear')}</span><span><div class="rt">Settings</div><div class="rs">Model accounts, hosts and devices, folders</div></span><span></span></button>
       <button class="result" type="button" data-act="logout"><span class="ri">${icon('lock')}</span><span><div class="rt">Sign out on this device</div></span><span></span></button>
@@ -5261,7 +5568,7 @@ document.addEventListener('click', async (e) => {
   switch (d.act) {
     case 'new-task': {
       // Office'te açık proje ya da seçili proje filtresi yeni oturumun projesi olur
-      closeSheet(); draft.cwdTouched = false; draft.memory = false;
+      closeSheet(); draft.cwdTouched = false; draft.memory = false; draft.skill = ''; nsSyncSkill(acct(draft.accts[0])?.provider);
       if (state.route === 'project') draft.project = project(state.projectId)?.id || '';
       else if (state.route === 'office') draft.project = state.officeView === 'session' ? project(state.projFilter)?.id || '' : '';
       sheetNew(); break;
@@ -5274,7 +5581,7 @@ document.addEventListener('click', async (e) => {
     case 'todo-list': if (matchMedia('(max-width: 860px)').matches) openTodoAll(); else sheetTodoList(); break;
     case 'jump': jumpToLatest(); break;
     case 'new-project-for': projectFlow = { edit: null, assignTo: d.sid, color: null }; sheetProject(); break;
-    case 'new-in-project': draft.project = d.id; draft.cwdTouched = false; closeSheet(); sheetNew(); break;
+    case 'new-in-project': draft.project = d.id; draft.cwdTouched = false; draft.skill = ''; nsSyncSkill(acct(draft.accts[0])?.provider); closeSheet(); sheetNew(); break;
     case 'new-project': projectFlow = { edit: null, assignTo: null, color: null }; sheetProject(); break;
     case 'ns-new-project': nsNewProject(); break;
     case 'later-rule': sheetLaterRule(); break;
@@ -5423,7 +5730,7 @@ document.addEventListener('click', async (e) => {
       } catch (e) { toast(e.message, false); t.disabled = false; }
       break;
     }
-    case 'set-workdir': closeSheet(); go('settings'); /* Settings → Folders */ setTimeout(() => { const i = $('#work-dir'); if (i) { i.focus(); i.scrollIntoView({ block: 'center' }); } }, 80); break;
+    case 'set-workdir': closeSheet(); go('settings'); /* Settings → General */ setTimeout(() => { const i = $('#work-dir'); if (i) { i.focus(); i.scrollIntoView({ block: 'center' }); } }, 80); break;
     case 'cf-use': { const f = $('#cf-form'); if (f) await createFolder(f.dataset.pid, true); break; }
     case 'collect': if (!state.memGeneral) state.memGeneral = await api('/api/memory/general').catch(() => null); sheetCollect(); break;
     case 'collect-go': t.disabled = true; await startCollect(); t.disabled = false; break;
@@ -5457,7 +5764,9 @@ document.addEventListener('click', async (e) => {
     case 'grid-fill': fillGrid(); render(); break;
     case 'rail-more': state.railMore += 10; paintRail(); break;
     case 'rail-less': state.railMore = 0; paintRail(); break;
-    case 'grid-exit': { const b = state.beforeGrid; if (b?.route === 'session' && b.session) go('session', { session: b.session }); else if (b?.route === 'project' && b.project) go('project', { project: b.project }); else go(b?.route && b.route !== 'grid' ? b.route : 'office'); break; }
+    case 'rail-tab': state.railTab = d.id; store.set('aio-rail-tab', d.id); paintRail(); $('#rail').scrollTop = 0; break;
+    case 'rail-in': state.railProj = d.id; paintRail(); $('#rail').scrollTop = 0; break;
+    case 'rail-out': state.railProj = null; paintRail(); break;
     case 'theme-toggle': setTheme(theme() === 'dark' ? 'light' : 'dark'); if ('closeAfter' in d) closeSheet(); break;
     case 'theme-set': setTheme(d.theme === 'light' ? 'light' : 'dark'); if (state.route === 'connections') render(); break;
     case 'nav-toggle': {
@@ -5500,6 +5809,8 @@ document.addEventListener('input', (e) => {
   if (t.id === 'composer-text') { fitComposer(t); if (state.current) setDraft(state.current.id, t.value); }
   if (t.id === 'new-text') { draft.text = t.value; store.set('aio-new-text', t.value); }
   if (t.id === 'hn-text') { draft.text = t.value; store.set('aio-new-text', t.value); t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 260)}px`; }
+  if ((t.id === 'pjsk-import' || t.id === 'sk-import') && t.value) { skillImport(t.value, t.id === 'pjsk-import' ? t.dataset.pid : null); t.value = ''; }
+  if (t.id === 'pjsk-lib-q') { const q = t.value.trim().toLocaleLowerCase('tr'); document.querySelectorAll('#pjsk-lib-list [data-q]').forEach((r) => { r.hidden = !!q && !r.dataset.q.includes(q); }); }
   if (t.id === 'wd-pick' && t.value) { saveWorkDir(t.value).then(() => { const w = $('#welcome-wd'); if (w) w.innerHTML = wdRowHTML(); }); }
   if (t.id === 'art-q') { state.artQ = t.value; paintArtifacts(); }
   if (t.id === 'hm-pq') { state.hmProjQ = t.value; hmPaintProjects(); }
@@ -5572,6 +5883,10 @@ document.addEventListener('change', async (e) => {
     // Klasör elle değişmediyse yeni projenin son klasörüne geç; değiştiyse sadece öneriler tazelensin
     const touched = draft.cwdTouched; saveDraft(); draft.cwdTouched = touched; sheetNew();
   }
+  if (t.id === 'new-skill') {
+    saveDraft(); draft.skill = t.value; nsSyncSkill(acct(draft.accts[0])?.provider);
+    const ta = $('#new-text'); if (ta) { ta.value = draft.text; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  }
   if (t.id === 'new-perm') draft.claudePerm = t.value;
   if (t.id === 'new-sandbox') draft.codexSandbox = t.value;
   if (t.id === 'new-gmode') draft.geminiMode = t.value;
@@ -5641,6 +5956,7 @@ async function boardStream() {
     try {
       await sse('/api/board/stream', (ev) => {
         if (ev.type === 'queue') { qBoardEvent(ev); return; }
+        if (ev.type === 'addon') { try { addonMods[ev.addon]?.mod?.onEvent?.(ev); } catch (er) { console.error(er); } return; }
         if (ev.type === 'schedules') { loadSchedules(true); return; }
         wrBoardEvent(ev);
         if (ev.type === 'new' || ev.status) refreshSoon();
@@ -6346,9 +6662,10 @@ function downloadLibraryText(name,content){const url=URL.createObjectURL(new Blo
 
 // ---------- Başlat ----------
 // Uygulama en son bakılan sayfayla açılır; Settings ve Guide açılış sayfası olmaz (Home açılır)
-const START_ROUTES = ['home', 'warroom', 'projects', 'plan', 'grid', 'memory', 'skills'];
+const START_ROUTES = ['home', 'warroom', 'projects', 'plan', 'grid', 'memory', 'skills', 'addons'];
 async function start() {
   sessionStorage.removeItem('aio-out');
+  if (!window.AIO) exposeAddonApi();
   $('#login').hidden = true; $('#app').hidden = false;
   const h = location.hash.slice(1);
   const em = EMBED && h.match(/^session-([\w-]+)$/);
@@ -6360,7 +6677,7 @@ async function start() {
   if (m) go('session', { session: m[1], replace: true });
   else if (cm) go('compare', { compare: cm[1], replace: true });
   else if (pm) go('project', { project: pm[1], replace: true });
-  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : START_ROUTES.includes(store.get('aio-route')) && store.get('aio-route')) || 'home', { replace: true }); // telefonda uygulama War Room ile açılır
+  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : (START_ROUTES.includes(store.get('aio-route')) || isAddon(store.get('aio-route'))) && store.get('aio-route')) || 'home', { replace: true }); // telefonda uygulama War Room ile açılır
   boardStream();
   if (!state.data?.settings?.welcomed) sheetWelcome();
   // Model listelerini önceden al: yeni oturum penceresi beklemeden açılsın
@@ -6371,7 +6688,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
 // Sekmeye dönünce açık olan oturum görülmüş olur (arka plandayken gelen cevaplar o ana kadar "New reply" kalır)
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; const id = state.route === 'session' ? state.sessionId : state.wrOpen; if (id) markSeen(id); });
 
-// Cihaz bağlama (Settings → Hosts & Devices → Connect a device): adres #pair=<kod> ile açıldıysa ya da kod giriş ekranında yazıldıysa
+// Cihaz bağlama (Settings → Devices → Connect a device): adres #pair=<kod> ile açıldıysa ya da kod giriş ekranında yazıldıysa
 // kod bu cihaza ait bir anahtarla değişir. Sekme zaten açıkken link açılırsa sayfa yenilenmez, sadece adresin # kısmı değişir: onu da yakala.
 const pairCode = () => (EMBED ? null : location.hash.match(/^#pair=([\w-]+)$/)?.[1]);
 async function pairDevice(code) {
@@ -6560,7 +6877,7 @@ document.addEventListener('click', (e) => {
 // (server/page-versions.js); eski sürüm yalıtılmış çerçevede (srcdoc + sandbox) açılır. Oturuma talimat eklenmez.
 const PV_PAGE = /\.html?$/i;
 const PV_W = { desktop: 1280, phone: 375 };
-const pv = { sid: null, open: false, files: [], file: null, ver: null, data: null, tools: new Map(), cache: new Map(), dismissed: false, mode: store.get('aio-pv-mode') === 'phone' ? 'phone' : 'desktop', ro: null };
+const pv = { sid: null, open: false, url: null, files: [], links: [], last: null, file: null, ver: null, data: null, tools: new Map(), cache: new Map(), dismissed: false, mode: store.get('aio-pv-mode') === 'phone' ? 'phone' : 'desktop', ro: null };
 
 /** Olayın yazdığı sayfalar: araç çağrısında not edilir, sonuç başarılıysa döner */
 function pvSeen(ev) {
@@ -6574,35 +6891,59 @@ function pvSeen(ev) {
   }
   return [];
 }
-const pvTouch = (f) => { pv.files = [f, ...pv.files.filter((x) => x !== f)]; }; // en son yazılan önde
+const pvTouch = (f) => { pv.files = [f, ...pv.files.filter((x) => x !== f)]; pv.last = { file: f }; }; // en son yazılan önde
+/** Geçici klasördeki sayfa (betiğin şablonu gibi): listede durur ama panel kendiliğinden ona geçmez */
+const pvScratch = (f) => /^\/(private\/)?tmp\/|^\/var\/folders\//.test(f);
+const pvUrlName = (u) => { try { const x = new URL(u); return decodeURIComponent(x.pathname.split('/').pop() || '') || x.host; } catch { return u; } };
+/** Bu Mac'ten sunulan bir adres mi (localhost, aynı makine adı, Tailscale); sayfa ya da uzantısız yol (dev sunucusu). Değilse null */
+function pvLinkUrl(href) {
+  let u; try { u = new URL(href, location.href); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || !pvLocalHost(u.hostname)) return null;
+  const name = decodeURIComponent(u.pathname.split('/').pop() || '');
+  if (!PV_PAGE.test(name) && (name.includes('.') || u.origin === location.origin)) return null; // dosya, resim ya da AI Office'in kendisi
+  return u.href;
+}
+/** Asistanın mesajındaki sayfa bağlantıları (taslak linki gibi): sayfa betikle yazıldıysa dosya olarak görünmez, bağlantısıyla izlenir */
+const pvLinks = (ev) => (ev.kind === 'text' && ev.text ? [...ev.text.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => pvLinkUrl(m[1])).filter((u) => u && PV_PAGE.test(pvUrlName(u))) : []);
+const pvTouchLink = (u) => { pv.links = [u, ...pv.links.filter((x) => x !== u)]; pv.last = { url: u }; };
+/** Bağlantıyı panelde aç: oturumun yazdığı dosyaysa sürümleriyle, değilse adresiyle */
+function pvOpenLink(u) {
+  const f = pv.files.find((x) => base(x) === pvUrlName(u));
+  if (f) { pvShow({ file: f, ver: null }); return true; }
+  return pvShowUrl(u);
+}
+const pvOpenLatest = () => (pv.last?.url ? pvOpenLink(pv.last.url) : pvShow());
 
 function pvOpened(d) {
   const id = d.session.id;
-  if (pv.sid !== id) Object.assign(pv, { sid: id, open: false, file: null, ver: null, data: null, cache: new Map(), dismissed: false });
-  pv.files = []; pv.tools = new Map();
-  for (const ev of d.events || []) for (const f of pvSeen(ev)) pvTouch(f);
+  if (pv.sid !== id) Object.assign(pv, { sid: id, open: false, url: null, last: null, file: null, ver: null, data: null, cache: new Map(), dismissed: false });
+  pv.files = []; pv.links = []; pv.tools = new Map();
+  for (const ev of d.events || []) { for (const f of pvSeen(ev)) pvTouch(f); for (const u of pvLinks(ev)) pvTouchLink(u); }
   pvPaintPill();
-  if (pv.open) pvShow();
+  if (pv.open) { if (pv.url) pvShowUrl(pv.url); else pvShow(); }
 }
 let pvTimer = null;
 function pvOnEvent(ev) {
   if (!state.current || state.current.id !== pv.sid) return;
-  const fs = pvSeen(ev);
-  if (!fs.length) return;
-  fs.forEach(pvTouch);
+  const fs = pvSeen(ev), ls = pvLinks(ev);
+  if (!fs.length && !ls.length) return;
+  fs.forEach(pvTouch); ls.forEach(pvTouchLink);
   pvPaintPill();
+  // Panel açıksa (ya da kapatılmadıysa açılıp) en son sayfaya geçer: mesajdaki bağlantı, yoksa yazılan dosya (geçici klasördekiler hariç)
+  const to = ls.at(-1) || fs.filter((f) => !pvScratch(f)).at(-1);
+  if (!to) return;
   clearTimeout(pvTimer);
   pvTimer = setTimeout(() => {
-    if (pv.open) { pv.file = fs.at(-1); pv.ver = null; pvPaintPill(); pvLoad(); }
-    else if (!pv.dismissed && !EMBED && !chg.open && matchMedia('(min-width: 1181px)').matches) pvShow({ file: fs.at(-1), ver: null });
+    if (!pv.open && (pv.dismissed || EMBED || chg.open || !matchMedia('(min-width: 1181px)').matches)) return;
+    if (ls.length) pvOpenLink(to); else pvShow({ file: to, ver: null });
   }, 300);
 }
 function pvPaintPill() {
   const b = $('#s-preview'); if (!b || state.current?.id !== pv.sid) return;
-  b.hidden = !pv.files.length;
+  b.hidden = !pv.files.length && !pv.links.length;
   b.classList.toggle('on', pv.open);
-  const f = (pv.open && pv.file) || pv.files[0];
-  if (f) b.innerHTML = `${icon('globe', 'sm')}Preview<span class="pg-pill-n">· ${esc(base(f))}</span>`;
+  const n = pv.open ? (pv.url ? pvUrlName(pv.url) : pv.file && base(pv.file)) : pv.last?.url ? pvUrlName(pv.last.url) : pv.files[0] && base(pv.files[0]);
+  if (n) b.innerHTML = `${icon('globe', 'sm')}Preview<span class="pg-pill-n">· ${esc(n)}</span>`;
   renderSessionPreviews(); // birden çok önizleme varsa açılır listede toplanır
 }
 globalThis.document?.addEventListener('toggle', (e) => {
@@ -6623,8 +6964,9 @@ globalThis.document?.addEventListener('scroll', (e) => { if (e.target.closest?.(
 globalThis.document?.addEventListener('keydown', (e) => { if (e.key === 'Escape') tbClose(); });
 function pvShow(opts = {}) {
   const se = $('#session'); if (!se || !state.current) return;
+  pv.url = null;
   Object.assign(pv, opts);
-  if (!pv.files.includes(pv.file)) pv.file = pv.files[0] || null;
+  if (!pv.files.includes(pv.file)) pv.file = pv.files.find((f) => !pvScratch(f)) || pv.files[0] || null;
   if (!pv.file) return;
   pv.open = true; pv.dismissed = false;
   if (chg.open) chgClose(); // ikisi aynı sütunu kullanır
@@ -6634,14 +6976,48 @@ function pvShow(opts = {}) {
   pvPaintPill();
   pvLoad();
 }
+/** Mesajdaki bağlantıdan açılan adres (oturumun yazdığı dosya değil): aynı panel, sürüm yok */
+function pvShowUrl(url) {
+  const se = $('#session'); if (!se || !state.current) return false;
+  Object.assign(pv, { url, open: true, dismissed: false, data: null });
+  if (chg.open) chgClose();
+  se.classList.remove('show-ctx');
+  if (!$('#pg')) se.append(html('<aside class="pg" id="pg" aria-label="Preview"></aside>'));
+  se.classList.add('show-pg');
+  pvPaintPill();
+  pvPaint();
+  return true;
+}
+/**
+ * Mesajdaki bağlantı (masaüstü): bu oturumun yazdığı sayfaysa sürümleriyle, bu Mac'ten sunulan bir sayfaysa (localhost, aynı makine adı,
+ * Tailscale adresi) adresiyle sağdaki Preview'da açılır. Dış siteler, ⌘/Ctrl tıklama, telefon ve dar ekran yeni sekmede kalır.
+ */
+const pvLocalHost = (h) => h === location.hostname || h === 'localhost' || h === '127.0.0.1' || /^100\.\d+\.\d+\.\d+$/.test(h) || !h.includes('.');
+function pvFromLink(a) {
+  let u; try { u = new URL(a.href, location.href); } catch { return false; }
+  const name = decodeURIComponent(u.pathname.split('/').pop() || '');
+  if (PV_PAGE.test(name) && pv.sid === state.current?.id) {
+    const f = pv.files.find((x) => base(x) === name);
+    if (f) { pvShow({ file: f, ver: null }); return true; }
+  }
+  const url = pvLinkUrl(u.href);
+  return url ? pvShowUrl(url) : false;
+}
+window.addEventListener('click', (e) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || EMBED || state.route !== 'session') return;
+  const a = e.target.closest?.('#thread a[target="_blank"][href]');
+  if (!a || a.hidden || !matchMedia('(min-width: 1181px)').matches) return;
+  if (pvFromLink(a)) { e.preventDefault(); e.stopPropagation(); }
+}, true); // window'da yakalanır: telefona eklenmiş uygulamanın tam ekran görüntüleyicisinden önce
 function pvClose(byUser) {
-  pv.open = false; pv.data = null;
+  pv.open = false; pv.data = null; pv.url = null;
   if (byUser) pv.dismissed = true;
   pv.ro?.disconnect(); pv.ro = null;
   $('#session')?.classList.remove('show-pg'); $('#pg')?.remove();
   pvPaintPill();
 }
 async function pvLoad() {
+  if (pv.url) { pvPaint(); return; } // adres: çerçeve yeniden yüklenir
   const { sid, file } = pv;
   let d;
   try { d = await api(`/api/sessions/${sid}/page-versions?${new URLSearchParams({ path: file })}`); } catch (e) { d = { error: e.message }; }
@@ -6659,10 +7035,16 @@ function pvChips() {
 }
 function pvPaint() {
   const el = $('#pg'); if (!el) return;
-  const d = pv.data || {};
-  const fileSel = pv.files.length > 1
-    ? `<label class="tool-pill pg-file" title="${esc(pv.file)}">${icon('file', 'sm')}<span class="pill-text">${esc(base(pv.file))}</span><select data-pgfile aria-label="Page">${pv.files.map((f) => `<option value="${esc(f)}" ${f === pv.file ? 'selected' : ''}>${esc(base(f))}</option>`).join('')}</select></label>`
-    : `<span class="pg-name" title="${esc(pv.file)}">${esc(base(pv.file))}</span>`;
+  const d = pv.url ? { url: pv.url } : pv.data || {};
+  const urlName = pv.url ? pvUrlName(pv.url) : '';
+  // Seçici: mesajlardaki sayfa bağlantıları (dosyası yazılanlar hariç; değer "u:" ile başlar) ve oturumun yazdığı sayfalar
+  const items = [...pv.links.filter((u) => !pv.files.some((f) => base(f) === pvUrlName(u))).map((u) => ({ v: `u:${u}`, n: pvUrlName(u), t: u })), ...pv.files.map((f) => ({ v: f, n: base(f), t: f }))];
+  const cur = pv.url ? `u:${pv.url}` : pv.file;
+  if (!items.some((i) => i.v === cur)) items.unshift(pv.url ? { v: cur, n: urlName, t: pv.url } : { v: cur, n: base(pv.file), t: pv.file });
+  const ci = items.find((i) => i.v === cur);
+  const fileSel = items.length > 1
+    ? `<label class="tool-pill pg-file" title="${esc(ci.t)}">${icon('file', 'sm')}<span class="pill-text">${esc(ci.n)}</span><select data-pgfile aria-label="Page">${items.map((i) => `<option value="${esc(i.v)}" ${i.v === cur ? 'selected' : ''}>${esc(i.n)}</option>`).join('')}</select></label>`
+    : `<span class="pg-name" title="${esc(ci.t)}">${esc(ci.n)}</span>`;
   const head = `<div class="pg-head"><b>Preview</b>${fileSel}
     <span class="seg pg-seg">${['desktop', 'phone'].map((m) => `<button type="button" class="${pv.mode === m ? 'on' : ''}" data-pg="mode" data-mode="${m}" title="${m === 'phone' ? 'Phone width (375px)' : 'Desktop width (1280px), scaled to fit'}">${icon(m === 'phone' ? 'phone' : 'laptop', 'sm')}<span>${m === 'phone' ? 'Phone' : 'Desktop'}</span></button>`).join('')}</span>
     <span class="spacer"></span>
@@ -6671,10 +7053,10 @@ function pvPaint() {
     <button class="btn sm icon ghost" type="button" data-pg="close" aria-label="Close">${icon('x', 'sm')}</button></div>`;
   if (d.error) { el.innerHTML = `${head}<div class="chg-empty">${esc(d.error)}</div>`; return; }
   if (!d.url) { el.innerHTML = `${head}<div class="chg-empty">Loading…</div>`; return; }
-  const { chips, sel } = pvChips();
+  const { chips, sel } = pv.url ? { chips: [], sel: { live: true } } : pvChips();
   const vers = chips.length > 1 ? `<div class="pg-vers">${chips.map((c) => `<button type="button" class="${c === sel ? 'on' : ''}" data-pg="ver" data-ver="${esc(c.key)}" title="${c.at ? `Written ${esc(ago(c.at))}` : 'As it is on disk now'}">${c.label}</button>`).join('')}
     ${sel.live ? '' : '<span class="pg-old">Older version · images and styles come from the folder as it is now</span>'}</div>` : '';
-  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe></div></div>`;
+  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(pv.url ? urlName : base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals${pv.url && new URL(pv.url).origin !== location.origin ? ' allow-same-origin' : ''}"></iframe></div></div>`;
   const fr = el.querySelector('.pg-frame');
   if (sel.live) fr.src = d.url;
   else pvOldVersion(sel.key).then((h) => { if (fr.isConnected && h != null) fr.srcdoc = h; });
@@ -6709,7 +7091,7 @@ function pvFit() {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-pg]'); if (!t) return;
   switch (t.dataset.pg) {
-    case 'open': if (pv.open) pvClose(true); else pvShow(); break;
+    case 'open': if (pv.open) pvClose(true); else pvOpenLatest(); break;
     case 'close': pvClose(true); break;
     case 'reload': pvLoad(); break;
     case 'ver': pv.ver = t.dataset.ver; pvPaint(); break;
@@ -6724,7 +7106,9 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (!e.target.matches('[data-pgfile]')) return;
-  pv.file = e.target.value; pv.ver = null;
+  const v = e.target.value;
+  if (v.startsWith('u:')) { pvShowUrl(v.slice(2)); return; }
+  pv.url = null; pv.file = v; pv.ver = null;
   pvPaintPill(); pvLoad();
 });
 
@@ -7293,12 +7677,28 @@ function qBoardEvent(ev) {
   }
   if (state.current?.id === ev.id) qApply(ev);
 }
-// ---------- Skills: Claude Code ve Codex'in kendi skill klasörleri (sunucu: server/skills.js) ----------
-// AI Office skill tutmaz, oturumlara bir şey eklemez: araçların klasörlerini okur, gösterir. Düzenleme yedekli (Undo), kopyalama ve
-// "Create with Claude" sadece basınca. Mesaj kutusunda "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri çıkar.
+// ---------- Skills: araçların kendi skill klasörleri (sunucu: server/skills.js) ----------
+// AI Office skill tutmaz: araçların (Claude Code, Codex, Gemini CLI, Kimi Code) klasörlerini okur, gösterir. Araçlar tek listeden (PROVIDERS sırası;
+// sunucuda SKILL_TOOLS). Bir aracı açmak asıl skill'e bağlantı koyar (kopya yok); asılın aracına özgü bir şey kullanan skill'de (toolOnly) önce
+// sorulur ve o araçta kendi sürümünü yazan bir oturum hazırlanır (Start'a basınca başlar). Kullanıcı yöntem seçmez. Düzenleme yedekli (Undo).
+// Mesaj kutusunda "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri çıkar.
 state.skills = null; state.skillUsage = null; state.skillQ = ''; state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; state.skillDraft = null;
-state.skillSel = store.get('aio-skill-sel') || '__all';
+state.skillTool = 'all'; state.skillSrc = 'all'; state.skillSort = store.get('aio-skill-sort') || 'group'; state.skillProj = null; state.skillAsk = null;
 let skillsLoading = null, skillsAt = 0, skillQTimer = null;
+const SK_TOOLS = Object.keys(PROVIDERS);
+const SK_TC = { claude: '#d97757', openai: '#10a37f', gemini: '#4f7df3', kimi: '#6d5dfc' }; // aracın vurgu rengi (soru kutusu, satır)
+const SK_SRC = { mine: 'Mine', project: 'Projects', claudeai: 'claude.ai', plugin: 'Plugins', builtin: 'Built-in' };
+const SK_ORDER = ['mine', 'project', 'claudeai', 'plugin', 'builtin'];
+const skOn = (t) => (state.data?.accounts || []).some((a) => a.enabled && a.provider === t); // bu Mac'te kurulu (AI Office'te hesabı var)
+const skHas = (it, t) => !!it.avail?.[t];
+const skMissing = (it) => SK_TOOLS.filter((t) => !skHas(it, t));
+const skEvery = (it) => !skMissing(it).length;
+const skNeedsOwn = (it, t) => !!it.toolOnly?.length && t !== it.origin.tool; // o araçta kendi sürümü gerekir
+const skNames = (ts) => ts.map((t) => PROVIDERS[t].name).join(', ');
+const skIni = (n) => n.split(/[\s:._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+const skGroup = (it) => (it.source === 'project' ? project(it.scope)?.name || 'Project' : it.source === 'builtin' ? `${PROVIDERS[it.origin.tool]?.name} built-in` : it.source === 'mine' ? 'Mine' : it.group);
+const skColor = (it) => (it.source === 'plugin' ? ['#7c3aed', '#db2777', '#2563eb', '#0891b2', '#ea580c', '#059669'][[...it.group].reduce((a, c) => a + c.charCodeAt(0), 0) % 6]
+  : it.source === 'project' ? project(it.scope)?.color || '#0891b2' : SK_TC[it.origin.tool] && it.source !== 'mine' ? SK_TC[it.origin.tool] : '#0ea5e9');
 function loadSkills(force = false) {
   if (skillsLoading) return skillsLoading;
   if (!force && state.skills && Date.now() - skillsAt < 20_000) return Promise.resolve(state.skills);
@@ -7316,94 +7716,127 @@ function loadSkillUsage() {
 function skillUses(it) {
   const u = state.skillUsage; if (!u) return null;
   let n = 0;
-  if (it.tools.includes('claude')) n += (u.claude[it.qname]?.n || 0) + (it.qname !== it.name ? u.claude[it.name]?.n || 0 : 0);
-  if (it.tools.includes('openai')) n += u.openai[it.name]?.n || 0;
+  if (skHas(it, 'claude')) n += (u.claude[it.qname]?.n || 0) + (it.qname !== it.name ? u.claude[it.name]?.n || 0 : 0);
+  if (skHas(it, 'openai')) n += u.openai[it.name]?.n || 0;
   return n;
 }
-const skillBadges = (it) => it.tools.map((t) => `<span class="sk-badge ${t === 'claude' ? 'cl' : 'gp'}">${t === 'claude' ? 'Claude' : 'ChatGPT'}</span>`).join('');
-const skillUseChip = (it) => { const n = skillUses(it); return n === null ? '' : `<span class="sk-uses" title="Times used in the last 30 days">${n ? `${n}×` : 'not used'}</span>`; };
-/** Liste sırası: Claude'un kendi klasörü, projeler, claude.ai, eklentiler, Codex */
-function skillRank(it) {
-  const c = it.copies[0];
-  return c.kind === 'project' ? 1 : c.tool === 'claude' ? { user: 0, synced: 2, plugin: 3 }[c.kind] ?? 3 : c.kind === 'system' ? 5 : 4;
-}
-const skillGroup = (it) => (it.scope === 'general' ? it.group : `${project(it.scope)?.name || 'Project'} · ${it.copies[0].label}`);
+const skillUseChip = (it) => { const n = skillUses(it); return n ? `<span class="sk-uses" title="Times used in the last 30 days">${n}×</span>` : ''; };
 function skillsFiltered() {
   const q = state.skillQ.trim().toLocaleLowerCase('tr');
-  const sel = state.skillSel;
-  return (state.skills || []).filter((it) => (sel === '__all' || (sel === '__general' ? it.scope === 'general' : it.scope === sel))
-    && (!q || `${it.qname} ${it.description}`.toLocaleLowerCase('tr').includes(q)));
+  return (state.skills || []).filter((it) => (state.skillTool === 'all' || (state.skillTool === 'every' ? skEvery(it) : skHas(it, state.skillTool)))
+    && (state.skillSrc === 'all' || it.source === state.skillSrc) && (!state.skillProj || it.scope === state.skillProj)
+    && (!q || `${it.qname} ${it.description} ${skGroup(it)}`.toLocaleLowerCase('tr').includes(q)));
 }
 function viewSkills() {
   if (!state.skills) loadSkills().then(paintSkills);
   loadSkillUsage();
-  return `<div class="wr navy wr-mempage wr-skillspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('bolt')}</span><div><h1>Skills</h1><small class="hide-mobile">Read from Claude’s and Codex’s own skill folders. AI Office keeps none of its own.</small></div></div>
-    <span class="wr-acts"><button class="btn sm" type="button" data-skact="create" title="Open a session that writes a new skill with you; nothing runs before Start">${icon('plus', 'sm')}Create with Claude</button></span></header>
-    <div class="page lib-page mem2" id="skills-body">${skillsBodyHTML()}</div></div>`;
+  const tools = SK_TOOLS.filter(skOn);
+  return `<div class="wr navy wr-mempage wr-skillspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('bolt')}</span><div><h1>Skills</h1><small class="hide-mobile">Reusable instructions your AI tools load when a task matches. One format for every tool.</small></div></div>
+    <span class="wr-acts"><label class="mem-search sk-search">${icon('search', 'sm')}<input id="skills-q" type="search" placeholder="Search skills…" value="${esc(state.skillQ)}" aria-label="Search skills"></label>
+      <details class="tb-menu sk-newm"><summary class="btn sm primary">${icon('plus', 'sm')}New skill${icon('down', 'sm')}</summary><div class="tb-list">${(tools.length ? tools : ['claude']).map((t) => `<button type="button" data-skact="create" data-tool="${t}">${provMark(t)}Create with ${PROVIDERS[t].name}</button>`).join('')}<button type="button" data-browse="sk-import" title="AI Office doesn’t search your whole disk: point it at a folder with a SKILL.md, or a folder of skills. It stays where it is; your skills link to it.">${icon('folder', 'sm')}Add from a folder…</button></div></details><input type="hidden" id="sk-import" value=""></span></header>
+    <div class="page sk-page" id="skills-body">${skillsBodyHTML()}</div></div>`;
 }
 function afterSkills() { loadSkills().then(() => { if (Date.now() - skillsAt < 1000) paintSkills(); }); }
 function paintSkills() {
   const el = $('#skills-body');
   if (!el || state.route !== 'skills') return;
-  const list = el.querySelector('.sk-list'), y = list?.scrollTop || 0;
-  const q = document.activeElement?.id === 'skills-q' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null; // arama kutusu gövdede: yazarken odak kalsın
+  const pv = el.querySelector('.sk-panel'), y = pv?.scrollTop || 0;
   el.innerHTML = skillsBodyHTML();
-  const l2 = el.querySelector('.sk-list'); if (l2) l2.scrollTop = y;
-  if (q) { const i = $('#skills-q'); i?.focus(); i?.setSelectionRange(...q); }
+  const p2 = el.querySelector('.sk-panel'); if (p2) p2.scrollTop = y;
 }
 function skillsBodyHTML() {
   if (state.skillsOld) return '<div class="panel panel-pad">Restart AI Office to see skills (the running server is older than this page).</div>';
   const all = state.skills;
   if (!all) return '<div class="dim">Loading…</div>';
-  const projIds = [...new Set(all.filter((it) => it.scope !== 'general').map((it) => it.scope))].filter((id) => project(id));
-  if (!['__all', '__general', ...projIds].includes(state.skillSel)) state.skillSel = '__all';
-  const sel = state.skillSel;
-  const item = (key, label, color, n) => `<button type="button" class="mem-nav-item ${sel === key ? 'on' : ''}" data-skillsel="${esc(key)}" aria-pressed="${sel === key}">${project(key) ? pjLogo(project(key), 'nav-logo') : `<span class="pc-dot" style="background:${color}"></span>`}<span class="ch-name">${esc(label)}</span><span class="ch-n">${n || ''}</span></button>`;
-  const nav = item('__all', 'All', 'var(--ok)', all.length) + item('__general', 'General', 'var(--text)', all.filter((it) => it.scope === 'general').length)
-    + (projIds.length ? '<div class="mem-nav-sep" role="separator"></div>' : '')
-    + projIds.map((id) => item(id, project(id).name, project(id).color, all.filter((it) => it.scope === id).length)).join('');
-  const items = skillsFiltered().sort((a, b) => skillRank(a) - skillRank(b) || skillGroup(a).localeCompare(skillGroup(b)) || a.name.localeCompare(b.name));
-  const groups = new Map();
-  for (const it of items) { const g = skillGroup(it); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
-  const row = (it) => `<button type="button" class="sk-row ${state.skillOpen === it.id ? 'on' : ''}" data-skill="${it.id}" title="${esc(it.qname)}"><span class="sk-main"><b>${esc(it.name)}</b><small>${esc(it.description || 'No description')}</small></span><span class="sk-tags">${skillBadges(it)}${skillUseChip(it)}</span></button>`;
-  const list = [...groups].map(([g, rows]) => `<div class="mem-folder sk-group"><div class="mem-fgroup">${esc(g)}</div>${rows.map(row).join('')}</div>`).join('');
-  const title = sel === '__all' ? 'All skills' : sel === '__general' ? 'General' : project(sel)?.name || '';
-  const sub = sel === '__all' ? 'Every skill your assistants can use: your own, from claude.ai, from plugins, and the ones in your projects.'
-    : sel === '__general' ? 'Skills every session can use, whatever the folder.' : 'Skills that live in this project’s folders. Sessions opened there can use them.';
-  const empty = state.skillQ.trim() ? `<div class="dim">No skill matches “${esc(state.skillQ)}”.</div>`
-    : `<div class="dim">No skills here yet. A skill is a folder with a <code>SKILL.md</code> in <code>~/.claude/skills</code>, <code>~/.codex/skills</code> or a project’s <code>.claude/skills</code>.</div>`;
-  return `<div class="mem-cols"><nav class="mem-nav" aria-label="Filter">${nav}</nav><section class="panel panel-pad mem-detail" id="skills-detail">
-    <div class="mem-dhead"><div><h2>${esc(title)} <span class="sk-count">${items.length}</span></h2><p class="dim">${sub}</p></div>
-      <label class="mem-search sk-search">${icon('search', 'sm')}<input id="skills-q" type="search" placeholder="Search skills…" value="${esc(state.skillQ)}" aria-label="Search skills"></label></div>
-    <div class="mem-split"><div class="mem-files sk-list">${list || empty}</div>${skillReaderHTML()}</div></section></div>`;
+  if (state.skillProj && !project(state.skillProj)) state.skillProj = null;
+  // Araç kutuları: hepsi, her araç (kurulu değilse "not set up"; açılanlar "ready" bekler), her yerde olanlar
+  const n = (f) => all.filter(f).length;
+  const tile = (k, mark, big, label, off = false) => `<button type="button" class="sk-tile ${state.skillTool === k ? 'on' : ''} ${off ? 'off' : ''}" data-sktool="${k}" aria-pressed="${state.skillTool === k}">${mark}<span><b>${big}</b><small>${label}</small></span></button>`;
+  const tiles = tile('all', `<span class="sk-tmark">${icon('bolt', 'sm')}</span>`, all.length, 'skills on this Mac')
+    + SK_TOOLS.map((t) => { const c = n((it) => skHas(it, t)); return tile(t, provMark(t), c, skOn(t) ? `in ${PROVIDERS[t].name}` : `${PROVIDERS[t].name} · <i>not set up${c ? ' · ready' : ''}</i>`, !skOn(t)); }).join('')
+    + tile('every', `<span class="sk-tmark every" style="background:conic-gradient(${SK_TOOLS.map((t, i) => `${SK_TC[t] || '#64748b'} ${(i / SK_TOOLS.length) * 100}% ${((i + 1) / SK_TOOLS.length) * 100}%`).join(',')})"></span>`, n(skEvery), 'in every tool');
+  const cnt = (k) => n((it) => k === 'all' || it.source === k);
+  const chip = (k, label) => `<button type="button" class="sk-chip ${state.skillSrc === k ? 'on' : ''}" data-sksrc="${k}">${esc(label)} <em>${cnt(k)}</em></button>`;
+  const chips = chip('all', 'All sources') + SK_ORDER.filter((k) => k === 'mine' || cnt(k)).map((k) => chip(k, SK_SRC[k])).join('')
+    + (state.skillProj ? `<button type="button" class="sk-chip on" data-skproj="" title="Show every project">${pjLogo(project(state.skillProj), 'nav-logo')}${esc(project(state.skillProj).name)} ${icon('x', 'sm')}</button>` : '');
+  const sort = `<span class="seg">${[['group', 'By source'], ['az', 'A–Z'], ['recent', 'Recently changed']].map(([k, l]) => `<button type="button" class="${state.skillSort === k ? 'on' : ''}" data-sksort="${k}">${l}</button>`).join('')}</span>`;
+  const items = skillsFiltered();
+  let cards = '';
+  if (!state.skillQ.trim() && state.skillTool === 'all' && ['all', 'mine'].includes(state.skillSrc) && !state.skillProj && !all.some((it) => it.source === 'mine')) {
+    const tools = SK_TOOLS.filter(skOn);
+    cards += `<section class="sk-sec"><div class="sk-sec-h"><span class="sk-lg sm" style="background:#0ea5e9">ME</span><b>Mine</b><small>Skills you write</small></div>
+      <div class="sk-empty"><span class="sk-tmark">${icon('pencil', 'sm')}</span><span><b>No skills of your own yet.</b> Turn something you repeat into a skill: write it once, every tool can use it. Have skills in a folder somewhere? Add the folder.</span>${(tools.length ? tools : ['claude']).map((t) => `<button class="btn sm" type="button" data-skact="create" data-tool="${t}">${provMark(t)}Create with ${PROVIDERS[t].name}</button>`).join('')}<button class="btn sm" type="button" data-browse="sk-import">${icon('folder', 'sm')}Add from a folder…</button></div></section>`;
+  }
+  if (state.skillSort === 'group') {
+    const groups = new Map();
+    for (const it of items) { const k = `${it.source}|${skGroup(it)}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+    const keys = [...groups.keys()].sort((a, b) => SK_ORDER.indexOf(a.split('|')[0]) - SK_ORDER.indexOf(b.split('|')[0]) || a.localeCompare(b));
+    const sub = { claudeai: 'Synced from your claude.ai account', plugin: 'Plugin', builtin: 'Comes with the tool', project: 'In this project’s folders' };
+    cards += keys.map((k) => { const g = groups.get(k).sort((a, b) => a.name.localeCompare(b.name)), it = g[0];
+      return `<section class="sk-sec"><div class="sk-sec-h">${it.source === 'project' && project(it.scope) ? pjLogo(project(it.scope), 'nav-logo') : `<span class="sk-lg sm" style="background:${skColor(it)}">${esc(skIni(skGroup(it)))}</span>`}<b>${esc(skGroup(it))}</b><span class="sk-n">${g.length}</span><small>${sub[it.source] || ''}</small></div><div class="sk-grid">${g.map(skillCard).join('')}</div></section>`; }).join('');
+  } else {
+    const l = [...items].sort(state.skillSort === 'az' ? (a, b) => a.name.localeCompare(b.name) : (a, b) => b.mtime - a.mtime);
+    cards += `<div class="sk-grid">${l.map(skillCard).join('')}</div>`;
+  }
+  if (!items.length) cards += `<p class="dim">${state.skillQ.trim() ? `No skill matches “${esc(state.skillQ)}”.` : 'No skills here.'}</p>`;
+  return `<div class="sk-tools">${tiles}</div><div class="sk-filters">${chips}${sort}</div>
+    <div class="sk-body ${state.skillOpen ? 'pv' : ''}"><div class="sk-cards">${cards}</div>${state.skillOpen ? `<aside class="sk-panel" id="sk-reader">${skillPanelHTML()}</aside>` : ''}</div>`;
 }
-const SKILL_RO = { synced: 'Kept up to date by claude.ai', plugin: 'Comes with a plugin', system: 'Built into Codex' };
-function skillReaderHTML() {
-  if (!state.skillOpen) return '<div class="mem-reader empty dim">Pick a skill to read it here.</div>';
+function skillCard(it) {
+  const miss = skMissing(it);
+  return `<div class="sk-card ${state.skillOpen === it.id ? 'on' : ''}" role="button" tabindex="0" data-skill="${it.id}" title="${esc(it.qname)}">
+    <span class="sk-ct"><span class="sk-lg" style="background:${skColor(it)}">${esc(skIni(it.name))}</span><b>${esc(it.name)}</b></span>
+    <p>${esc(it.description || 'No description')}</p>
+    <span class="sk-ft">${it.tools.map((t) => `<span class="sk-tm ${skOn(t) ? '' : 'ready'}" title="${esc(PROVIDERS[t].name)}${skOn(t) ? '' : ' · ready when you set it up'}">${provMark(t)}</span>`).join('')}
+      <span class="sk-of">${skEvery(it) ? '<b>Everywhere</b>' : `${it.tools.length} of ${SK_TOOLS.length}`}</span>${skillUseChip(it)}<span class="spacer"></span>
+      ${miss.length ? `<button type="button" class="sk-every" data-skevery="${it.id}" title="Use it in ${esc(skNames(miss))} too">${icon('plus', 'sm')}Everywhere</button>` : ''}</span></div>`;
+}
+/** Soru kutusu: bu araç(lar)da kendi sürümü gerekiyor. Tek araçsa o aracın satırının altında, birden çoksa listenin üstünde. */
+function skillAskHTML(it, tools) {
+  const ready = tools.filter(skOn), notset = tools.filter((t) => !skOn(t)), one = tools.length === 1;
+  return `<div class="sk-ask" style="--tc:${one ? SK_TC[tools[0]] || '#0ea5e9' : '#0ea5e9'}"><b>${tools.map(provMark).join('')}${esc(skNames(tools))} ${one ? 'needs its' : 'need their'} own version</b>
+    <p>This skill uses ${esc(it.toolOnly.join(', '))}, which only ${esc(PROVIDERS[it.origin.tool]?.name || '')} has. AI Office prepares ${one ? `a ${esc(PROVIDERS[tools[0]].name)} session` : 'a session in each tool'} that writes a version doing the same job with its own tools; it starts when you press Start.${notset.length ? ` Set up ${esc(skNames(notset))} first (Settings → Model accounts).` : ''}</p>
+    <div class="sk-ask-acts">${ready.length ? `<button class="btn sm sk-make" type="button" data-skact="make">Make ${ready.length === 1 ? `${esc(PROVIDERS[ready[0]].name)} version` : 'versions'}</button>` : ''}<button class="btn sm ghost" type="button" data-skact="ask-cancel">Cancel</button></div></div>`;
+}
+const SKILL_RO = { synced: 'Kept up to date by claude.ai', plugin: 'Comes with a plugin', system: 'Comes with the tool' };
+function skillPanelHTML() {
   const d = state.skillDetail;
-  if (!d || d.item.id !== state.skillOpen) return '<div class="mem-reader dim" id="sk-reader">Loading…</div>';
-  const it = d.item;
-  if (state.skillEdit) return `<div class="mem-reader editing" id="sk-reader"><div class="mem-rhead"><b>${esc(it.name)}</b><small class="mono">${esc(home(d.file))}</small></div>
-    <textarea class="input mem-editor" id="skill-edit-text" spellcheck="false" aria-label="Edit ${esc(it.name)}">${esc(state.skillDraft ?? d.content)}</textarea>
+  const it = state.skills?.find((x) => x.id === state.skillOpen) || d?.item;
+  if (!it || !d || d.item.id !== state.skillOpen) return '<div class="dim sk-pad">Loading…</div>';
+  if (state.skillEdit) return `<div class="sk-ph"><b>${esc(it.name)}</b><small class="mono">${esc(home(d.file))}</small></div>
+    <div class="sk-pad"><textarea class="input mem-editor" id="skill-edit-text" spellcheck="false" aria-label="Edit ${esc(it.name)}">${esc(state.skillDraft ?? d.content)}</textarea>
     <div class="mem-edit-foot"><span class="dim">Saved only when you press Save. The previous version is kept for Undo.</span><button class="btn sm ghost" type="button" data-skact="cancel">Cancel</button><button class="btn sm primary" type="button" data-skact="save">${icon('check', 'sm')}Save</button></div></div>`;
-  const first = it.tools.includes('claude') ? 'claude' : 'openai', other = first === 'claude' ? 'openai' : 'claude';
-  const ro = it.readonly ? SKILL_RO[it.copies[0].kind] : '';
-  const copyTo = ['openai', 'claude'].find((t) => d.targets[t]);
+  const ask = state.skillAsk?.id === it.id ? state.skillAsk.tools : [];
+  const row = (t) => {
+    const a = it.avail[t], on = !!a, orig = a?.kind === 'original', name = PROVIDERS[t].name, asking = ask.includes(t);
+    const sub = orig ? 'Where this skill comes from'
+      : on ? `${a.kind === 'own' ? `${name}’s own version` : 'Same skill · stays in sync with the original'}${skOn(t) ? '' : ` · ready when you set up ${name}`}`
+      : !skOn(t) ? 'Not set up on this Mac' : skNeedsOwn(it, t) ? `Off · turning it on makes a ${name} version` : 'Off';
+    const conn = on && !orig && it.connector && t !== 'claude' ? `<small class="sk-warn">Needs the same connector (MCP) in ${esc(name)}</small>` : '';
+    const ctl = orig ? '<span class="sk-orig">✓ Original</span>' : `<button type="button" class="sk-sw ${on ? 'on' : ''} ${asking ? 'wait' : ''}" data-sksw="${t}" role="switch" aria-checked="${on}" aria-label="Use in ${esc(name)}"></button>`;
+    return `<div class="sk-av ${skOn(t) ? '' : 'dim'} ${asking && ask.length === 1 ? 'asking' : ''}" style="--tc:${SK_TC[t] || '#0ea5e9'}">${provMark(t)}<span class="x"><b>${esc(name)}${on && skOn(t) ? `<code>${esc(a.call.trim())}</code>` : ''}</b><small>${sub}</small>${conn}</span>${ctl}</div>${asking && ask.length === 1 ? skillAskHTML(it, ask) : ''}`;
+  };
+  const miss = skMissing(it);
+  const ro = it.readonly ? SKILL_RO[it.origin.kind] : '';
   const sf = state.skillFile;
   const files = d.files.length > 1 ? `<details class="sk-files" ${sf ? 'open' : ''}><summary>Files · ${d.files.length}</summary>${d.files.map((f) => `<button type="button" class="mem-file ${sf?.path === f.path ? 'on' : ''}" data-skfile="${esc(f.path)}" title="${esc(home(f.path))}">${icon('file', 'sm')}<span>${esc(f.rel)}</span><small>${f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</small></button>`).join('')}</details>` : '';
   const content = sf ? `<div class="sk-fhead"><code>${esc(base(sf.path))}</code><button class="link-btn" type="button" data-skact="back">Back to SKILL.md</button></div>${/\.md$/i.test(sf.path) ? `<div class="md note-md">${md(sf.content)}</div>` : `<pre class="sk-pre">${esc(sf.content)}</pre>`}`
     : `<div class="md note-md">${md(d.body)}</div>`;
-  return `<div class="mem-reader" id="sk-reader"><div class="mem-rhead"><b>${esc(it.qname)}</b><button class="btn sm icon ghost" type="button" data-skact="close" aria-label="Close">${icon('x', 'sm')}</button></div>
-    <div class="sk-paths">${it.copies.map((c) => `<div><span class="sk-badge ${c.tool === 'claude' ? 'cl' : 'gp'}">${c.tool === 'claude' ? 'Claude' : 'ChatGPT'}</span><code title="${esc(c.file)}">${esc(home(c.file))}</code></div>`).join('')}</div>
-    ${ro ? `<div class="sk-ro dim">${icon('lock', 'sm')}${esc(ro)}: read only here. Copy it to change your own version.</div>` : ''}
-    <div class="sk-acts"><button class="btn sm primary" type="button" data-skact="use" data-tool="${first}" title="New session with ${esc(it.copies.find((c) => c.tool === first).invoke)} in the message box">${icon('play', 'sm')}Use in new session</button>
-      ${it.tools.includes(other) ? `<button class="btn sm" type="button" data-skact="use" data-tool="${other}">Use with ${other === 'claude' ? 'Claude' : 'ChatGPT'}</button>` : ''}
-      ${it.readonly ? '' : `<button class="btn sm" type="button" data-skact="edit">${icon('pencil', 'sm')}Edit</button>`}
-      ${copyTo ? `<button class="btn sm" type="button" data-skact="copy" data-to="${copyTo}" title="Copies the folder to ${esc(home(d.targets[copyTo]))}">${icon('copy', 'sm')}Copy to ${copyTo === 'claude' ? 'Claude' : 'ChatGPT'}</button>` : ''}
-      <button class="btn sm ghost" type="button" data-openin="finder" data-path="${esc(d.dir)}" title="Show in Finder">${icon('folder', 'sm')}Finder</button></div>
-    ${files}${content}</div>`;
+  const uses = skillUses(it);
+  const can = it.tools.some(skOn);
+  return `<div class="sk-ph"><span class="sk-lg lg" style="background:${skColor(it)}">${esc(skIni(it.name))}</span><div class="x"><h2>${esc(it.name)}</h2><small>${esc(skGroup(it))} · changed ${esc(ago(it.mtime))}${uses === null ? '' : ` · ${uses ? `${uses}× in 30 days` : 'not used in 30 days'}`}</small></div>
+      <button class="btn sm primary" type="button" data-skact="new" ${can ? 'title="New session with this skill; pick the tool, project and folder"' : 'disabled title="Turn it on for a tool you have set up first"'}>${icon('plus', 'sm')}New session</button><button class="btn sm icon ghost" type="button" data-skact="close" aria-label="Close" title="Close">${icon('x', 'sm')}</button></div>
+    ${it.description ? `<div class="sk-pad"><div class="sk-desc" title="${esc(it.description)}">${esc(it.description)}</div></div>` : ''}
+    <div class="sk-pad"><h3 class="sk-h3">Available in${miss.length ? `<button class="btn sm sk-everybtn" type="button" data-skevery="${it.id}">Use everywhere</button>` : ''}</h3>
+      ${ask.length > 1 ? skillAskHTML(it, ask) : ''}<div class="sk-avail">${SK_TOOLS.map(row).join('')}</div>
+      <p class="sk-note">Turn a tool on to use this skill there. If it works as is, every tool shares the same skill; if it needs ${esc(PROVIDERS[it.origin.tool]?.name || '')}-only tools, AI Office makes a version for that tool.</p></div>
+    <div class="sk-pad"><h3 class="sk-h3">SKILL.md</h3>
+      ${ro ? `<div class="sk-ro dim">${icon('lock', 'sm')}${esc(ro)}: read only here.</div>` : ''}
+      <div class="sk-acts">${it.readonly ? '' : `<button class="btn sm" type="button" data-skact="edit">${icon('pencil', 'sm')}Edit</button>`}<button class="btn sm ghost" type="button" data-openin="finder" data-path="${esc(d.dir)}" title="Show in Finder">${icon('folder', 'sm')}Finder</button></div>
+      ${files}${content}</div>`;
 }
 async function openSkill(id, quiet) {
+  if (state.skillOpen !== id) state.skillAsk = state.skillAsk?.id === id ? state.skillAsk : null;
   state.skillOpen = id; state.skillEdit = false; state.skillDraft = null; state.skillFile = null;
   if (state.skillDetail?.item.id !== id) state.skillDetail = null;
   paintSkills();
@@ -7412,43 +7845,74 @@ async function openSkill(id, quiet) {
   if (!quiet && !matchMedia('(min-width: 1181px)').matches) $('#sk-reader')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 async function skillsChanged() { await loadSkills(true); if (state.skillOpen && state.skills.some((x) => x.id === state.skillOpen)) await openSkill(state.skillOpen, true); else { state.skillOpen = null; paintSkills(); } }
-/** New session: o aracın hesabı, mesaj kutusunda skill'in çağrısı (Claude "/ad", Codex "$ad"); proje skill'inde proje seçili. Start'a basılmadan bir şey çalışmaz. */
-function skillUse(it, tool) {
-  const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool);
-  if (!accs.length) { toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Model accounts)`, false); return; }
-  const c = it.copies.find((x) => x.tool === tool) || it.copies[0];
-  if (acct(draft.accts[0])?.provider !== tool) draft.accts = [accs[0].id];
-  draft.mode = 'agent'; draft.title = ''; draft.text = `${c.invoke} `;
+const skAccount = (tool) => { const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool); if (!accs.length) toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Model accounts)`, false); return accs[0] || null; };
+/** New session (bizim pencere) bu skill seçili: seçili hesabın aracında açıksa o, değilse skill'in açık olduğu ilk kurulu araç; proje skill'inde proje ve klasörü. Start'a basılmadan bir şey çalışmaz. */
+function skillNewSession(it) {
+  const cur = acct(draft.accts[0])?.provider;
+  const tool = skHas(it, cur) && skOn(cur) ? cur : SK_TOOLS.find((t) => skHas(it, t) && skOn(t));
+  if (!tool) { toast('Turn it on for a tool you have set up first', false); return; }
+  if (cur !== tool) { const acc = skAccount(tool); if (!acc) return; draft.accts = [acc.id]; }
+  draft.mode = 'agent'; draft.compare = false; draft.skill = it.id;
   // Proje skill'i: oturum skill'in bulunduğu klasörde açılır (araç skill'i oradan görür)
-  if (it.scope !== 'general' && project(it.scope)) { draft.project = it.scope; if (c.root) { draft.cwd = home(c.root); draft.cwdTouched = true; } else draft.cwdTouched = false; }
+  if (it.scope !== 'general' && project(it.scope)) { draft.project = it.scope; const a = it.avail[tool]; if (a.root) { draft.cwd = home(a.root); draft.cwdTouched = true; } else draft.cwdTouched = false; }
   closeSheet(); sheetNew();
 }
-/** "Create with Claude": Claude Code oturumu skill'in klasöründe (genel: ~/.claude/skills, proje: projenin klasörü), ilk mesaj hazır; Start'a basınca başlar */
-async function skillCreate() {
-  const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === 'claude');
-  if (!accs.length) { toast('Add a Claude account first (Settings → Model accounts)', false); return; }
-  const p = !['__all', '__general'].includes(state.skillSel) ? project(state.skillSel) : null;
-  let cwd, where;
-  if (p) {
-    if (!p.home?.path) { toast(`Give ${p.name} a folder first`, false); return; }
-    cwd = p.home.path; where = '.claude/skills/<skill-name>/SKILL.md in this project';
-  } else {
-    try { cwd = (await api('/api/skills/folder', { method: 'POST', body: {} })).path; } catch (e) { toast(e.message, false); return; }
-    where = '<skill-name>/SKILL.md in this folder (~/.claude/skills), so every session can use it';
-  }
-  if (acct(draft.accts[0])?.provider !== 'claude') draft.accts = [accs[0].id];
+/** "Create with …": o aracın oturumu aracın skill klasöründe (genel ya da süzülen projenin), ilk mesaj hazır; Start'a basınca başlar */
+async function skillCreate(tool = 'claude') {
+  if (!skAccount(tool)) return;
+  const p = state.skillProj ? project(state.skillProj) : null;
+  if (p && !p.home?.path) { toast(`Give ${p.name} a folder first`, false); return; }
+  let cwd;
+  try { cwd = (await api('/api/skills/folder', { method: 'POST', body: { tool, project_id: p?.id } })).path; } catch (e) { toast(e.message, false); return; }
+  if (acct(draft.accts[0])?.provider !== tool) draft.accts = [skAccount(tool).id];
   draft.mode = 'agent'; draft.cwd = home(cwd); draft.cwdTouched = true; draft.project = p?.id || ''; draft.title = 'New skill';
-  draft.text = `Help me write a new Claude Code skill. First ask me what it should do and when it should be used. Then create ${where}: frontmatter with name and a description that says when to use it, then short instructions, plus any helper files it needs. Use the skill-creator skill if you have it.`;
+  draft.text = `Help me write a new skill. First ask me what it should do and when it should be used. Then create <skill-name>/SKILL.md in this folder (${home(cwd)}${p ? `, in the ${p.name} project` : ', so every session can use it'}): frontmatter with name and a description that says when to use it, then short instructions, plus any helper files it needs. Use the skill-creator skill if you have it.`;
   closeSheet(); sheetNew();
 }
-async function skillCopy(it, to) {
-  try {
-    const r = await api(`/api/skills/${it.id}/copy`, { method: 'POST', body: { to } });
-    toast(`Copied to ${home(r.to)}`, true, { label: 'Undo', fn: async () => {
-      try { await api('/api/skills/uncopy', { method: 'POST', body: { path: r.to } }); toast('Copy removed'); await skillsChanged(); } catch (e) { toast(e.message, false); }
-    } });
+/** "Make … version": hedef araçta, asılı okuyup aracın kendi araçlarıyla aynı işi yapan sürümü aracın klasörüne yazan oturum (Start'a basınca) */
+async function skillAdapt(it, tool) {
+  const acc = skAccount(tool); if (!acc) return false;
+  const proj = it.scope !== 'general' ? it.scope : '';
+  let dir;
+  try { dir = (await api('/api/skills/folder', { method: 'POST', body: { tool, project_id: proj || undefined } })).path; } catch (e) { toast(e.message, false); return false; }
+  const name = PROVIDERS[tool].name, from = PROVIDERS[it.origin.tool]?.name || 'the original tool', dest = `${home(dir)}/${it.name.replace(/[^\w.-]+/g, '-')}`;
+  if (acct(draft.accts[0])?.provider !== tool) draft.accts = [acc.id];
+  draft.mode = 'agent'; draft.cwd = home(dir); draft.cwdTouched = true; draft.project = proj; draft.title = `${it.name} for ${name}`;
+  draft.text = `Make a ${name} version of the skill "${it.name}". The original is in ${home(it.origin.dir)}: read its SKILL.md and the other files there, and don't change them. It uses ${it.toolOnly.join(', ')}, which only ${from} has. Create ${dest}/ with the same name and description in SKILL.md, rewrite the steps that need those tools so they do the same job with the tools you have, and copy the helper files that still apply. If something can't be done here, say so in the skill instead of pretending.`;
+  closeSheet(); sheetNew();
+  return true;
+}
+const skEnable = (it, t) => api(`/api/skills/${it.id}/enable`, { method: 'POST', body: { to: t } });
+const skDisable = (it, t) => api(`/api/skills/${it.id}/disable`, { method: 'POST', body: { to: t } });
+/** Bir aracı aç / kapat. Açarken kendi sürümü gerekiyorsa önce o aracın satırının altında sorulur. */
+async function skillToggle(it, t) {
+  const name = PROVIDERS[t].name;
+  if (!skHas(it, t)) {
+    if (skNeedsOwn(it, t)) { const same = state.skillAsk?.id === it.id && state.skillAsk.tools.length === 1 && state.skillAsk.tools[0] === t; state.skillAsk = same ? null : { id: it.id, tools: [t] }; paintSkills(); return; }
+    try {
+      await skEnable(it, t);
+      toast(`${it.name} now works in ${name}${skOn(t) ? '' : ' (ready when you set it up)'}`, true, { label: 'Undo', fn: async () => { try { await skDisable(it, t); await skillsChanged(); } catch (e) { toast(e.message, false); } } });
+    } catch (e) { toast(e.message, false); }
     await skillsChanged();
+    return;
+  }
+  try {
+    const r = await skDisable(it, t);
+    const also = r.also?.length ? ` and ${skNames(r.also)}` : '';
+    toast(r.trashed ? `${name}’s version moved to the Trash${also}` : `Turned off in ${name}${also} (the original stays)`, true, { label: 'Undo', fn: async () => {
+      try { if (r.trashed) await api('/api/skills/restore', { method: 'POST', body: { path: r.trashed } }); else await skEnable(it, t); await skillsChanged(); } catch (e) { toast(e.message, false); }
+    } });
   } catch (e) { toast(e.message, false); }
+  await skillsChanged();
+}
+/** Her yerde: olduğu gibi çalıştığı araçlara bağlantı; kendi sürümü gerekenler için panelde tek soru */
+async function skillEverywhere(it) {
+  const miss = skMissing(it), own = miss.filter((t) => skNeedsOwn(it, t)), link = miss.filter((t) => !skNeedsOwn(it, t)), done = [];
+  for (const t of link) { try { await skEnable(it, t); done.push(t); } catch (e) { toast(e.message, false); break; } }
+  if (done.length) toast(`${it.name} now works in ${skNames(done)}`, true, { label: 'Undo', fn: async () => { try { for (const t of done) await skDisable(it, t); await skillsChanged(); } catch (e) { toast(e.message, false); } } });
+  if (own.length) state.skillAsk = { id: it.id, tools: own };
+  await loadSkills(true);
+  await openSkill(it.id, true);
 }
 async function skillSave() {
   const d = state.skillDetail; if (!d) return;
@@ -7463,27 +7927,40 @@ async function skillSave() {
   } catch (e) { toast(e.message, false); }
 }
 document.addEventListener('click', async (e) => {
-  const t = e.target.closest('[data-skill], [data-skillsel], [data-skact], [data-skfile], [data-skillsproj], .sk-pick [data-skpick]');
+  const t = e.target.closest('[data-skevery], [data-sksw], [data-skact], [data-skfile], [data-sktool], [data-sksrc], [data-sksort], [data-skproj], [data-skillsproj], [data-skill], .sk-pick [data-skpick]');
   if (!t) return;
   const d = t.dataset;
   if (d.skpick !== undefined) return; // mesaj kutusundaki seçici kendi mousedown'unda
-  if (d.skillsproj) { state.skillSel = d.skillsproj; store.set('aio-skill-sel', d.skillsproj); state.skillQ = ''; go('skills'); return; }
-  if (d.skillsel) { state.skillSel = d.skillsel; store.set('aio-skill-sel', d.skillsel); paintSkills(); return; }
-  if (d.skill) { openSkill(d.skill); return; }
+  if (d.skillsproj) { state.skillProj = d.skillsproj; state.skillSrc = 'all'; state.skillTool = 'all'; state.skillQ = ''; go('skills'); return; }
+  if (d.skevery) { e.stopPropagation(); const it = state.skills?.find((x) => x.id === d.skevery); if (it) { t.disabled = true; await skillEverywhere(it); } return; }
+  if (d.sktool) { state.skillTool = d.sktool; paintSkills(); return; }
+  if (d.sksrc) { state.skillSrc = d.sksrc; paintSkills(); return; }
+  if (d.sksort) { state.skillSort = d.sksort; store.set('aio-skill-sort', d.sksort); paintSkills(); return; }
+  if (d.skproj !== undefined) { state.skillProj = d.skproj || null; paintSkills(); return; }
+  if (d.skill) { if (state.skillOpen === d.skill) { state.skillOpen = null; state.skillDetail = null; state.skillAsk = null; paintSkills(); } else openSkill(d.skill); return; }
   if (d.skfile) { try { const r = await api(`/api/places/file?path=${encodeURIComponent(d.skfile)}`); state.skillFile = { path: r.path, content: r.content }; paintSkills(); } catch (er) { toast(er.message, false); } return; }
-  const it = state.skillDetail?.item;
+  const it = state.skills?.find((x) => x.id === state.skillOpen);
+  if (d.sksw) { if (it) { t.disabled = true; await skillToggle(it, d.sksw); } return; }
   switch (d.skact) {
-    case 'create': skillCreate(); break;
-    case 'close': state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; paintSkills(); break;
+    case 'create': { if (d.pid) state.skillProj = d.pid; const cur = acct(draft.accts[0])?.provider; skillCreate(d.tool || (skOn(cur) ? cur : SK_TOOLS.find(skOn) || 'claude')); break; }
+    case 'close': state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; state.skillAsk = null; paintSkills(); break;
     case 'back': state.skillFile = null; paintSkills(); break;
-    case 'use': if (it) skillUse(it, d.tool); break;
-    case 'copy': if (it) { t.disabled = true; await skillCopy(it, d.to); } break;
+    case 'new': if (it) skillNewSession(it); break;
+    case 'make': {
+      // Birden çok araç: sırayla (her biri kendi oturum penceresinde); sıradakiler soru kutusunda kalır
+      const ask = state.skillAsk; if (!it || !ask) break;
+      const next = ask.tools.find(skOn); if (!next) break;
+      if (await skillAdapt(it, next)) { const rest = ask.tools.filter((x) => x !== next); state.skillAsk = rest.some(skOn) ? { id: it.id, tools: rest } : null; paintSkills(); }
+      break;
+    }
+    case 'ask-cancel': state.skillAsk = null; paintSkills(); break;
     case 'edit': state.skillEdit = true; state.skillDraft = state.skillDetail?.content ?? ''; paintSkills(); $('#skill-edit-text')?.focus(); break;
     case 'cancel': state.skillEdit = false; state.skillDraft = null; paintSkills(); break;
     case 'save': t.disabled = true; await skillSave(); break;
     default: break;
   }
 });
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.sk-card[data-skill]')) { e.preventDefault(); e.target.click(); } });
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'skills-q') { state.skillQ = t.value; clearTimeout(skillQTimer); skillQTimer = setTimeout(paintSkills, 150); }
@@ -7491,6 +7968,62 @@ document.addEventListener('input', (e) => {
   if (t.id === 'composer-text') skillPick(t);
 });
 
+/**
+ * Proje sayfası → Skills sekmesi: sadece projenin klasörlerindeki skill'ler (hangi araçlarda açık). Genel skill'ler burada gösterilmez
+ * (kullanıcı: hepsi projeye eklenmiş gibi görünüyordu). Yoksa yazdır (Create with …) ya da elindeki bir skill klasörünü ekle (kopyalanır).
+ * Satıra tıklayınca Skills sayfasında o skill açılır (o projeyle süzülü).
+ */
+function projSkills(pid) {
+  if (!state.skills) { loadSkills().then(() => { const el = $('#wr-pj-side'); if (el && projOn(pid) && state.projTab === 'skills') el.innerHTML = wrProjSide(pid); }); return '<div class="dim">Loading…</div>'; }
+  const p = project(pid);
+  const mine = state.skills.filter((it) => it.scope === pid).sort((a, b) => a.name.localeCompare(b.name));
+  const tools = SK_TOOLS.filter(skOn);
+  const row = (it) => `<button type="button" class="pjsk-row" data-skillgo="${it.id}" data-pid="${esc(pid)}" title="Open in Skills">
+      <span class="sk-lg" style="background:${skColor(it)}">${esc(skIni(it.name))}</span>
+      <span class="pjsk-t"><b>${esc(it.name)}</b><small>${esc(it.description || 'No description')}</small></span>
+      <span class="pjsk-tools">${it.tools.map((t) => `<span class="sk-tm ${skOn(t) ? '' : 'ready'}" title="${esc(PROVIDERS[t].name)}">${provMark(t)}</span>`).join('')}</span><span class="pjsk-go">›</span></button>`;
+  const add = `<button class="btn sm primary" type="button" data-skact="create" data-pid="${esc(pid)}" title="A session in this project that writes a new skill with you; pick the model there">${icon('plus', 'sm')}Create new skill</button>
+    <button class="btn sm" type="button" data-pjsklib="${esc(pid)}" title="Pick one of your skills, or a folder with a SKILL.md; it is copied into this project">${icon('bolt', 'sm')}Select from library</button>`;
+  return `<section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Skills in this project</h2>${mine.length ? `<span class="n">${mine.length}</span><span class="spacer"></span><span class="pjsk-add">${add}</span>` : ''}</div>
+      ${mine.length ? `<div class="pjsk-list">${mine.map(row).join('')}</div><p class="pjsk-note">Used only by sessions opened in this project’s folders.</p>`
+        : `<div class="pjsk-empty"><p><b>No skills in this project yet.</b> Write a new one, or pick one from your skills library (or a folder). Project skills live in the project folder, travel with it, and are used only by sessions opened here.</p><div class="sk-acts">${add}</div></div>`}</section>`;
+}
+/** Select from library: kütüphanedeki (Skills sayfası) skill'ler; seçilen projenin .claude/skills'ine kopyalanır. Altta klasörden ekleme. */
+function sheetSkillLib(pid) {
+  const p = project(pid); if (!p) return;
+  const list = (state.skills || []).filter((it) => it.scope !== pid).sort((a, b) => a.name.localeCompare(b.name));
+  openSheet(`${sheetHead(`Add a skill to ${esc(p.name)}`, 'It is copied into the project folder, so it travels with the project')}
+    <div class="sheet-body pjsk-lib">
+      <label class="mem-search">${icon('search', 'sm')}<input id="pjsk-lib-q" type="search" placeholder="Search your skills…" aria-label="Search your skills" autocomplete="off"></label>
+      <div class="pjsk-list" id="pjsk-lib-list">${list.map((it) => `<div class="pjsk-row" data-q="${esc(`${it.name} ${it.description} ${skGroup(it)}`.toLocaleLowerCase('tr'))}">
+        <span class="sk-lg" style="background:${skColor(it)}">${esc(skIni(it.name))}</span>
+        <span class="pjsk-t"><b>${esc(it.name)}</b><small>${esc(skGroup(it))} · ${esc(it.description || 'No description')}</small></span>
+        <button class="btn sm" type="button" data-pjskadd="${it.id}" data-pid="${esc(pid)}">${icon('plus', 'sm')}Add</button></div>`).join('') || '<p class="dim">Your library is empty. Add a skill from a folder below.</p>'}</div>
+    </div>
+    <div class="sheet-foot"><button class="btn sm" type="button" data-browse="pjsk-import" title="A folder with a SKILL.md (or a folder of skill folders), e.g. one a colleague shared">${icon('folder', 'sm')}Add from a folder…</button><input type="hidden" id="pjsk-import" data-pid="${esc(pid)}" value=""><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button></div>`);
+  $('#pjsk-lib-q')?.focus();
+}
+/** Klasörden ya da kütüphaneden ekleme: projeye kopya (project_id), kütüphaneye bağlantı */
+async function skillImport(from, pid) {
+  try {
+    const r = await api('/api/skills/import', { method: 'POST', body: { from, project_id: pid || undefined } });
+    const names = r.added.map((x) => x.name).join(', ');
+    toast(`Added ${names} to ${pid ? project(pid)?.name || 'the project' : 'your skills'}${r.skipped.length ? ` (${r.skipped.join(', ')} already there)` : ''}`);
+    await loadSkills(true);
+    if (pid && projOn(pid)) { closeSheet(); render(); } else paintSkills();
+  } catch (e) { toast(e.message, false); }
+}
+document.addEventListener('click', async (e) => {
+  const lib = e.target.closest?.('[data-pjsklib]'); if (lib) { if (!state.skills) await loadSkills(); sheetSkillLib(lib.dataset.pjsklib); return; }
+  const add = e.target.closest?.('[data-pjskadd]'); if (!add) return;
+  const it = state.skills?.find((x) => x.id === add.dataset.pjskadd); if (!it) return;
+  add.disabled = true; await skillImport(it.origin.dir, add.dataset.pid);
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-skillgo]'); if (!b) return;
+  state.skillProj = b.dataset.pid || null; state.skillSrc = 'all'; state.skillTool = 'all'; state.skillQ = '';
+  go('skills'); openSkill(b.dataset.skillgo);
+});
 /** War Room proje paneli: projenin kendi skill'leri tek satır (Skills sayfasına o projeyle gider) */
 function skillsLine(pid) {
   if (!state.skills || Date.now() - skillsAt > 60_000) loadSkills().then(() => { const el = $('#wr-sk-line'); if (el && el.dataset.pid === pid) el.innerHTML = skillsLine(pid); });
@@ -7503,12 +8036,12 @@ function skillsLine(pid) {
 // Mesaj kutusunda skill seçici: satır başında "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri (genel + oturumun klasöründeki proje skill'leri)
 const skp = { list: [], i: 0, ta: null };
 function skillChoices(s, q) {
-  const tool = s?.provider === 'openai' ? 'openai' : s?.provider === 'claude' ? 'claude' : null;
+  const tool = SK_TOOLS.includes(s?.provider) ? s.provider : null;
   if (!tool) return [];
   const cwd = s.cwd || '';
   q = q.toLocaleLowerCase('tr');
-  return (state.skills || []).map((it) => ({ it, c: it.copies.find((c) => c.tool === tool && (!c.root || cwd === c.root || cwd.startsWith(`${c.root}/`))) }))
-    .filter((x) => x.c && (!q || x.it.qname.toLocaleLowerCase('tr').includes(q)))
+  return (state.skills || []).map((it) => ({ it, c: it.avail?.[tool] })).filter((x) => x.c && (!x.c.root || cwd === x.c.root || cwd.startsWith(`${x.c.root}/`)))
+    .filter((x) => !q || x.it.qname.toLocaleLowerCase('tr').includes(q))
     .sort((a, b) => (skillUses(b.it) || 0) - (skillUses(a.it) || 0) || (a.it.qname.startsWith(q) ? 0 : 1) - (b.it.qname.startsWith(q) ? 0 : 1) || a.it.qname.localeCompare(b.it.qname))
     .slice(0, 6);
 }
@@ -7525,11 +8058,11 @@ function skillPick(ta) {
   let el = box.querySelector('.sk-pick');
   if (!skp.list.length) { el?.remove(); return; }
   if (!el) { el = document.createElement('div'); el.className = 'sk-pick'; el.setAttribute('role', 'listbox'); el.setAttribute('aria-label', 'Skills'); box.prepend(el); }
-  el.innerHTML = skp.list.map((x, i) => `<button type="button" role="option" class="${i === skp.i ? 'on' : ''}" aria-selected="${i === skp.i}" data-skpick="${i}"><code>${esc(x.c.invoke)}</code><small>${esc(x.it.description)}</small></button>`).join('');
+  el.innerHTML = skp.list.map((x, i) => `<button type="button" role="option" class="${i === skp.i ? 'on' : ''}" aria-selected="${i === skp.i}" data-skpick="${i}"><code>${esc(x.c.call.trim())}</code><small>${esc(x.it.description)}</small></button>`).join('');
 }
 function skillPickUse(i) {
   const x = skp.list[i], ta = skp.ta; if (!x || !ta) return;
-  ta.value = `${x.c.invoke} `;
+  ta.value = x.c.call.endsWith(' ') ? x.c.call : `${x.c.call} `;
   skillPickClose();
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   fitComposer(ta); if (state.current) setDraft(state.current.id, ta.value);
@@ -7910,7 +8443,7 @@ function schRow(x) {
 let schFlow = null;
 async function sheetSchedule(id = null) {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
-  if (!accounts.length) { toast('Add an account first (Settings → Model Accounts)', false); return; }
+  if (!accounts.length) { toast('Add an account first (Settings → Accounts)', false); return; }
   const x = id ? state.schedules?.find((s) => s.id === id) : null;
   if (id && !x) return;
   if (!schFlow || schFlow.id !== id) {
@@ -8165,7 +8698,7 @@ async function cmpStartNew() {
     const attachments = await readyUploads('new');
     const r = await api('/api/compare', { method: 'POST', body: { picks, mode: draft.mode, cwd: draft.cwd, text: draft.text, title: draft.title.trim() || null, attachments, project_id: draft.project || null } });
     closeSheet();
-    draft.text = ''; draft.title = ''; store.del('aio-new-text'); clearUploads('new');
+    draft.text = ''; draft.title = ''; draft.skill = ''; draft.skillCall = ''; store.del('aio-new-text'); clearUploads('new');
     await refresh();
     askNotify();
     if (r.failed) toast(`${r.failed} of the models could not start`, false);
