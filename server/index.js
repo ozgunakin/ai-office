@@ -84,13 +84,13 @@ const app = express();
 app.disable('x-powered-by');
 app.use((req, res, next) => req.path === '/api/archive/import' ? next() : express.json({ limit: '2mb' })(req, res, next));
 
-const allowedHosts = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const MAGIC_DNS = /^([a-z0-9-]+|[a-z0-9.-]+\.ts\.net)(:\d+)?$/i;
-app.use((req, res, next) => {
+const hostGuard = (port) => (req, res, next) => {
   const h = req.headers.host || '';
-  if (allowedHosts.has(h) || (TS_IP && h === `${TS_IP}:${PORT}`) || MAGIC_DNS.test(h)) return next();
+  if (h === `localhost:${port}` || h === `127.0.0.1:${port}` || (TS_IP && h === `${TS_IP}:${port}`) || MAGIC_DNS.test(h)) return next();
   res.status(421).send('Unknown host');
-});
+};
+app.use(hostGuard(PORT));
 // Taslaklar (public/_mockups, repoda yok) kişisel veri taşıyabilir: sadece bu Mac'ten (localhost ya da Mac'in kendi adresi, Tailscale dahil)
 // ya da giriş yapmış tarayıcıdan (çerez /api girişinde verilir). Çerez adrese bağlı: localhost'ta giriş yapan tarayıcı Tailscale adını tanımaz.
 const viewCookie = () => crypto.createHmac('sha256', TOKEN).update('aio-view-v1').digest('base64url');
@@ -103,16 +103,30 @@ const back = location.pathname + location.search + location.hash, t = localStora
 const ask = () => { localStorage.setItem('aio-return', back); document.getElementById('m').innerHTML = 'Sign in to AI Office in this browser first.<br><br><a href="/" style="color:#f6f8fc;font-weight:700">Sign in</a> and this page opens again.'; };
 if (t && !tried) { sessionStorage.setItem('aio-gate', back); fetch('/api/ping', { headers: { Authorization: 'Bearer ' + t } }).then((r) => (r.ok ? location.reload() : ask()), ask); } else ask();
 </script>`;
-app.use('/_mockups', (req, res, next) => (isLocalRequest(req) || hasViewCookie(req) ? next() : res.status(403).type('html').send(MOCKUP_GATE)));
+const mockupGate = (req, res, next) => (isLocalRequest(req) || hasViewCookie(req) ? next() : res.status(403).type('html').send(MOCKUP_GATE));
 // Taslaklar önce veri klasöründen (~/.ai-office/mockups): Homebrew güncellemesi kurulum klasörünü değiştirir, burası kalır; yoksa public/_mockups
-app.use('/_mockups', express.static(path.join(DATA_DIR, 'mockups')));
+const mockupFiles = express.static(path.join(DATA_DIR, 'mockups'));
+app.use('/_mockups', mockupGate, mockupFiles);
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Oturum dosyaları: imzalı, süreli linkle (giriş anahtarı linke girmez); bkz. files.js
 const files = fileLinks(() => crypto.createHmac('sha256', TOKEN).update('aio-files-v1').digest());
 // 'addon': eklentinin verdiği dosya linki (bir oturuma ait değil; kök klasör imzalı linkin içinde, bkz. addons.js fileLink)
 const ADDON_FILES = { id: 'addon', mode: 'agent', cwd: null };
-app.get('/files/:token/*', files.serve((id) => (id === 'addon' ? ADDON_FILES : sessionsRepo.get(id))));
+const serveFile = files.serve((id) => (id === 'addon' ? ADDON_FILES : sessionsRepo.get(id)));
+app.get('/files/:token/*', serveFile);
+
+// Preview paneli için sayfalar ayrı kökenden (bir sonraki port): aynı kökendeki sayfa sandbox'ta allow-same-origin'siz açılmak zorundaydı,
+// orada localStorage ve fetch çalışmıyor, taslaklar boş kalıyordu. Ayrı portta panel sayfayı kısıtlamadan açar; sayfa AI Office'in
+// verisine (localStorage'daki anahtar, /api) yine ulaşamaz. Sadece taslaklar ve imzalı dosya linkleri; port alınamazsa panel eski hali.
+const PAGES_PORT = Number(process.env.PAGES_PORT || PORT + 1);
+const pages = express();
+pages.disable('x-powered-by');
+pages.use(hostGuard(PAGES_PORT));
+pages.use('/_mockups', mockupGate, mockupFiles);
+pages.get('/files/:token/*', serveFile);
+pages.use((req, res) => res.status(404).send('Not found'));
+let pagesUp = false;
 
 // Bu Mac'te açılan tarayıcı anahtar sormadan girer: ana anahtarı buradan alır. Şartlar localSignInGuard ve samePeerUser'da (devices.js).
 app.post('/api/local-key', async (req, res) => {
@@ -463,6 +477,7 @@ function publicSettings() {
     // Daha önce AI Office'te oturum açılmışsa (ADIN sürümünden geçiş, eski kurulum) pencere çıkmaz; dışarıdan bulunan oturumlar sayılmaz
     welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1' || !!db.prepare("SELECT 1 FROM sessions WHERE origin = 'office' LIMIT 1").get(),
     from_git: FROM_GIT,
+    pages_port: pagesUp ? PAGES_PORT : null, // Preview panelinin sayfaları açtığı port (yukarıda, PAGES_PORT)
   };
 }
 app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));
@@ -1615,6 +1630,7 @@ addonRoutes(app, { wrap });
 // ---------- Başlat ----------
 function listenOn(h) {
   app.listen(PORT, h, () => console.log(`ai-office: http://${h}:${PORT}`)).on('error', (e) => console.error(`${h}:${PORT} → ${e.message}`));
+  pages.listen(PAGES_PORT, h, () => { if (h === '127.0.0.1') pagesUp = true; }).on('error', (e) => console.error(`preview pages ${h}:${PAGES_PORT} → ${e.message}`));
 }
 listenOn('127.0.0.1');
 // Conversation scanning is opt-in from the separate Conversations screen.

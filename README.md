@@ -102,7 +102,7 @@ ai-office doctor            # check what is missing
 ai-office uninstall         # remove the service and shared memory from Claude Code / Codex (data is kept)
 ```
 
-If port 4320 is taken: `PORT=4321 ai-office start`. Restarting ends the sessions that are running at that moment; they can be continued afterwards.
+If port 4320 is taken: `PORT=4330 ai-office start`. The next port (4321, or `PORT` + 1; `PAGES_PORT` to change it) serves pages for the Preview panel. Restarting ends the sessions that are running at that moment; they can be continued afterwards.
 
 ### 4. Claude (subscription or API key)
 
@@ -200,7 +200,7 @@ ai-office logs 200   # more of the log
 The service restarts on its own after a crash. It stays down when it cannot start at all, for example:
 
 - **The Node.js it uses was removed** (an nvm version was deleted): `doctor` shows it; `ai-office start` sets the service up again with a current Node.js.
-- **Port 4320 is taken** by another program: stop that program, or `PORT=4321 ai-office start`.
+- **Port 4320 is taken** by another program: stop that program, or `PORT=4330 ai-office start`.
 - **It was stopped** with `ai-office stop`: `ai-office start`.
 
 `status` only checks that something answers on the port; if another program sits on 4320, it can look "running".
@@ -264,6 +264,7 @@ Code: `server/addons.js`, the Add-ons part of `public/app.js`, `test/addons.test
 - Your conversations are stored in plain text in `~/.ai-office` (database and backups). The folder is only readable by you, but it is included in Time Machine and cloud backups of your home folder.
 - Claude Code sessions ask before risky actions unless you pick a more permissive mode. ChatGPT (Codex) Code sessions use the selected sandbox and show Approve / Deny cards for requested exceptions. Approvals apply only to the displayed request (additional permission grants last for the current turn); unknown request types are rejected. Chat sessions remain read-only without approvals.
 - **Places** and **Memory** on a project page only read instruction and memory files. AI Office never writes them; *Merge* opens a visible session in the project's main folder where the assistant merges the notes (sources are only read, nothing is committed). *Move context* can add the old model's notes for that folder to the handover message; no file changes.
+- **Preview panel pages** (mockups under `~/.ai-office/mockups` and pages a session wrote) open from the next port (4321) on the same addresses, so the page runs normally (its own storage, reading its own files) but cannot reach AI Office's data or sign-in key. Only those two kinds of pages are served there, with the same rules as on 4320. If the port is taken, the panel opens them the old, restricted way.
 - **Previews** open a small proxy on your Tailscale address only, protected by a secret in the link, for 4 hours or until the dev server stops. Anyone with the link can use the whole dev server during that time; share it only with your own devices.
 - **Memory → Rescan files** discovers Markdown memory files in known project folders, both Claude configuration directories, Codex memory folders and custom account folders. It reads external session metadata only to find working directories; it does not analyze conversations and uses no model. Add a folder or individual Markdown file under *Sources*. Files are canonicalized so symlinked account directories do not duplicate the same file. Open a file to read its last-scan snapshot, view raw Markdown or download it; missing sources keep a labeled cached copy.
 - **Search conversations** is separate. Choose *Refresh conversations* explicitly to index local transcripts; no background conversation scan or analysis runs. Cloud-only Claude chats require importing `conversations.json`.

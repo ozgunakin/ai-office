@@ -7223,14 +7223,27 @@ function pvPaint() {
   const { chips, sel } = pv.url ? { chips: [], sel: { live: true } } : pvChips();
   const vers = chips.length > 1 ? `<div class="pg-vers">${chips.map((c) => `<button type="button" class="${c === sel ? 'on' : ''}" data-pg="ver" data-ver="${esc(c.key)}" title="${c.at ? `Written ${esc(ago(c.at))}` : 'As it is on disk now'}">${c.label}</button>`).join('')}
     ${sel.live ? '' : '<span class="pg-old">Older version · images and styles come from the folder as it is now</span>'}</div>` : '';
-  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(pv.url ? urlName : base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals${pv.url && new URL(pv.url).origin !== location.origin ? ' allow-same-origin' : ''}"></iframe></div></div>`;
+  const src = sel.live ? pvFrameSrc(d.url) : null;
+  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(pv.url ? urlName : base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals${src && new URL(src).origin !== location.origin ? ' allow-same-origin' : ''}"></iframe></div></div>`;
   const fr = el.querySelector('.pg-frame');
-  if (sel.live) fr.src = d.url;
+  if (sel.live) fr.src = src;
   else pvOldVersion(sel.key).then((h) => { if (fr.isConnected && h != null) fr.srcdoc = h; });
   pv.ro?.disconnect();
   pv.ro = new ResizeObserver(pvFit);
   pv.ro.observe(el.querySelector('.pg-stage'));
   pvFit();
+}
+/**
+ * Çerçevenin adresi: AI Office'le aynı kökenden gelen taslak (/_mockups) ve dosya linki (/files) sunucunun sayfa portundan açılır
+ * (server/index.js PAGES_PORT). Aynı kökende sandbox allow-same-origin'siz olmak zorunda; orada localStorage ve fetch çalışmıyor, sayfa boş kalıyordu.
+ * Ayrı kökende sayfa kısıtlamasız çalışır ve AI Office'in verisine erişemez. Sayfa portu yoksa (eski sunucu, port dolu) adres aynen.
+ */
+function pvFrameSrc(href) {
+  const port = state.data?.settings?.pages_port;
+  let u; try { u = new URL(href, location.href); } catch { return href; }
+  if (!port || u.origin !== location.origin || !/^\/(_mockups|files)\//.test(u.pathname)) return u.href;
+  u.port = String(port);
+  return u.href;
 }
 /** Eski sürümün içeriği; göreli css/js/resimler şimdiki klasörden (imzalı link) gelsin diye <base> eklenir */
 async function pvOldVersion(vid) {
