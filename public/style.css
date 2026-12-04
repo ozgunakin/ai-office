@@ -4649,7 +4649,6 @@ html:not(.nav-rail) .nav-btn.nav-addon.nav-addon-last::before { bottom: 50%; }
 html:not(.nav-rail) .nav-btn.nav-addon::after { content: ""; position: absolute; left: -9px; top: 50%; width: 7px; height: 1.5px; background: var(--line); border-radius: 1px; }
 html:not(.nav-rail) .nav-btn.nav-addon > .svg { width: 16px; height: 16px; }
 html.nav-rail .nav-btn.nav-addon::before { content: ""; position: absolute; left: -9px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: color-mix(in srgb, #14b8a6 55%, transparent); }
-html.nav-rail .nav-btn:is(:hover, :focus-visible) .nav-addon-t { display: inline; margin-left: 6px; font-size: 10.5px; font-weight: 600; color: var(--dim); }
 .addon-src-hint code { white-space: nowrap; }
 /* Add another source penceresi */
 .ao-sheet .ao-add:not(.big) { border-top: 0; margin-top: 0; padding-top: 0; max-width: none; }
