@@ -478,6 +478,7 @@ function publicSettings() {
     welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1' || !!db.prepare("SELECT 1 FROM sessions WHERE origin = 'office' LIMIT 1").get(),
     from_git: FROM_GIT,
     pages_port: pagesUp ? PAGES_PORT : null, // Preview panelinin sayfaları açtığı port (yukarıda, PAGES_PORT)
+    mockups_dir: path.join(DATA_DIR, 'mockups'), // buraya yazılan sayfaları panel /_mockups adresinden açar (gizli klasör, dosya linki verilmez)
   };
 }
 app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));

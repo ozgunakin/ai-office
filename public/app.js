@@ -7134,6 +7134,9 @@ function pvShow(opts = {}) {
   Object.assign(pv, opts);
   if (!pv.files.includes(pv.file)) pv.file = pv.files.find((f) => !pvScratch(f)) || pv.files[0] || null;
   if (!pv.file) return;
+  // Taslak klasöründeki sayfa (~/.ai-office/mockups) dosya olarak açılamaz (gizli klasör, files.js reddeder): adresiyle aç
+  const mu = pvMockupUrl(pv.file);
+  if (mu) return pvShowUrl(mu);
   pv.open = true; pv.dismissed = false;
   if (chg.open) chgClose(); // ikisi aynı sütunu kullanır
   se.classList.remove('show-ctx');
@@ -7238,6 +7241,11 @@ function pvPaint() {
  * (server/index.js PAGES_PORT). Aynı kökende sandbox allow-same-origin'siz olmak zorunda; orada localStorage ve fetch çalışmıyor, sayfa boş kalıyordu.
  * Ayrı kökende sayfa kısıtlamasız çalışır ve AI Office'in verisine erişemez. Sayfa portu yoksa (eski sunucu, port dolu) adres aynen.
  */
+function pvMockupUrl(file) {
+  const dir = state.data?.settings?.mockups_dir;
+  if (!dir || !file?.startsWith(`${dir}/`)) return null;
+  return new URL(`/_mockups/${file.slice(dir.length + 1).split('/').map(encodeURIComponent).join('/')}`, location.href).href;
+}
 function pvFrameSrc(href) {
   const port = state.data?.settings?.pages_port;
   let u; try { u = new URL(href, location.href); } catch { return href; }
