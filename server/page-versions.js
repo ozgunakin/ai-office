@@ -115,6 +115,6 @@ export function registerPageVersions(app, { wrap, fail, files }) {
     const s = sess(req);
     const r = db.prepare('SELECT path, content FROM page_versions WHERE id = ? AND session_id = ?').get(req.params.vid, s.id);
     if (!r) throw fail(404, 'Version not found');
-    res.json({ html: r.content, base: baseOf(s, r.path) });
+    res.json({ html: r.content, base: baseOf(s, r.path), name: path.basename(r.path) });
   }));
 }

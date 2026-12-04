@@ -1828,7 +1828,7 @@ function projArt(pid) {
   const items = (state.artifacts.items || []).filter((a) => a.session?.project === pid);
   const pv = state.pjArtPv;
   if (items.length && pv) return `<div class="pj-artwrap"><div class="art-grid">${items.map((a) => artCard(a)).join('')}</div>
-    <aside class="pj-artpv"><div class="pg-head"><b>Preview</b><span class="pg-name" title="${esc(pv.title)}">${esc(pv.title)}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-session="${esc(pv.sid)}">Session</button><button class="btn sm icon ghost" type="button" data-artfull aria-label="Full screen" data-tip="Full screen (Esc to leave)">${icon('maximize', 'sm')}</button><button class="btn sm icon ghost" type="button" data-artpvclose aria-label="Close preview" data-tip="Close preview">${icon('x', 'sm')}</button></div>
+    <aside class="pj-artpv"><div class="pg-head"><b>Preview</b><span class="pg-name" title="${esc(pv.title)}">${esc(pv.title)}</span><span class="spacer"></span><button class="btn sm ghost" type="button" data-session="${esc(pv.sid)}">Session</button><button class="btn sm icon ghost" type="button" data-artdl aria-label="Download" data-tip="Download this page">${icon('download', 'sm')}</button><button class="btn sm icon ghost" type="button" data-artfull aria-label="Full screen" data-tip="Full screen (Esc to leave)">${icon('maximize', 'sm')}</button><button class="btn sm icon ghost" type="button" data-artpvclose aria-label="Close preview" data-tip="Close preview">${icon('x', 'sm')}</button></div>
       <div class="pj-artpv-body" id="pj-artpv-body"><div class="dim" style="padding:14px">Loading…</div></div></aside></div>`;
   return items.length ? `<div class="art-grid">${items.map((a) => artCard(a)).join('')}</div>`
     : `<p class="dim art-none">No artifacts in this project yet. Pages Claude publishes to claude.ai, or HTML pages a session writes, show up here.${state.artifacts.shared ? '' : ' Turn on shared memory to include sessions from Terminal and VS Code.'}</p>`;
@@ -3317,7 +3317,8 @@ function renderEvent(ev) {
         if (ev.text) n.querySelector('.body').append(html('<div class="lbl">Output</div>'), html(`<pre>${esc(ev.text)}</pre>`));
         // Komutun ürettiği resim / PDF / HTML (ekran görüntüsü, rapor…): komutta ya da çıktısında geçen yol, sonuç gelince (dosya artık var)
         if (!ev.isError && SHELL_TOOLS.has(n.querySelector('summary b')?.textContent)) {
-          const files = mentionedFiles(`${n.querySelector('.arg')?.textContent || ''}\n${ev.text || ''}`, s.mode === 'agent').filter((f) => !n.querySelector(`a.tool-open[data-file="${CSS.escape(f)}"]`));
+          // En çok 3 (önce komutta geçenler): ls gibi çıktılarda onlarca dosya satıra sığmıyordu
+          const files = mentionedFiles(`${n.querySelector('.arg')?.textContent || ''}\n${ev.text || ''}`, s.mode === 'agent').filter((f) => !n.querySelector(`a.tool-open[data-file="${CSS.escape(f)}"]`)).slice(0, 3);
           if (files.length) {
             n.querySelector('.st').insertAdjacentHTML('beforebegin', files.map((f) => `<a class="tool-open" hidden data-file="${esc(f)}" target="_blank" rel="noopener" title="Open ${esc(f)}">${icon('globe', 'sm')}${esc(base(f))}</a>`).join(''));
             queueFileLinks(files);
@@ -4073,7 +4074,7 @@ function viewConnections() {
     : t === 'general' ? `${head('General', 'How AI Office behaves on this Mac and this device.')}<div class="st-stack">${setupSec()}${foldersSec()}</div>`
     : `${head('Privacy & security', 'Your sign-in key, what leaves this Mac, and what keeps it safe.')}${signInKeyHTML()}${privacySec()}${safeSec()}`;
   return `<div class="wr navy wr-setpage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('gear')}</span><div><h1>Settings</h1><small class="hide-mobile">Your AI accounts, devices, and how AI Office behaves on this Mac.</small></div></div></header>
-    <div class="st">${nav}<div class="st-body">${body}</div></div></div>`;
+    <div class="st-wrap">${nav}<div class="st-body">${body}</div></div></div>`;
 }
 function accountsSec() {
   const d = state.data;
@@ -4613,8 +4614,17 @@ function artBox(pid) {
   return `<section class="panel panel-pad proj-box wr-ps" id="wr-artbox"><div class="section-title"><h2>Artifacts</h2>${items.length ? `<span class="dim">${items.length}</span>` : ''}<span class="spacer"></span><button class="linkish" type="button" data-artall="${esc(pid)}">All ›</button></div>
     ${body}</section>`;
 }
+/** Önizlemedeki artifact'in indirilecek hali (son açılan; Download düğmesi) */
+const ART_EXT = { 'text/html': 'html', 'image/svg+xml': 'svg', 'text/markdown': 'md', 'application/vnd.ant.react': 'jsx', 'application/vnd.ant.mermaid': 'mmd', 'application/vnd.ant.code': 'txt' };
+const artFileName = (title, ext) => { const n = String(title || 'artifact').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 100) || 'artifact'; return n.toLowerCase().endsWith(`.${ext}`) ? n : `${n}.${ext}`; };
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('[data-artdl]')) return;
+  if (!state.artDl) { toast('Still loading…', false); return; }
+  saveFile(state.artDl.name, state.artDl.content, state.artDl.type);
+});
 /** Yerel sayfanın önizlemesi: kayıtlı son sürüm, yalıtılmış çerçevede (Preview paneliyle aynı) */
 async function artPreview(sid, vid, title) {
+  state.artDl = null;
   if (state.route === 'project' && state.projTab === 'art' && !matchMedia('(max-width: 860px)').matches) { // proje sekmesinde: sağda panel
     state.pjArtPv = { sid, vid, title };
     const el = $('#wr-pj-side'); if (el) el.innerHTML = wrProjSide(state.projectId);
@@ -4622,17 +4632,19 @@ async function artPreview(sid, vid, title) {
       const v = await api(`/api/sessions/${sid}/page-versions/${vid}`);
       const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
       const html = /<head[^>]*>/i.test(v.html) ? v.html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + v.html;
+      state.artDl = { name: v.name || artFileName(title, 'html'), content: v.html, type: 'text/html' };
       const box = $('#pj-artpv-body'); if (!box) return;
       box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
       box.querySelector('iframe').srcdoc = html;
     } catch (e) { const box = $('#pj-artpv-body'); if (box) box.innerHTML = `<p class="dim" style="padding:14px">${esc(e.message)}</p>`; }
     return;
   }
-  openSheet(`${sheetHead(esc(title || 'Preview'))}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot"><button class="btn ghost" type="button" data-session="${esc(sid)}">Go to session</button><span class="spacer"></span><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
+  openSheet(`${sheetHead(esc(title || 'Preview'))}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot"><button class="btn ghost" type="button" data-session="${esc(sid)}">Go to session</button><span class="spacer"></span><button class="btn ghost" type="button" data-artdl>${icon('download', 'sm')}<span>Download</span></button><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
   try {
     const v = await api(`/api/sessions/${sid}/page-versions/${vid}`);
     const tag = v.base ? `<base href="${esc(new URL(v.base, location.href).href)}">` : '';
     const html = /<head[^>]*>/i.test(v.html) ? v.html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + v.html;
+    state.artDl = { name: v.name || artFileName(title, 'html'), content: v.html, type: 'text/html' };
     const box = $('.art-pv'); if (!box) return;
     box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
     box.querySelector('iframe').srcdoc = html;
@@ -4641,10 +4653,12 @@ async function artPreview(sid, vid, title) {
 
 /** claude.ai sohbetindeki artifact: dışa aktarımdaki son içerik. HTML/SVG yalıtılmış çerçevede, Markdown metin, diğerleri (React, Mermaid, kod) kod olarak. */
 async function artChatPreview(key) {
+  state.artDl = null;
   const a = (state.artifacts?.items || []).find((x) => x.key === key);
-  openSheet(`${sheetHead(esc(a?.title || 'Preview'), a ? `${esc(a.type_label || 'Artifact')} · ${esc(a.session?.title || '')}` : '')}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot">${a?.url ? `<a class="btn ghost" href="${esc(a.url)}" target="_blank" rel="noopener">${icon('ext', 'sm')}Open in claude.ai</a>` : ''}<span class="spacer"></span><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
+  openSheet(`${sheetHead(esc(a?.title || 'Preview'), a ? `${esc(a.type_label || 'Artifact')} · ${esc(a.session?.title || '')}` : '')}<div class="sheet-body art-pv"><div class="dim">Loading…</div></div><div class="sheet-foot">${a?.url ? `<a class="btn ghost" href="${esc(a.url)}" target="_blank" rel="noopener">${icon('ext', 'sm')}Open in claude.ai</a>` : ''}<span class="spacer"></span><button class="btn ghost" type="button" data-artdl>${icon('download', 'sm')}<span>Download</span></button><button class="btn ghost" type="button" data-artfull>${icon('maximize', 'sm')}<span>Full screen</span></button><button class="btn" type="button" data-close>Close</button></div>`, { wide: true });
   try {
     const v = await api(`/api/artifacts/chat?key=${encodeURIComponent(key)}`);
+    state.artDl = { name: artFileName(a?.title, ART_EXT[v.type] || 'txt'), content: v.content, type: v.type?.startsWith('application/vnd.ant') ? 'text/plain' : v.type || 'text/plain' };
     const box = $('.art-pv'); if (!box) return;
     if (v.type === 'text/html' || v.type === 'image/svg+xml') {
       box.innerHTML = '<iframe class="art-frame" title="Preview" sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>';
@@ -7201,6 +7215,7 @@ function pvPaint() {
     <span class="seg pg-seg">${['desktop', 'phone'].map((m) => `<button type="button" class="${pv.mode === m ? 'on' : ''}" data-pg="mode" data-mode="${m}" title="${m === 'phone' ? 'Phone width (375px)' : 'Desktop width (1280px), scaled to fit'}">${icon(m === 'phone' ? 'phone' : 'laptop', 'sm')}<span>${m === 'phone' ? 'Phone' : 'Desktop'}</span></button>`).join('')}</span>
     <span class="spacer"></span>
     <button class="btn sm icon ghost" type="button" data-pg="reload" aria-label="Reload" title="Reload">${icon('refresh', 'sm')}</button>
+    ${d.url ? `<button class="btn sm icon ghost" type="button" data-pg="download" aria-label="Download" title="Download this page">${icon('download', 'sm')}</button>` : ''}
     ${d.url ? `<a class="btn sm icon ghost" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">${icon('ext', 'sm')}</a>` : ''}
     <button class="btn sm icon ghost" type="button" data-pg="close" aria-label="Close">${icon('x', 'sm')}</button></div>`;
   if (d.error) { el.innerHTML = `${head}<div class="chg-empty">${esc(d.error)}</div>`; return; }
@@ -7228,6 +7243,35 @@ async function pvOldVersion(vid) {
   }
   return pv.cache.get(vid);
 }
+/** Seçili sayfayı indirir: eski sürümse saklanan kopya, değilse diskteki hal ya da adresteki sayfa (sadece HTML; göreli css/resimler gelmez) */
+async function pvDownload() {
+  const name = pv.url ? pvUrlName(pv.url) : base(pv.file);
+  try {
+    if (!pv.url) {
+      const { sel } = pvChips();
+      if (!sel.live) { const v = await api(`/api/sessions/${pv.sid}/page-versions/${sel.key}`); return saveFile(name, v.html, 'text/html'); }
+      return saveFile(name, await fetchBlob(pv.data.url));
+    }
+    // Bu sunucunun sayfası başka adla açıldıysa (localhost ↔ Mac adı) aynı kökenden alınır; dev sunucusu izin vermezse yeni sekme
+    const u = new URL(pv.url);
+    if (u.port === location.port) { u.protocol = location.protocol; u.host = location.host; }
+    saveFile(name, await fetchBlob(u.href));
+  } catch {
+    if (pv.url) { window.open(pv.url, '_blank', 'noopener'); toast('Could not download it here; opened in a new tab (⌘S saves it)', false); }
+    else toast('Could not download this page', false);
+  }
+}
+async function fetchBlob(url) {
+  const r = await fetch(url, { credentials: 'same-origin' });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.blob();
+}
+/** Metni ya da blob'u dosya olarak indirir */
+function saveFile(name, data, type = 'text/plain') {
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type: `${type};charset=utf-8` }));
+  const a = document.createElement('a'); a.href = url; a.download = name || 'download'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 /** Çerçeve seçilen genişlikte çizilir, panele sığacak kadar küçültülür; yükseklik panelin boyu */
 function pvFit() {
   const st = $('#pg .pg-stage'); const box = $('#pg .pg-box'); const fr = $('#pg .pg-frame');
@@ -7246,6 +7290,7 @@ document.addEventListener('click', (e) => {
     case 'open': if (pv.open) pvClose(true); else pvOpenLatest(); break;
     case 'close': pvClose(true); break;
     case 'reload': pvLoad(); break;
+    case 'download': pvDownload(); break;
     case 'ver': pv.ver = t.dataset.ver; pvPaint(); break;
     case 'mode':
       pv.mode = t.dataset.mode; store.set('aio-pv-mode', pv.mode);
