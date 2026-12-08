@@ -2745,6 +2745,12 @@ function hmProjects(ss) {
     return `<button type="button" class="hm-proj${x.need ? ' hot' : ''}" data-openproject="${p.id}" style="--pc:${p.color}"><span class="hmp-hd">${pjLogo(p, 'hmp-logo')}<b>${esc(p.name)}</b></span><span class="hmp-meta">${st}</span><span class="hmp-nums"><span><b>${g.length}</b> ${g.length === 1 ? 'session' : 'sessions'}</span>${(() => { const l = laterItems().filter((x) => x.project_id === p.id).length; return l ? `<span><b>${l}</b> later</span>` : ''; })()}</span>${perDay.some(Boolean) ? areaChart(perDay, p.color, 34) : '<span class="hmp-flat"></span>'}</button>`;
   }).join('')}</div>${more}`;
 }
+/** Sessions kutusunda bir satıra kaç kart sığıyor; değiştiyse kutu o kadar kartla (tam satırlar) yeniden çizilir */
+function hmFitCards() {
+  const g = $('#hm-continue .hm-cards'); if (!g) return;
+  const n = getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length;
+  if (n && n !== state.hmCols) { state.hmCols = n; hmPaintContinue(); }
+}
 function hmPaintContinue() { const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
 function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
 /** Satıra kaç kart sığıyor (auto-fill boş sütunları da sayar); değiştiyse şerit o kadar kartla yeniden çizilir */
@@ -2759,7 +2765,8 @@ function hmFitProjects() {
  * Sıra: seni bekleyen (onay / hata) → çalışan → yeni cevap → en son açılanlar. 8 kart, "Show 8 more" ile uzar. Çipler: durum sayıları + en çok oturumu olan 3 proje.
  * Süzgeç state.hmProj: 'all' | 'st:need' | 'st:working' | 'st:unread' | proje id.
  */
-state.hmProj = 'all'; state.hmContN = 8;
+state.hmProj = 'all'; state.hmCols = 4; state.hmRows = 2; // kart sayısı = satırdaki sütun × satır (hmFitCards ölçer); boş yer kalmasın
+const hmCardN = () => (state.hmCols < 2 ? 3 : state.hmCols) * state.hmRows; // telefonda tek sütun: 6, sonra +6
 const HM_RANK = { need: 0, error: 0, working: 1, unread: 2, idle: 3 };
 const HM_ST = { need: ['Needs you', 'need'], error: ['Error', 'bad'], working: ['Working', 'work'], unread: ['New reply', 'new'] };
 function hmContinueHTML(ss) {
@@ -2771,16 +2778,16 @@ function hmContinueHTML(ss) {
   const f = state.hmProj;
   if (f !== 'all' && !(f.startsWith('st:') ? n[f.slice(3)] : top.some((p) => p.id === f))) state.hmProj = 'all';
   const match = (s) => state.hmProj === 'all' || (state.hmProj.startsWith('st:') ? (state.hmProj === 'st:need' ? ['need', 'error'].includes(wrState(s)) : wrState(s) === state.hmProj.slice(3)) : s.project_id === state.hmProj);
-  const hits = list.filter(match), shown = hits.slice(0, state.hmContN);
+  const hits = list.filter(match), shown = hits.slice(0, hmCardN());
   const week = ss.filter((s) => Date.now() - s.updated_at < 7 * 86400_000).length;
   const chip = (id, label, cnt, p, cls = '') => `<button type="button" class="hm-fchip ${cls} ${state.hmProj === id ? 'on' : ''}" data-hmproj="${id}">${p ? pjLogo(p, 'hmf-logo') : ''}${cnt != null && cls ? `<b>${cnt}</b> ` : ''}${esc(label)}${cnt != null && !cls ? ` <em>${cnt}</em>` : ''}</button>`;
-  const head = `<div class="hm-sh"><span class="hm-ico" style="--c:#0284c7">${icon('refresh', 'sm')}</span><h2>Continue</h2>${week ? `<span class="hm-cnt">· ${week} this week</span>` : ''}<span class="spacer"></span>${ss.length ? '<button class="linkish hm-more" type="button" data-go="war-all">All sessions ›</button>' : ''}</div>`;
+  const head = `<div class="hm-sh"><span class="hm-ico" style="--c:#0284c7">${icon('refresh', 'sm')}</span><h2>Sessions</h2>${week ? `<span class="hm-cnt">· ${week} this week</span>` : ''}<span class="spacer"></span>${ss.length ? '<button class="linkish hm-more" type="button" data-go="war-all">All sessions ›</button>' : ''}</div>`;
   if (!ss.length) return `${head}<div class="hm-empty"><div class="hm-ghosts st" aria-hidden="true"><span><i></i><i></i></span><span><i></i><i></i></span><span><i></i><i></i></span></div><b>Your sessions will show up here</b><span>What needs your answer, what's working and what finished, wherever you started it.</span></div>`;
   return `${head}
     <div class="hm-fchips">${chip('all', 'All')}${n.need ? chip('st:need', 'Needs you', n.need, null, 'st-need') : ''}${n.working ? chip('st:working', 'Working', n.working, null, 'st-work') : ''}${n.unread ? chip('st:unread', n.unread === 1 ? 'New reply' : 'New replies', n.unread, null, 'st-new') : ''}${top.map((p) => chip(p.id, p.name, counts.get(p.id), p)).join('')}<button type="button" class="hm-fchip" data-act="search">${icon('search', 'sm')}Search</button></div>
     <div class="hm-cards">${shown.map(hmCard).join('') || '<p class="ov2-empty">Nothing here right now.</p>'}</div>
     ${hmPhoneTip(list, n)}
-    ${hits.length > shown.length ? `<div class="hm-cmore"><button class="btn sm ghost" type="button" data-hmcmore>Show ${Math.min(8, hits.length - shown.length)} more</button></div>` : state.hmContN > 8 && hits.length > 8 ? '<div class="hm-cmore"><button class="btn sm ghost" type="button" data-hmcless>Show less</button></div>' : ''}`;
+    ${(() => { const more = hits.length > shown.length, less = state.hmRows > 2; return more || less ? `<div class="hm-cmore">${more ? `<button class="btn sm ghost" type="button" data-hmcmore>Show more</button>` : ''}${less ? '<button class="btn sm ghost" type="button" data-hmcless>Show less</button>' : ''}</div>` : ''; })()}`;
 }
 /**
  * Telefon ipucu (kullanıcı: hoş geldinde değil, işe yaradığı anda): bir oturum ilk kez onay beklerken ya da 5 oturumdan sonra, Continue'nun altında tek satır.
@@ -3011,7 +3018,7 @@ function ovFitProjects() {
   btn.hidden = cards.length <= limit;
   btn.textContent = state.ovProjAll ? 'Show fewer' : `Show ${cards.length - limit} more`;
 }
-function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); hmFitProjects(); }
+function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); hmFitProjects(); hmFitCards(); }
 
 // ---------- Home → Tokens: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); önbellekten okunan ayrı, çubuklar yeni girdi + çıktı ----------
 const ovTok = () => store.get('aio-ov-chart') === 'tokens';
@@ -3067,7 +3074,7 @@ document.addEventListener('click', (e) => {
   store.set('aio-ov-chart', b.dataset.ovchart);
   render();
 });
-window.addEventListener('resize', () => { if (state.route === 'home') { ovCharts(); ovFitProjects(); hmFitProjects(); } });
+window.addEventListener('resize', () => { if (state.route === 'home') { ovCharts(); ovFitProjects(); hmFitProjects(); hmFitCards(); } });
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-ovwr], [data-ovall], [data-projmore]');
   if (!t) return;
@@ -5714,13 +5721,13 @@ document.addEventListener('click', async (e) => {
   // Home
   if (d.hnmode) { draft.mode = d.hnmode; hmPaintComposer(); return; }
   if ('hmprojopen' in d) { state.hmProjOpen = !state.hmProjOpen; hmPaintProjects(); return; }
-  if (d.hmproj) { state.hmProj = d.hmproj; state.hmContN = 8; hmPaintContinue(); return; }
+  if (d.hmproj) { state.hmProj = d.hmproj; state.hmRows = 2; hmPaintContinue(); return; }
   if (d.wzgo) { if (d.wzgo === 'next') await wzNext(); else { wz.i = d.wzgo === 'back' ? wz.i - 1 : Number(d.wzgo); paintWelcome(); } return; }
   if (d.wztg) { wz[d.wztg] = !wz[d.wztg]; paintWelcome(); return; }
   if (d.orgtab) { orgFlow.tab = d.orgtab; store.set('aio-org-tab', d.orgtab); orgFlow.error = ''; sheetOrganize(); if (d.orgtab === 'folder' && !orgFlow.folders) loadOrgFolders(); return; }
   if ('orgfall' in d) { orgFlow.allF = true; sheetOrganize(); return; }
-  if ('hmcmore' in d) { state.hmContN += 8; hmPaintContinue(); return; }
-  if ('hmcless' in d) { state.hmContN = 8; hmPaintContinue(); return; }
+  if ('hmcmore' in d) { state.hmRows += 2; hmPaintContinue(); return; }
+  if ('hmcless' in d) { state.hmRows = 2; hmPaintContinue(); $('#hm-continue')?.scrollIntoView({ block: 'nearest' }); return; }
   if (d.hmtry) { const x = HM_TRY[Number(d.hmtry)]; if (x) { draft.text = x[2]; store.set('aio-new-text', draft.text); hmPaintComposer(); const ta = $('#hn-text'); ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); } return; }
   if (d.hmstop) { t.disabled = true; try { await api(`/api/sessions/${d.hmstop}/interrupt`, { method: 'POST' }); toast('Stopping…'); refreshSoon(); } catch (er) { toast(er.message, false); t.disabled = false; } return; }
   if (d.hmswitch) { go('session', { session: d.hmswitch }); for (let i = 0; i < 30 && state.current?.id !== d.hmswitch; i++) await new Promise((r) => setTimeout(r, 100)); if (state.current?.id === d.hmswitch) openTransfer(); return; }

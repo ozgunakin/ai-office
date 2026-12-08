@@ -4769,7 +4769,7 @@ html.nav-rail .nav-btn.nav-addon::before { content: ""; position: absolute; left
 .hmcc-ln.step { font: 11.5px var(--font-mono); color: var(--ok); }
 .hmcc-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .hmcc-acts .hm-ask .wr-ab { padding: 4px 11px; font-size: 12.5px; }
-.hm-cmore { display: flex; justify-content: center; }
+.hm-cmore { display: flex; justify-content: center; gap: 6px; }
 .hm-fchip b { font-weight: 700; color: var(--c, var(--text)); }
 .hm-fchip.st-need { --c: var(--need, #ea7a0c); } .hm-fchip.st-work { --c: var(--ok); } .hm-fchip.st-new { --c: var(--new, #2563eb); }
 /* boş durumlar: hayalet kartlar */
