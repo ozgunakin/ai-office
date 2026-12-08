@@ -227,7 +227,7 @@ The service restarts on its own after a crash. It stays down when it cannot star
 | `TAILSCALE_IP` | detected | Set it if the Tailscale address is not found automatically |
 | `AI_OFFICE_TELEMETRY` | on | `0` turns off anonymous usage stats (`DO_NOT_TRACK=1` does too); see *Usage statistics* |
 
-In the app, **Settings** can set an optional projects folder: new projects get a folder inside it, and sessions started there are sorted into the matching project. Each project can also have its own folder and more places (folders or repositories, optionally a branch prefix).
+In the app, **Settings** can set an optional home folder (where your projects live; the first-run welcome suggests one): new projects get a folder inside it, and sessions started there are sorted into the matching project. Each project can also have its own folder and more places (folders or repositories, optionally a branch prefix).
 
 AI Office also lists Claude Code and Codex sessions you started elsewhere (Terminal, VS Code, the desktop apps, and other apps such as Conductor or Cowork), labelled with the app they came from. It reads their own history files on this Mac, never writes to them, and sorts each session into a project by the folder it ran in, or for sessions started in your home folder, by the files it edited. Sessions you move by hand stay where you put them.
 

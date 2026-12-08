@@ -1,7 +1,9 @@
-// "Organize with Claude": projesiz oturumlara proje önerir. Yalnızca kullanıcı isteyince, tek model çağrısı; uygulama kullanıcı onaylayınca.
-// Kabuk kararıyla çelişmez: sadece AI Office'in kendi proje etiketlerini değiştirir; klasörlere, hafıza dosyalarına ve oturumlara dokunmaz.
+// Organize: projesiz oturumları projelere ayırır. İki yol: By folder (modelsiz; oturumların açıldığı klasörler) ve With Claude (tek model çağrısı).
+// İkisi de sadece öneri; uygulama kullanıcı onaylayınca. Sadece AI Office'in kendi proje etiketlerini değiştirir; klasörlere, hafıza dosyalarına ve oturumlara dokunmaz.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
@@ -18,6 +20,62 @@ function pickAccount() {
   return list.find((a) => a.is_default) || list.find((a) => a.auth === 'subscription') || list[0] || null;
 }
 const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/** Proje klasörü olamayacak yerler: ev klasörü, kök, geçici klasörler, AI Office'in sohbet klasörü */
+function plainFolder(dir) {
+  if (!dir || !path.isAbsolute(dir)) return false;
+  const d = path.resolve(dir), h = os.homedir();
+  if (d === h || d === path.dirname(h) || d === '/') return false;
+  const chat = path.resolve(CHAT_DIR);
+  if (d === chat || d.startsWith(`${chat}${path.sep}`)) return false;
+  if (d.startsWith(`${h}${path.sep}`)) return true; // ev klasörünün altı hiçbir zaman geçici klasör değil
+  const tmp = [os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders', CHAT_DIR].map((x) => path.resolve(x));
+  return !tmp.some((t) => d === t || d.startsWith(`${t}${path.sep}`));
+}
+/**
+ * Bir grup oturumun klasörü (AI Office'in kendi tahmini; modelin söylediği sadece yedek): en çok oturumun açıldığı klasör, en az yarısı oradaysa.
+ * Değilse oturumların ortak üst klasörü (ev klasörü ve kökten derinse). Dönen: { path, n, total } (n oturum o klasörde ya da altında) ya da null.
+ */
+export function guessFolder(cwds) {
+  const all = cwds.filter(Boolean).map((c) => path.resolve(c));
+  const ok = all.filter(plainFolder);
+  if (!ok.length) return null;
+  const count = new Map();
+  for (const c of ok) count.set(c, (count.get(c) || 0) + 1);
+  const [top, n] = [...count].sort((a, b) => b[1] - a[1])[0];
+  if (n * 2 >= all.length) return { path: top, n, total: all.length };
+  let common = ok[0];
+  for (const c of ok) while (common !== c && !c.startsWith(`${common}${path.sep}`) && path.dirname(common) !== common) common = path.dirname(common);
+  if (!plainFolder(common)) return null;
+  const under = ok.filter((c) => c === common || c.startsWith(`${common}${path.sep}`)).length;
+  return under * 2 >= all.length ? { path: common, n: under, total: all.length } : null;
+}
+
+/**
+ * By folder (modelsiz): projesiz oturumlar açıldıkları klasöre göre. Her klasör bir proje adayı; çok oturumlu ya da git reposu olanlar önerilen (baştan işaretli).
+ * Ev klasörü ve geçici klasörler proje olamaz: ayrı satırda sayıları (With Claude onları da gruplar).
+ */
+export function folderGroups() {
+  const unfiled = sessionsRepo.list(5000).filter((s) => !s.archived && !s.project_id);
+  const by = new Map();
+  let loose = 0;
+  for (const s of unfiled) {
+    if (s.mode === 'chat' || !plainFolder(s.cwd)) { loose++; continue; }
+    const d = path.resolve(s.cwd);
+    const g = by.get(d) || { path: d, ids: [], last: 0 };
+    g.ids.push(s.id); g.last = Math.max(g.last, s.updated_at || 0);
+    by.set(d, g);
+  }
+  const taken = new Set(projectsRepo.list().map((p) => p.name.toLocaleLowerCase()));
+  const folders = [...by.values()].map((g) => {
+    const git = fs.existsSync(path.join(g.path, '.git'));
+    return { path: g.path, name: path.basename(g.path), session_ids: g.ids, count: g.ids.length, last: g.last, git, exists: fs.existsSync(g.path),
+      suggested: g.ids.length >= 3 || (git && g.ids.length >= 2), name_taken: taken.has(path.basename(g.path).toLocaleLowerCase()) };
+  }).sort((a, b) => b.count - a.count || b.last - a.last);
+  // Başka aday klasörlerin üst klasörü (çalışma alanı gibi) baştan işaretli gelmez: proje olursa alt klasörlerde açılan oturumları da toplar
+  for (const f of folders) if (folders.some((x) => x.path.startsWith(`${f.path}${path.sep}`))) { f.suggested = false; f.parent = true; }
+  return { folders, loose, total: unfiled.length };
+}
 
 const PROMPT = `You organize a person's AI work sessions into projects.
 You get the person's existing projects and a list of sessions that are not in any project yet (title, folder, first message, last reply).
@@ -64,8 +122,12 @@ export async function suggestProjects() {
     sessions.forEach((k) => used.add(k));
     if (!sessions.length) continue;
     const name = existing ? projectsRepo.get(existing).name : clip(g.name, 60) || 'New project';
-    const folder = !existing && typeof g.folder === 'string' && g.folder.trim() && !/^~\/?$/.test(g.folder.trim()) ? g.folder.trim() : null;
-    groups.push({ existing, name, folder, sessions: sessions.map((k) => ({ id: keys.get(k).id, title: keys.get(k).title, provider: keys.get(k).provider })) });
+    // Klasör: önce oturumların gerçekten açıldığı yer; bulunamazsa modelin söylediği (ev klasörü değilse)
+    const guess = existing ? null : guessFolder(sessions.map((k) => keys.get(k).cwd));
+    const said = !existing && typeof g.folder === 'string' && g.folder.trim() ? g.folder.trim().replace(/^~(?=\/|$)/, os.homedir()) : null;
+    const folder = guess?.path || (said && plainFolder(said) ? said : null);
+    groups.push({ existing, name, folder: folder ? home(folder) : null, folder_why: guess ? { n: guess.n, total: guess.total } : null,
+      sessions: sessions.map((k) => ({ id: keys.get(k).id, title: keys.get(k).title, provider: keys.get(k).provider })) });
   }
   const leave = [...keys].filter(([k]) => !used.has(k)).map(([, s]) => ({ id: s.id, title: s.title, provider: s.provider }));
   return { groups, leave, total: unfiled.length, account: account.label, auth: account.auth, cost };

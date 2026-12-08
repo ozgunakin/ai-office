@@ -56,3 +56,38 @@ test('undo removes a project it created when it is empty again', () => {
   assert.deepEqual(undoProjects(r.undo), { restored: 1, removed: 1 });
   assert.equal(projectsRepo.get(p.id), null);
 });
+
+// Klasör tahmini: oturumların açıldığı yer; ev klasörü, geçici klasörler proje klasörü olmaz
+const { guessFolder, folderGroups } = await import('../server/organize.js');
+const H = os.homedir();
+test('guessFolder picks the folder most sessions ran in', () => {
+  assert.deepEqual(guessFolder([`${H}/w/app`, `${H}/w/app`, `${H}/w/app`, `${H}/w/other`]), { path: `${H}/w/app`, n: 3, total: 4 });
+});
+test('guessFolder falls back to the shared parent, never the home folder or a temp folder', () => {
+  assert.deepEqual(guessFolder([`${H}/w/app/a`, `${H}/w/app/b`, `${H}/w/app/c`]), { path: `${H}/w/app`, n: 3, total: 3 });
+  assert.equal(guessFolder([`${H}/a`, `${H}/b`, `${H}/c`]), null);
+  assert.equal(guessFolder([H, H, `${H}/x`]), null);
+  assert.equal(guessFolder(['/tmp/x', '/tmp/x']), null);
+  assert.equal(guessFolder(['/a/b', '/c/d', '/e/f']), null);
+  assert.equal(guessFolder([]), null);
+});
+test('folderGroups lists unfiled sessions by folder; home and chat sessions are counted apart', () => {
+  const mk2 = (id, cwd, mode = 'agent') => sessionsRepo.insert({ id, provider: 'claude', account_id: 'a', mode, cwd, title: id });
+  for (const i of [1, 2, 3]) mk2(`fa${i}`, `${H}/code/alpha`);
+  mk2('fb1', `${H}/code/beta`);
+  mk2('fh1', H);
+  mk2('fc1', '', 'chat');
+  const r = folderGroups();
+  const alpha = r.folders.find((f) => f.name === 'alpha');
+  assert.equal(alpha.count, 3); assert.equal(alpha.suggested, true); assert.deepEqual(alpha.session_ids.sort(), ['fa1', 'fa2', 'fa3']);
+  assert.equal(r.folders.find((f) => f.name === 'beta').suggested, false);
+  assert.ok(!r.folders.some((f) => f.path === H));
+  assert.ok(r.loose >= 2);
+});
+test('a folder that holds other candidate folders is not ticked by default', () => {
+  for (const i of [1, 2, 3]) sessionsRepo.insert({ id: `fw${i}`, provider: 'claude', account_id: 'a', mode: 'agent', cwd: `${H}/code`, title: `fw${i}` });
+  const r = folderGroups();
+  const ws = r.folders.find((f) => f.path === `${H}/code`);
+  assert.equal(ws.suggested, false); assert.equal(ws.parent, true);
+  assert.equal(r.folders.find((f) => f.name === 'alpha').suggested, true);
+});

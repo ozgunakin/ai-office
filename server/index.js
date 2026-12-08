@@ -32,7 +32,7 @@ import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, memoryOn
 import { GRAPH_SYSTEM, cleanGraph, convParts, extractJson, graphInput } from './memory-graph.js';
 import { collectChatArtifacts, collectClaudeArtifacts, htmlTitle, mergeArtifacts } from './artifacts.js';
 import { memoryConnectionState, setMemoryConnection, setMemoryOptions, staleConnection } from './memory-connect.js';
-import { applyProjects, suggestProjects, undoProjects } from './organize.js';
+import { applyProjects, folderGroups, suggestProjects, undoProjects } from './organize.js';
 import { detectSetup, setupPrompt } from './setup.js';
 import { ASK_PROVIDERS, KEYWORDS_SYSTEM, SHARED_SYSTEM, askMemory, askPrompt, notesText, parseSearches, sharedPrompt } from './ask-memory.js';
 import { annotateRunning, assignProjects, canAutoPlace, dismissPlace, instructionHealth, placeOf, placesRepo, matchPath, ruleSuggestion, rulesContext, scanSessions, scanState, slug, unsortedPlaces, folderSuggestions } from './places.js';
@@ -367,6 +367,7 @@ app.get('/api/overview', wrap(async (req, res) => {
     addons: publicAddons(),
     sessions,
     owner: OWNER,
+    home: os.homedir(), // hoş geldin → Home folder önerisi (ev klasörü proje klasörü olmaz)
     hosts: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), via: TS_IP ? `Tailscale · ${TS_IP}` : 'local only', status: 'online', agents: ['Claude Code', 'Codex', 'Gemini CLI', 'Kimi Code'] }],
     stats: {
       apiCostToday: Object.entries(costTodayByAccount).filter(([id]) => accountsRepo.get(id)?.auth === 'api').reduce((n, [, c]) => n + c, 0),
@@ -483,7 +484,7 @@ function publicSettings() {
 }
 app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));
 app.patch('/api/settings', wrap(async (req, res) => {
-  if ('work_dir' in (req.body || {})) { settingsRepo.set('work_dir', expandPath(req.body.work_dir, 'Projects folder')); reassign(); }
+  if ('work_dir' in (req.body || {})) { settingsRepo.set('work_dir', expandPath(req.body.work_dir, 'Home folder')); reassign(); }
   if ('telemetry' in (req.body || {})) setTelemetry(!!req.body.telemetry);
   if (req.body?.telemetry_welcomed || req.body?.welcomed) { settingsRepo.set('welcomed', '1'); markWelcomed(); }
   res.json(publicSettings());
@@ -623,6 +624,7 @@ app.post('/api/organize/suggest', wrap(async (req, res) => {
   organizing = true;
   try { res.json(await suggestProjects()); } catch (e) { throw fail(400, e.message); } finally { organizing = false; }
 }));
+app.get('/api/organize/folders', wrap(async (req, res) => res.json(folderGroups())));
 app.post('/api/organize/apply', wrap(async (req, res) => { const r = applyProjects(req.body?.groups); broadcastBoard({ type: 'new' }); res.json(r); }));
 app.post('/api/organize/undo', wrap(async (req, res) => { const r = undoProjects(req.body?.undo); broadcastBoard({ type: 'new' }); res.json(r); }));
 
@@ -705,7 +707,7 @@ app.post('/api/projects/:id/places', wrap(async (req, res) => {
   if (!projectsRepo.get(req.params.id)) throw fail(404, 'Project not found');
   const p = expandPath(req.body?.path, 'Folder');
   if (!p || p === os.homedir() || p === '/') throw fail(400, 'Pick a project or repository folder, not your home folder');
-  if (p === settingsRepo.all().work_dir) throw fail(400, 'That is your projects folder; pick the folder of this project inside it');
+  if (p === settingsRepo.all().work_dir) throw fail(400, 'That is your home folder; pick the folder of this project inside it');
   const branch = String(req.body?.branch || '').trim().slice(0, 120);
   placesRepo.add(req.params.id, req.body?.repo ? placeOf(p) : p, branch);
   reassign();
@@ -732,7 +734,7 @@ app.post('/api/projects/:id/folder', wrap(async (req, res) => {
   const p = projectsRepo.get(req.params.id);
   if (!p) throw fail(404, 'Project not found');
   const root = settingsRepo.all().work_dir;
-  if (!root) throw fail(400, 'Set a projects folder in Settings first');
+  if (!root) throw fail(400, 'Set your home folder in Settings first');
   const name = String(req.body?.name || '').trim();
   if (!name || name.startsWith('.') || /[/\\]|\.\./.test(name)) throw fail(400, 'Give the folder a simple name, without slashes');
   const dir = path.join(root, name);

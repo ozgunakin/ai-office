@@ -613,7 +613,7 @@ function homeAsk(p, list) {
       <button class="btn sm" type="button" data-sethome="${esc(x.path)}" data-pid="${p.id}">Use this</button></div>`).join('');
   const create = workDir()
     ? `<button class="btn sm" type="button" data-createfolder="${p.id}">${icon('plus', 'sm')}Create ${esc(home(workDir()))}/${esc(slug(p.name))}…</button>`
-    : `<div class="home-nowd"><span class="dim">To create a new folder, first choose where your projects live.</span><button class="btn sm" type="button" data-act="set-workdir">${icon('gear', 'sm')}Set projects folder in Settings</button></div>`;
+    : `<div class="home-nowd"><span class="dim">To create a new folder, first choose your home folder: where your projects live.</span><button class="btn sm" type="button" data-act="set-workdir">${icon('gear', 'sm')}Set your home folder in Settings</button></div>`;
   return `<div class="dim" style="font-size:13.5px">No main folder yet. New sessions start in it and the project’s notes come together there.</div>
     ${rows ? `<div class="home-picks">${rows}</div>` : ''}${create}
     <button class="btn sm ghost" type="button" data-act="edit-project" data-id="${p.id}">${icon('folder', 'sm')}${list.length ? 'Another folder…' : 'Pick an existing folder…'}</button>`;
@@ -656,7 +656,7 @@ async function setHome(pid, dir) {
     if (state.route === 'memory') loadMemoryOverview();
   } catch (e) { toast(e.message, false); }
 }
-const PLACE_KIND = { folder: 'Project folder', root: 'In your projects folder', place: 'Added place' };
+const PLACE_KIND = { folder: 'Project folder', root: 'In your home folder', place: 'Added place' };
 /** Projenin yerleri, her yerdeki talimat dosyaları (üst klasörler dahil) ve hangi aracın ortak AGENTS.md'yi gördüğü */
 function placesBody(p, pl) {
   const rows = pl.places.map((x) => {
@@ -1320,7 +1320,9 @@ const wrArchived = () => {
  * My Sessions'ın iki görünümü (List, Cards) aynı süzgeçleri kullanır: arama, proje, durum, model.
  * Arama sunucuda başlık, mesaj ve komutlarda yapılır (eski All sessions listesi gibi); cevap gelene kadar eldeki veride başlık, proje, klasör, son mesaj.
  */
-state.wrProv = 'all'; state.wrHits = null; let wrSearchTimer = null;
+state.wrProv = 'all'; state.wrFrom = 'all'; state.wrHits = null; let wrSearchTimer = null;
+/** Oturumun açıldığı yer (Started in süzgeci): office | terminal | vscode | desktop | app | imported */
+const wrFrom = (s) => (ORIGINS[s.origin] || s.origin === 'imported' ? s.origin : 'office');
 function wrSearch() {
   clearTimeout(wrSearchTimer);
   const q = state.wrQ.trim();
@@ -1336,10 +1338,12 @@ function wrList(anyStatus = false) {
   const q = state.wrQ.trim(), ql = q.toLocaleLowerCase('tr');
   const hits = q && state.wrHits?.q === q ? state.wrHits.byId : null;
   let base = wrSessions();
-  if (hits) base = base.filter((s) => hits.has(s.id)).map((s) => ({ ...s, match: hits.get(s.id).match }));
-  else if (q) base = base.filter((s) => [s.title, project(s.project_id)?.name, s.cwd, s.last, s.model, acct(s.account_id)?.label].join(' ').toLocaleLowerCase('tr').includes(ql));
+  const meta = (s) => [s.title, project(s.project_id)?.name, s.cwd, s.branch, s.last, s.model, acct(s.account_id)?.label, originName(s)].join(' ').toLocaleLowerCase('tr').includes(ql);
+  if (hits) base = base.filter((s) => hits.has(s.id) || meta(s)).map((s) => (hits.has(s.id) ? { ...s, match: hits.get(s.id).match } : s));
+  else if (q) base = base.filter(meta);
   return base.filter(wrInPf)
     .filter((s) => state.wrProv === 'all' || s.provider === state.wrProv)
+    .filter((s) => state.wrFrom === 'all' || wrFrom(s) === state.wrFrom)
     .filter((s) => anyStatus || wrIn(s, state.wrFilter))
     .sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at);
 }
@@ -1348,7 +1352,7 @@ function wrList(anyStatus = false) {
  * Arama ya da filtre varken sınır yok (eşleşen hepsi, aynı sırayla).
  */
 function wrLatest(list) {
-  const all = !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all';
+  const all = !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all' || state.wrFrom !== 'all';
   const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
   return all ? { shown: sorted, more: 0 } : { shown: sorted.slice(0, state.wrLatestN), more: Math.max(0, sorted.length - state.wrLatestN) };
 }
@@ -1488,7 +1492,16 @@ function wrStatusSelect() {
   return `<label class="tool-pill wr-sf${state.wrFilter !== 'all' ? ' on' : ''}" title="Show sessions that are">${icon('clock', 'sm')}<span class="pill-text"></span><select id="wr-sf" aria-label="Status">
     ${opts.map(([k, l]) => `<option value="${k}" ${state.wrFilter === k ? 'selected' : ''}>${l}${k === 'all' ? '' : ` (${all.filter((s) => wrIn(s, k)).length})`}</option>`).join('')}</select></label>`;
 }
-const wrFiltered = () => !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all' || wrPfOk() !== 'all';
+const wrFiltered = () => !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all' || state.wrFrom !== 'all' || wrPfOk() !== 'all';
+/** Started in süzgeci: sadece oturumu olan yerler; tek yer varsa görünmez */
+const WR_FROM = { office: 'AI Office', terminal: 'Terminal', vscode: 'VS Code', desktop: 'Desktop app', app: 'Other app', imported: 'Imported' };
+function wrFromSelect() {
+  const n = {}; for (const s of wrSessions()) n[wrFrom(s)] = (n[wrFrom(s)] || 0) + 1;
+  const ks = Object.keys(WR_FROM).filter((k) => n[k]);
+  if (ks.length < 2 && state.wrFrom === 'all') return '';
+  return `<label class="tool-pill wr-ff${state.wrFrom !== 'all' ? ' on' : ''}" title="Show sessions started in">${icon('laptop', 'sm')}<span class="pill-text"></span><select id="wr-ff" aria-label="Started in">
+    <option value="all" ${state.wrFrom === 'all' ? 'selected' : ''}>Started anywhere</option>${ks.map((k) => `<option value="${k}" ${state.wrFrom === k ? 'selected' : ''}>${WR_FROM[k]} (${n[k]})</option>`).join('')}</select></label>`;
+}
 /** Model süzgeci: sadece oturumu olan sağlayıcılar */
 function wrProvSelect() {
   const have = new Set(wrSessions().map((s) => s.provider));
@@ -2243,7 +2256,7 @@ function viewWarRoom() {
       </span>
       <div class="wr-tools">
         <input class="input wr-search" id="wr-q" type="search" placeholder="Search sessions…" title="Searches titles, messages and commands" value="${esc(state.wrQ)}" autocomplete="off" aria-label="Search sessions">
-        ${wrPfSelect()}${wrStatusSelect()}${wrProvSelect()}
+        ${wrPfSelect()}${wrStatusSelect()}${wrProvSelect()}${wrFromSelect()}
         <span class="wr-count" id="wr-count">${state.wrProj === 'archived' ? '' : wrCount(wrList().length)}</span>${wrGroupBtn()}${wrViewSeg()}
       </div>
     </header>
@@ -2398,6 +2411,7 @@ document.addEventListener('change', (e) => {
   if (e.target.id === 'wr-pf') { state.wrPf = e.target.value; store.set('aio-wr-pf', state.wrPf); render(); } // başlıktaki proje süzgeci
   if (e.target.id === 'wr-sf') { state.wrFilter = e.target.value; render(); } // durum süzgeci
   if (e.target.id === 'wr-mf') { state.wrProv = e.target.value; render(); } // model süzgeci
+  if (e.target.id === 'wr-ff') { state.wrFrom = e.target.value; render(); } // Started in süzgeci
 });
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-wrparch], [data-wrpunarch], [data-wrrename], [data-wrauto], [data-wrmovectx], [data-wredit], [data-wrpmove], [data-wrpdel], [data-wrlatest], [data-wrproj], [data-wrgroup], [data-wrpop], [data-wr], [data-wrmore], [data-wrclose], [data-wrfullsession], [data-wrfull], [data-wrscrim]');
@@ -2616,7 +2630,7 @@ function ovAcctHead(a) {
 const OV_LIMIT_ROWS = 4;
 function ovLimitsHtml() {
   const accts = (state.data?.accounts || []).filter((a) => a.enabled);
-  if (!accts.length) return '<div class="ov-empty">No accounts yet. Add one under Models &amp; hosts.</div>';
+  if (!accts.length) return '<div class="ov-empty">Your plan limits show here after your first session on each account: how much of the 5-hour and weekly limit is used.</div>';
   const sorted = [...accts].sort((a, b) => ovPeak(b) - ovPeak(a));
   const shown = sorted; // Home'da hepsi açık (kullanıcı isteği 2026-11-21; "+N more" kalktı)
   return `${shown.map((a) => {
@@ -2636,8 +2650,6 @@ function viewOverview() {
   const d = state.data;
   if (!d) return '<div class="page"><div class="loading">Loading…</div></div>';
   const ss = d.sessions.filter((s) => !s.archived && isCurrent(s));
-  const needs = ss.filter((s) => ['need', 'error'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
-  const running = ss.filter((s) => wrState(s) === 'working').sort((a, b) => b.updated_at - a.updated_at);
   const h = new Date().getHours();
   const name = (d.owner || '').split(/\s+/)[0];
   loadUsage(); loadLater(); loadTodos(); if (!state.memSearch) loadMemSearch();
@@ -2654,21 +2666,19 @@ function viewOverview() {
       </div>
       <div id="hm-setup">${hmSetupHTML()}</div>
       ${hmComposerHTML()}
-      ${needs.length ? `<section class="panel hm-sec hm-needs"><div class="hm-sh">${ico('alert', '#ea7a0c')}<h2>Needs you</h2><span class="hm-n warn">${needs.length}</span><span class="spacer"></span><span class="hm-hint hide-mobile">Press <kbd>N</kbd> for the next one</span><button class="linkish hm-more" type="button" data-go="war">War Room ›</button></div>
-        <div class="hm-rows">${needs.slice(0, 5).map(hmNeedRow).join('')}</div></section>` : ''}
-      ${running.length ? `<section class="panel hm-sec"><div class="hm-sh">${ico('play', '#14b8a6')}<h2>Running now</h2><span class="hm-cnt">· ${running.length}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="grid">Open in Grid ›</button></div>
-        <div class="hm-run">${running.slice(0, 4).map(hmRunCard).join('')}</div></section>` : ''}
-      ${(d.projects || []).length ? `<section class="panel hm-sec"><div class="hm-sh">${ico('folder', '#0284c7')}<h2>Projects</h2><span class="hm-cnt">· ${d.projects.length}</span><button class="linkish hm-more hm-allproj" type="button" data-go="projects">All projects ›</button><span class="spacer"></span>${(() => { const n = ss.filter((x) => !x.project_id).length; return n ? `<button class="btn sm org-btn hide-mobile" type="button" data-act="organize" title="Claude suggests projects for sessions that are not in one; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled</button>` : ''; })()}
+      ${hmFirstHTML(ss)}
+      <section class="panel hm-sec" id="hm-continue">${hmContinueHTML(ss)}</section>
+      ${(d.projects || []).length ? `<section class="panel hm-sec"><div class="hm-sh">${ico('folder', '#0284c7')}<h2>Projects</h2><span class="hm-cnt">· ${d.projects.length}</span><button class="linkish hm-more hm-allproj" type="button" data-go="projects">All projects ›</button><span class="spacer"></span>${(() => { const n = ss.filter((x) => !x.project_id).length; return n ? `<button class="btn sm org-btn hide-mobile" type="button" data-act="organize" title="Group sessions into projects, by folder or with Claude; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled</button>` : ''; })()}
           <label class="hm-pfind">${icon('search', 'sm')}<input id="hm-pq" type="search" placeholder="Find a project" value="${esc(state.hmProjQ || '')}" aria-label="Find a project" autocomplete="off"></label></div>
-        <div id="hm-projs">${hmProjects(ss)}</div></section>` : ''}
+        <div id="hm-projs">${hmProjects(ss)}</div></section>`
+    : `<section class="panel hm-sec"><div class="hm-sh">${ico('folder', '#0284c7')}<h2>Projects</h2><span class="spacer"></span>${ss.length ? `<button class="btn sm org-btn" type="button" data-act="organize">${icon('spark', 'sm')}Organize ${ss.length} ${ss.length === 1 ? 'session' : 'sessions'}</button>` : ''}<button class="btn sm" type="button" data-act="new-project">${icon('plus', 'sm')}New project</button></div>
+        <div class="hm-empty"><div class="hm-ghosts pj" aria-hidden="true"><span><i></i><i></i></span><span><i></i><i></i></span><span><i></i><i></i></span></div><b>Your projects will show up here</b>
+          <span>A project is a folder plus its sessions, plans and memory. New ones get a folder in ${workDir() ? `your home folder <code>${esc(home(workDir()))}</code>` : 'your home folder'}; you can also point one at a folder you already have.</span></div></section>`}
       <div class="hm-two">
-        <section class="panel hm-sec" id="hm-continue">${hmContinueHTML(ss)}</section>
-        <div class="hm-col">
-          <section class="panel hm-sec"><div class="hm-sh">${ico('check', '#14b8a6')}<h2>For you</h2><span class="hm-cnt" id="hm-todo-n"></span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="todo">All ›</button></div><small class="hm-sub">Your own to-dos</small>
-            <div id="ov-todos">${ovTodos()}</div></section>
-          <section class="panel hm-sec"><div class="hm-sh">${ico('pin', '#0ea5e9')}<h2>For agents</h2><span class="hm-cnt">${laterItems().length ? `· ${laterItems().length}` : ''}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="open-later">All ›</button></div><small class="hm-sub">Later items in your projects. Start hands one to a new session.</small>
-            <div id="ov-later">${hmLaterHTML()}</div></section>
-        </div>
+        <section class="panel hm-sec"><div class="hm-sh">${ico('check', '#14b8a6')}<h2>For you</h2><span class="hm-cnt" id="hm-todo-n"></span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="todo">All ›</button></div><small class="hm-sub">Your own to-dos</small>
+          <div id="ov-todos">${ovTodos()}</div></section>
+        <section class="panel hm-sec"><div class="hm-sh">${ico('pin', '#0ea5e9')}<h2>For agents</h2><span class="hm-cnt">${laterItems().length ? `· ${laterItems().length}` : ''}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="open-later">All ›</button></div><small class="hm-sub">Later items in your projects. Start hands one to a new session.</small>
+          <div id="ov-later">${hmLaterHTML()}</div></section>
       </div>
       <div class="hm-two">
         <section class="panel hm-sec"><div class="hm-sh">${ico('branch', '#64748b')}<h2>Tidy up</h2><span class="hm-cnt">${ovTidyCount() ? `· ${ovTidyCount()}` : ''}</span></div><div id="ov-tidy">${ovTidy()}</div></section>
@@ -2712,12 +2722,6 @@ function hmNeedRow(s) {
     : `${limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>` : ''}<button class="btn sm ghost" type="button" data-session="${s.id}">Open</button>`;
   return `<div class="hm-row hm-need" data-session="${s.id}">${tag}<span class="hm-main"><b>${esc(s.title || 'Untitled')}</b>${p ? `<span class="hm-pn">${esc(p.name)}</span>` : ''}${cmd}</span><span class="hm-acts">${acts}</span></div>`;
 }
-/** Çalışan oturum kartı: ne yaptığı, proje, son hareket; Stop / Open */
-function hmRunCard(s) {
-  const p = project(s.project_id);
-  return `<div class="hm-card"><div class="hm-ct"><b>${esc(s.title || 'Untitled')}</b><small>${p ? `${esc(p.name)} · ` : ''}<b>${esc(ago(s.updated_at).replace(/ ago$/, ''))}</b></small></div>
-    <div class="hm-cb"><code>› ${esc(humanAct(s.act) || 'Working…')}</code><button class="btn sm danger-ghost" type="button" data-hmstop="${s.id}">Stop</button><button class="btn sm" type="button" data-session="${s.id}">Open</button></div></div>`;
-}
 /** Proje kartları: en son hareket edenler; çalışan ve bekleyen sayısı */
 function hmProjects(ss) {
   const by = new Map();
@@ -2741,6 +2745,7 @@ function hmProjects(ss) {
     return `<button type="button" class="hm-proj${x.need ? ' hot' : ''}" data-openproject="${p.id}" style="--pc:${p.color}"><span class="hmp-hd">${pjLogo(p, 'hmp-logo')}<b>${esc(p.name)}</b></span><span class="hmp-meta">${st}</span><span class="hmp-nums"><span><b>${g.length}</b> ${g.length === 1 ? 'session' : 'sessions'}</span>${(() => { const l = laterItems().filter((x) => x.project_id === p.id).length; return l ? `<span><b>${l}</b> later</span>` : ''; })()}</span>${perDay.some(Boolean) ? areaChart(perDay, p.color, 34) : '<span class="hmp-flat"></span>'}</button>`;
   }).join('')}</div>${more}`;
 }
+function hmPaintContinue() { const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
 function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
 /** Satıra kaç kart sığıyor (auto-fill boş sütunları da sayar); değiştiyse şerit o kadar kartla yeniden çizilir */
 function hmFitProjects() {
@@ -2749,29 +2754,73 @@ function hmFitProjects() {
   const cols = n < 3 ? 6 : n; // telefon ve dar ekran: alt alta 6 kart (eskisi gibi)
   if (n && cols !== state.hmProjCols) { state.hmProjCols = cols; hmPaintProjects(); }
 }
-/** Continue: son oturumlar, projeye göre süzgeç (state.hmProj); altta son 14 gündeki diğerleri */
-state.hmProj = 'all';
+/**
+ * Continue (taslak aioffice-home-continue.html, kullanıcı onayı 2026-12-08): eski Needs you, Running now ve Continue tek bölüm, kartlarla.
+ * Sıra: seni bekleyen (onay / hata) → çalışan → yeni cevap → en son açılanlar. 8 kart, "Show 8 more" ile uzar. Çipler: durum sayıları + en çok oturumu olan 3 proje.
+ * Süzgeç state.hmProj: 'all' | 'st:need' | 'st:working' | 'st:unread' | proje id.
+ */
+state.hmProj = 'all'; state.hmContN = 8;
+const HM_RANK = { need: 0, error: 0, working: 1, unread: 2, idle: 3 };
+const HM_ST = { need: ['Needs you', 'need'], error: ['Error', 'bad'], working: ['Working', 'work'], unread: ['New reply', 'new'] };
 function hmContinueHTML(ss) {
-  const list = ss.filter((s) => !['need', 'error', 'working'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
+  const list = [...ss].sort((a, b) => HM_RANK[wrState(a)] - HM_RANK[wrState(b)] || b.updated_at - a.updated_at);
+  const n = { need: 0, working: 0, unread: 0 };
+  for (const s of list) { const st = wrState(s); if (st === 'need' || st === 'error') n.need++; else if (n[st] != null) n[st]++; }
   const counts = new Map(); for (const s of list.slice(0, 40)) if (s.project_id) counts.set(s.project_id, (counts.get(s.project_id) || 0) + 1);
   const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => project(id)).filter(Boolean);
-  if (state.hmProj !== 'all' && !top.some((p) => p.id === state.hmProj)) state.hmProj = 'all';
-  const shown = (state.hmProj === 'all' ? list : list.filter((s) => s.project_id === state.hmProj)).slice(0, 8);
-  const recent = list.filter((s) => Date.now() - s.updated_at < 14 * 86400_000).length;
-  const chip = (id, label, n, p) => `<button type="button" class="hm-fchip ${state.hmProj === id ? 'on' : ''}" data-hmproj="${id}">${p ? pjLogo(p, 'hmf-logo') : ''}${esc(label)} <em>${n}</em></button>`;
-  // Satırın başında projenin logosu (projesizse aracın logosu); yeni cevap varsa köşesinde mavi nokta, altta renkli proje adı
-  const row = (s) => { const st = wrState(s), p = project(s.project_id); return `<div class="hm-row hm-cont" role="button" tabindex="0" data-session="${s.id}"><span class="hmc-lw">${p ? pjLogo(p, 'hmc-logo') : `<span class="hmc-pv">${provMark(s.provider)}</span>`}${st === 'unread' ? '<i></i>' : ''}</span>
-    <span class="hm-main"><b>${esc(s.title || 'Untitled')}</b><small>${st === 'unread' ? '<em class="hmc-new">New reply</em> · ' : ''}${p ? `<span class="hmc-pn" style="color:${p.color}">${esc(p.name)}</span> · ` : ''}${esc(ovLine(s, st))}</small></span>
-    <span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></div>`; };
-  return `<div class="hm-sh"><span class="hm-ico" style="--c:#0891b2">${icon('refresh', 'sm')}</span><h2>Continue</h2><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="search">All sessions ›</button></div>
-    <div class="hm-fchips">${chip('all', 'All', Math.min(list.length, 8))}${top.map((p) => chip(p.id, p.name, counts.get(p.id), p)).join('')}<button type="button" class="hm-fchip" data-act="search">${icon('search', 'sm')}${recent > 8 ? `${recent - 8} more` : 'Search'}</button></div>
-    <div class="hm-rows">${shown.map(row).join('') || '<p class="ov2-empty">No sessions yet.</p>'}</div>
-    ${recent > 8 ? `<div class="hm-foot"><span>${recent - 8} more sessions in the last 14 days</span><button class="linkish hm-more" type="button" data-act="search">Show more ›</button></div>` : ''}`;
+  const f = state.hmProj;
+  if (f !== 'all' && !(f.startsWith('st:') ? n[f.slice(3)] : top.some((p) => p.id === f))) state.hmProj = 'all';
+  const match = (s) => state.hmProj === 'all' || (state.hmProj.startsWith('st:') ? (state.hmProj === 'st:need' ? ['need', 'error'].includes(wrState(s)) : wrState(s) === state.hmProj.slice(3)) : s.project_id === state.hmProj);
+  const hits = list.filter(match), shown = hits.slice(0, state.hmContN);
+  const week = ss.filter((s) => Date.now() - s.updated_at < 7 * 86400_000).length;
+  const chip = (id, label, cnt, p, cls = '') => `<button type="button" class="hm-fchip ${cls} ${state.hmProj === id ? 'on' : ''}" data-hmproj="${id}">${p ? pjLogo(p, 'hmf-logo') : ''}${cnt != null && cls ? `<b>${cnt}</b> ` : ''}${esc(label)}${cnt != null && !cls ? ` <em>${cnt}</em>` : ''}</button>`;
+  const head = `<div class="hm-sh"><span class="hm-ico" style="--c:#0284c7">${icon('refresh', 'sm')}</span><h2>Continue</h2>${week ? `<span class="hm-cnt">· ${week} this week</span>` : ''}<span class="spacer"></span>${ss.length ? '<button class="linkish hm-more" type="button" data-go="war-all">All sessions ›</button>' : ''}</div>`;
+  if (!ss.length) return `${head}<div class="hm-empty"><div class="hm-ghosts st" aria-hidden="true"><span><i></i><i></i></span><span><i></i><i></i></span><span><i></i><i></i></span></div><b>Your sessions will show up here</b><span>What needs your answer, what's working and what finished, wherever you started it.</span></div>`;
+  return `${head}
+    <div class="hm-fchips">${chip('all', 'All')}${n.need ? chip('st:need', 'Needs you', n.need, null, 'st-need') : ''}${n.working ? chip('st:working', 'Working', n.working, null, 'st-work') : ''}${n.unread ? chip('st:unread', n.unread === 1 ? 'New reply' : 'New replies', n.unread, null, 'st-new') : ''}${top.map((p) => chip(p.id, p.name, counts.get(p.id), p)).join('')}<button type="button" class="hm-fchip" data-act="search">${icon('search', 'sm')}Search</button></div>
+    <div class="hm-cards">${shown.map(hmCard).join('') || '<p class="ov2-empty">Nothing here right now.</p>'}</div>
+    ${hmPhoneTip(list, n)}
+    ${hits.length > shown.length ? `<div class="hm-cmore"><button class="btn sm ghost" type="button" data-hmcmore>Show ${Math.min(8, hits.length - shown.length)} more</button></div>` : state.hmContN > 8 && hits.length > 8 ? '<div class="hm-cmore"><button class="btn sm ghost" type="button" data-hmcless>Show less</button></div>' : ''}`;
+}
+/**
+ * Telefon ipucu (kullanıcı: hoş geldinde değil, işe yaradığı anda): bir oturum ilk kez onay beklerken ya da 5 oturumdan sonra, Continue'nun altında tek satır.
+ * Bağlı cihaz yoksa ve bu sayfa Mac'in kendisindeyse; × ya da Connect bir daha göstermez (cihazda aio-phone-tip).
+ */
+let hmDevAsked = false;
+function hmPhoneTip(list, n) {
+  if (store.get('aio-phone-tip') === '1' || (!n.need && list.length < 5)) return '';
+  if (!state.devices) { if (!hmDevAsked) { hmDevAsked = true; loadDevices().then(() => { if (state.route === 'home') hmPaintContinue(); }); } return ''; }
+  if (state.devices.current || state.devices.devices?.length) return '';
+  return `<div class="hm-tip">${icon('phone', 'sm')}<span><b>${n.need ? 'Answer from your phone too.' : 'Follow your sessions from your phone.'}</b> Approve, answer and watch them from anywhere.</span><button class="btn sm" type="button" data-act="phone-tip-go">Connect a device</button><button class="btn sm icon ghost" type="button" data-act="phone-tip-hide" aria-label="Hide" data-tip="Don't show again. It stays in Settings → Devices.">${icon('x', 'sm')}</button></div>`;
+}
+/** Continue kartı: durum çipi + ne zaman, başlık, proje (yoksa aracın logosu) + açıldığı yer, son satır (çalışırken o anki adım), işlem düğmeleri */
+function hmCard(s) {
+  const st = wrState(s), p = project(s.project_id), limited = effStatus(s) === 'limited';
+  const where = s.schedule_id ? 'scheduled' : ORIGINS[s.origin] && s.origin !== 'imported' ? originName(s) : '';
+  const pill = HM_ST[st] ? `<span class="pjb-chip ${HM_ST[st][1]}"><i></i>${st === 'error' && limited ? 'Limit' : HM_ST[st][0]}</span>` : '';
+  const acts = st === 'need' ? (s.ask && !s.ask.choice ? `<span class="hm-ask">${wrAsk(s)}</span>` : `<button class="btn sm" type="button" data-session="${s.id}">Answer</button>`)
+    : st === 'error' && limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>`
+    : st === 'working' ? `<button class="btn sm ghost" type="button" data-hmstop="${s.id}">Stop</button>` : '';
+  return `<div class="hm-cc hmc-${st}" role="button" tabindex="0" data-session="${s.id}">
+    <span class="hmcc-hd">${pill}<span class="spacer"></span><span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></span>
+    <b class="hmcc-t">${esc(s.title || 'Untitled')}</b>
+    <span class="hmcc-pj">${p ? `${pjLogo(p, 'hmf-logo')}<em style="color:${p.color}">${esc(p.name)}</em>` : `${provMark(s.provider)}<span>No project</span>`}${where ? `<span class="hmcc-w">· ${esc(where)}</span>` : ''}</span>
+    <span class="hmcc-ln${st === 'working' ? ' step' : ''}">${esc(ovLine(s, st))}</span>
+    ${acts ? `<span class="hmcc-acts">${acts}</span>` : ''}
+  </div>`;
+}
+/** Hiç oturum yokken görev kutusunun altında: yeni oturumun nerede başlayacağı (home folder) ve hazır başlangıçlar (dokununca kutuya yazılır) */
+const HM_TRY = [['book', 'Explain this project', 'Explain what this project does, how it is organized and how to run it.'], ['alert', 'Fix an error', 'Help me fix this error: '], ['file', 'Make a page from a file', 'Make a clear one-page summary from this file: '], ['check', 'Run the tests', 'Run the tests and tell me what fails and why.']];
+function hmFirstHTML(ss) {
+  if (ss.length || !(state.data?.accounts || []).some((a) => a.enabled)) return '';
+  const wd = workDir();
+  return `<div class="hm-first"><div class="hm-wd">${icon('folder', 'sm')}<span>${wd ? `New sessions start in <code>${esc(home(wd))}</code>, your home folder. Pick a project and it starts in that project's folder instead.` : 'Choose your home folder: where new sessions start and new projects get their folder.'}</span><button class="btn sm ghost" type="button" data-browse="wd-home">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="wd-home" value="${esc(home(wd || ''))}"></div>
+    <div class="hm-try"><span class="dim">Try:</span>${HM_TRY.map(([ic, l, t], i) => `<button type="button" class="hm-tryb" data-hmtry="${i}">${icon(ic, 'sm')}${esc(l)}</button>`).join('')}</div></div>`;
 }
 /** For agents: Later maddeleri, projesiyle ve Start düğmesiyle */
 function hmLaterHTML() {
   const items = laterItems();
-  if (!items.length) return '<p class="ov2-empty">Nothing left for later. Agents add items here when they keep a “## Later” list.</p>';
+  if (!items.length) return `<p class="ov2-empty">${(state.data?.sessions || []).length ? 'Nothing left for later.' : 'Things your sessions leave for later show up here.'} When a session says “do this later”, it lands here and you start it with one click.</p>`;
   return `<div class="hm-rows">${items.slice(0, 3).map((it) => { const p = project(it.project_id); return `<div class="hm-row hm-later">${pjLogo(p, 'hmc-logo')}<span class="hm-main"><b title="${esc(it.text)}">${esc(it.text)}</b><small${p ? ` style="color:${p.color}"` : ''}>${esc(p?.name || home(it.file))}</small></span>
     <button class="btn sm" type="button" data-laterstart="${laterItems().indexOf(it)}">Start</button></div>`; }).join('')}</div>${items.length > 3 ? `<div class="hm-foot"><span>${items.length - 3} more</span><button class="linkish hm-more" type="button" data-act="open-later">Show more ›</button></div>` : ''}`;
 }
@@ -3521,34 +3570,71 @@ function carryDraft(fromId, toId) {
 const draftNote = () => (composerEl()?.value.trim() ? '<p class="muted" style="margin:0">The message you were writing moves to the new session’s message box.</p>' : '');
 // Organize: Claude projesiz oturumlara proje önerir; kullanıcı düzenler, onaylarsa uygulanır, Undo ile geri alınır.
 // Sadece AI Office'in proje etiketleri değişir; klasörlere ve oturumlara dokunulmaz (kabuk kararıyla uyumlu).
-const orgBtn = (n) => (n ? `<button class="btn sm org-btn" type="button" data-act="organize" title="Claude suggests projects for sessions that are not in one; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled ${n === 1 ? 'session' : 'sessions'}</button>` : '');
-let orgFlow = { phase: 'intro', data: null, error: '' };
+const orgBtn = (n) => (n ? `<button class="btn sm org-btn" type="button" data-act="organize" title="Group sessions into projects, by folder or with Claude; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled ${n === 1 ? 'session' : 'sessions'}</button>` : '');
+/**
+ * Organize penceresi (taslak aioffice-home-continue.html → 4, 5): iki sekme.
+ * By folder: modelsiz; projesiz oturumların açıldığı klasörler, her biri bir proje adayı (klasör projenin klasörü olur).
+ * With Claude: tek model çağrısıyla öneri; yeni projenin klasörü oturumların açıldığı yerden tahmin edilir ve baştan seçili gelir.
+ * İkisinde de hiçbir şey onaylanmadan değişmez; Apply'dan sonra Undo.
+ */
+let orgFlow = { tab: 'folder', phase: 'intro', data: null, error: '', folders: null, allF: false, then: null };
+function openOrganize(tab) {
+  orgFlow = { tab: tab || store.get('aio-org-tab') || 'folder', phase: 'intro', data: null, error: '', folders: null, allF: false, then: orgFlow.then };
+  sheetOrganize();
+  if (orgFlow.tab === 'folder') loadOrgFolders();
+}
+async function loadOrgFolders() {
+  try { orgFlow.folders = await api('/api/organize/folders'); } catch (e) { orgFlow.error = e.message; }
+  if ($('#org-sheet')) sheetOrganize();
+}
 function sheetOrganize() {
   const ss = (state.data?.sessions || []).filter((s) => !s.archived && !s.project_id);
   const acc = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === 'claude');
   const who = acc.find((a) => a.is_default) || acc.find((a) => a.auth === 'subscription') || acc[0];
-  const head = sheetHead('Organize sessions into projects', `${ss.length} ${ss.length === 1 ? 'session is' : 'sessions are'} not in a project`);
+  const head = `<div id="org-sheet">${sheetHead('Organize sessions into projects', `${ss.length} ${ss.length === 1 ? 'session is' : 'sessions are'} not in a project`)}</div>`;
+  const tabs = `<div class="org-tabs" role="tablist"><button type="button" role="tab" class="${orgFlow.tab === 'folder' ? 'on' : ''}" data-orgtab="folder">${icon('folder', 'sm')}By folder</button><button type="button" role="tab" class="${orgFlow.tab === 'claude' ? 'on' : ''}" data-orgtab="claude">${icon('spark', 'sm')}With Claude</button></div>`;
+  const safe = '<p class="org-safe">Nothing changes until you apply. Projects are labels inside AI Office: your files, folders and sessions are not moved or edited. You can undo right after.</p>';
+  if (orgFlow.tab === 'folder') {
+    const f = orgFlow.folders;
+    if (!f) { openSheet(`${head}<div class="sheet-body">${tabs}${orgFlow.error ? `<p class="org-err">${esc(orgFlow.error)}</p>` : '<div class="org-wait"><span class="spinner"></span></div>'}</div><div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button></div>`, { wide: true }); return; }
+    const list = orgFlow.allF ? f.folders : f.folders.filter((x, i) => x.suggested || i < 8);
+    const row = (x) => { const i = f.folders.indexOf(x); return `<label class="org-frow"><input type="checkbox" data-orgf="${i}" ${x.suggested ? 'checked' : ''}>
+      <span class="org-fmain"><input class="org-fname" data-orgfname="${i}" value="${esc(x.name)}" maxlength="60" aria-label="Project name"><small>${esc(home(x.path))}${x.git ? ' · git' : ''}${x.exists ? '' : ' · folder is gone'}${x.name_taken ? ' · joins the project with this name' : ''}${x.parent ? ' · holds other folders listed here' : ''}</small></span>
+      <span class="org-fk">${x.count} ${x.count === 1 ? 'session' : 'sessions'}<small>${esc(ago(x.last))}</small></span></label>`; };
+    const body = f.folders.length ? `<p class="muted" style="margin:0">Pick folders to make projects. Each project keeps its folder: new sessions start there, and sessions opened there from any app land in it.</p>
+      <div class="org-flist">${list.map(row).join('')}</div>
+      ${f.folders.length > list.length ? `<button class="linkish org-fall" type="button" data-orgfall>Show all ${f.folders.length} folders</button>` : ''}
+      ${f.loose ? `<p class="hint" style="margin:0">${f.loose} ${f.loose === 1 ? 'session ran' : 'sessions ran'} in your user folder (~), a temporary folder or as a chat. They can't be grouped by folder; <button class="linkish" type="button" data-orgtab="claude">With Claude</button> can sort them.</p>` : ''}`
+      : `<p class="muted" style="margin:0">None of these sessions ran in a project folder (they are in ~, a temporary folder or chats). <button class="linkish" type="button" data-orgtab="claude">With Claude</button> can group them by what they are about.</p>`;
+    openSheet(`${head}<div class="sheet-body org-body">${tabs}${body}${safe}</div>
+      <div class="sheet-foot"><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-fapply" ${f.folders.length ? '' : 'disabled'}>${icon('check', 'sm')}Make projects</button></div>`, { wide: true });
+    return;
+  }
   if (orgFlow.phase === 'loading') {
-    openSheet(`${head}<div class="sheet-body org-wait"><span class="spinner"></span><p>Claude is reading titles and first messages…<br><span class="dim">This takes up to a minute.</span></p></div>
+    openSheet(`${head}<div class="sheet-body">${tabs}<div class="org-wait"><span class="spinner"></span><p>Claude is reading titles and first messages…<br><span class="dim">This takes up to a minute.</span></p></div></div>
       <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
     return;
   }
   if (orgFlow.phase !== 'review') {
-    openSheet(`${head}<div class="sheet-body">
-      <p style="margin:0">Claude reads the title, folder, first message and last reply of each unfiled session, then suggests projects: existing ones where a session fits, new ones for the rest.</p>
-      <p class="muted" style="margin:0">Nothing changes until you review and apply. Sessions already in a project are never moved, and your files stay where they are. You can undo right after.</p>
+    openSheet(`${head}<div class="sheet-body">${tabs}
+      <p style="margin:0">Claude reads the title, folder, first message and last reply of each unfiled session, then suggests projects: existing ones where a session fits, new ones for the rest. Each new project gets the folder its sessions ran in.</p>
+      ${safe}
       <p class="hint" style="margin:0">One call to Claude Sonnet${who ? ` on ${esc(who.label)}${who.auth === 'api' ? ' (API, usually a few cents)' : ' (your subscription)'}` : ''}. Nothing runs in the background.</p>
       ${orgFlow.error ? `<p class="org-err">${esc(orgFlow.error)}</p>` : ''}
     </div>
-    <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-suggest" ${who ? '' : 'disabled'}>${icon('spark', 'sm')}Suggest projects</button></div>`, { wide: true });
+    <div class="sheet-foot"><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-suggest" ${who ? '' : 'disabled'}>${icon('spark', 'sm')}Suggest projects</button></div>`, { wide: true });
     return;
   }
-  const d = orgFlow.data;
+  const d = orgFlow.data, wd = workDir();
   const row = (s, gi) => `<label class="org-row"><input type="checkbox" ${gi == null ? '' : 'checked'} data-orgsid="${s.id}" data-gi="${gi ?? ''}">${provMark(s.provider)}<span>${esc(s.title)}</span></label>`;
-  openSheet(`${head}<div class="sheet-body org-body">
+  // Klasör satırı: tahmin varsa baştan seçili ve gerekçeli; yoksa yeni oturumların nerede açılacağı açıkça (home folder/<ad>); ikisinde de Change
+  const fold = (g, gi) => g.existing ? '' : g.folder
+    ? `<div class="org-folder"><input type="checkbox" data-orgfolder="${gi}" checked aria-label="Use this folder">${icon('folder', 'sm')}<b id="orgfold-t-${gi}">${esc(g.folder)}</b><small>${g.folder_why ? (g.folder_why.n === g.folder_why.total ? `all ${g.folder_why.total} sessions ran here` : `${g.folder_why.n} of ${g.folder_why.total} sessions ran here`) : 'Claude’s guess'}</small><span class="spacer"></span><button class="btn sm ghost" type="button" data-browse="orgfold-${gi}">Change</button><input type="hidden" id="orgfold-${gi}" value="${esc(g.folder)}"></div>`
+    : `<div class="org-folder new"><input type="checkbox" data-orgfolder="${gi}" hidden>${icon('folder', 'sm')}<b id="orgfold-t-${gi}">${wd ? esc(`${home(wd)}/${slug(g.name)}`) : 'No folder yet'}</b><small>${wd ? 'a new folder in your home folder, made with the first session' : 'its sessions ran in different places'}</small><span class="spacer"></span><button class="btn sm ghost" type="button" data-browse="orgfold-${gi}">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="orgfold-${gi}" value=""></div>`;
+  openSheet(`${head}<div class="sheet-body org-body">${tabs}
     ${d.groups.length ? d.groups.map((g, gi) => `<section class="org-group">
       <div class="org-ghead">${g.existing ? `<b>${esc(g.name)}</b><span class="org-tag">existing project</span>` : `<input class="input org-name" data-orgname="${gi}" value="${esc(g.name)}" maxlength="60" aria-label="Project name"><span class="org-tag new">new</span>`}</div>
-      ${g.folder ? `<label class="org-folder"><input type="checkbox" data-orgfolder="${gi}">${icon('folder', 'sm')}<span>Start this project's new sessions in <b>${esc(g.folder)}</b></span></label>` : ''}
+      ${fold(g, gi)}
       <div class="org-list">${g.sessions.map((s) => row(s, gi)).join('')}</div>
     </section>`).join('') : '<p class="muted">Claude found no clear groups for these sessions.</p>'}
     ${d.leave.length ? `<details class="org-leave"><summary>Left unfiled (${d.leave.length})</summary><div class="org-list">${d.leave.map((s) => row(s, null)).join('')}</div></details>` : ''}
@@ -3557,20 +3643,32 @@ function sheetOrganize() {
   <div class="sheet-foot"><button class="btn ghost" type="button" data-act="org-again">Suggest again</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="org-apply">${icon('check', 'sm')}Apply</button></div>`, { wide: true });
 }
 async function organizeSuggest() {
-  orgFlow = { phase: 'loading', data: null, error: '' };
+  orgFlow = { ...orgFlow, tab: 'claude', phase: 'loading', data: null, error: '' };
   sheetOrganize();
-  try { orgFlow = { phase: 'review', data: await api('/api/organize/suggest', { method: 'POST' }), error: '' }; }
-  catch (er) { orgFlow = { phase: 'intro', data: null, error: er.message }; }
-  if ($('#sheet-root .sheet')) sheetOrganize();
+  try { orgFlow = { ...orgFlow, phase: 'review', data: await api('/api/organize/suggest', { method: 'POST' }), error: '' }; }
+  catch (er) { orgFlow = { ...orgFlow, phase: 'intro', data: null, error: er.message }; }
+  if ($('#org-sheet')) sheetOrganize();
 }
 async function organizeApply() {
   const d = orgFlow.data;
-  const groups = d.groups.map((g, gi) => ({
-    existing: g.existing,
-    name: g.existing ? g.name : ($(`[data-orgname="${gi}"]`)?.value.trim() || g.name),
-    folder: g.folder && $(`[data-orgfolder="${gi}"]`)?.checked ? g.folder : null, // klasör sadece işaretlenirse
-    session_ids: [...document.querySelectorAll(`[data-orgsid][data-gi="${gi}"]`)].filter((c) => c.checked).map((c) => c.dataset.orgsid),
-  })).filter((g) => g.session_ids.length);
+  const groups = d.groups.map((g, gi) => {
+    const picked = $(`#orgfold-${gi}`)?.value.trim(), on = $(`[data-orgfolder="${gi}"]`);
+    // Klasör: listede seçiliyse (ya da Change ile seçildiyse) o; yoksa yok (yeni oturumlar home folder/<ad>'da açılır)
+    const folder = g.existing ? null : picked && (on?.checked || on?.hidden) ? picked : null;
+    return { existing: g.existing, name: g.existing ? g.name : ($(`[data-orgname="${gi}"]`)?.value.trim() || g.name), folder,
+      session_ids: [...document.querySelectorAll(`[data-orgsid][data-gi="${gi}"]`)].filter((c) => c.checked).map((c) => c.dataset.orgsid) };
+  }).filter((g) => g.session_ids.length);
+  await orgApplyGroups(groups);
+}
+async function organizeFolderApply() {
+  const f = orgFlow.folders;
+  const groups = [...document.querySelectorAll('[data-orgf]')].filter((c) => c.checked).map((c) => {
+    const x = f.folders[Number(c.dataset.orgf)];
+    return { name: $(`[data-orgfname="${c.dataset.orgf}"]`)?.value.trim() || x.name, folder: x.path, session_ids: x.session_ids };
+  });
+  await orgApplyGroups(groups);
+}
+async function orgApplyGroups(groups) {
   if (!groups.length) { toast('Nothing ticked to apply', false); return; }
   try {
     const r = await api('/api/organize/apply', { method: 'POST', body: { groups } });
@@ -4160,8 +4258,8 @@ function suggestedFolder(pid) {
   const wd = workDir();
   if (p?.folder) return { path: p.folder, why: 'This project’s folder', src: 'custom' };
   if (p?.places?.length) return { path: p.places[0].path, why: 'This project’s first place', src: 'place' };
-  if (p && wd) return { path: `${wd}/${slug(p.name)}`, why: 'Projects folder + project name', src: 'default' };
-  if (!p && wd) return { path: wd, why: 'Your projects folder', src: 'workdir' };
+  if (p && wd) return { path: `${wd}/${slug(p.name)}`, why: 'Home folder + project name', src: 'default' };
+  if (!p && wd) return { path: wd, why: 'Your home folder', src: 'workdir' };
   const r = recentFolders(pid)[0];
   if (!r) return { path: '', why: '', src: null };
   const inProject = p && (state.data?.sessions || []).some((s) => s.project_id === p.id && s.cwd === r);
@@ -4174,15 +4272,18 @@ function foldersSec() {
   const st = state.data?.settings || {};
   const ps = state.data?.projects || [];
   return `<section class="st-panel">
-    <div class="st-frow"><div class="st-lbl"><b>Projects folder</b><small>Optional</small></div>
+    <div class="st-frow"><div class="st-lbl"><b>Home folder</b><small>Where new sessions start and new projects get their folder</small></div>
       <div class="st-ctl"><form class="set-row" id="settings-form">
-          <input class="input" id="work-dir" value="${esc(home(st.work_dir || ''))}" placeholder="e.g. ~/projects" autocomplete="off" spellcheck="false" aria-label="Projects folder">
+          <input class="input" id="work-dir" value="${esc(home(st.work_dir || ''))}" placeholder="e.g. ~/projects" autocomplete="off" spellcheck="false" aria-label="Home folder">
           ${browseBtn('work-dir')}
           <button class="btn primary" type="submit">Save</button>
           ${st.work_dir ? '<button class="btn ghost" type="button" data-act="clear-workdir">Clear</button>' : ''}
         </form>
         <p>New projects get a folder inside it, named after the project (for example <code>${esc(home(st.work_dir || '~/projects'))}/${esc(slug(ps[0]?.name || 'my-project'))}</code>), created with the first session. Sessions started inside it, from any app, are sorted into that project. Any project can still have its own folder.</p>
         <span class="hint">${st.work_dir ? (st.work_dir_exists ? 'Folder found on this Mac.' : 'This folder does not exist yet; it is created with the first session.') : 'Not set: you pick a folder for each project, and sessions are sorted by the folders you add to projects.'}</span></div></div>
+    ${(() => { const n = (state.data?.sessions || []).filter((x) => !x.archived && !x.project_id).length; return `<div class="st-frow"><div class="st-lbl"><b>Organize sessions</b><small>Group sessions into projects</small></div>
+      <div class="st-ctl"><p style="margin:0">${n ? `${n} ${n === 1 ? 'session is' : 'sessions are'} not in a project.` : 'Every session is in a project.'} Group them by the folder they ran in, or let Claude suggest projects. Nothing changes until you apply.</p>
+        ${n ? `<div><button class="btn sm org-btn" type="button" data-act="organize">${icon('spark', 'sm')}Organize</button></div>` : ''}</div></div>`; })()}
     <div class="st-frow"><div class="st-lbl"><b>Theme</b><small>This device</small></div>
       <div class="st-ctl"><div class="seg" role="group" aria-label="Theme">${[['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></div></div>
   </section>`;
@@ -4227,52 +4328,138 @@ function sheetTelemetry() {
  * İlk açılış (bir kez, herkese): üç adımda nasıl kullanılır, Shared memory (baştan işaretli: Get started bağlar), telemetri notu.
  * Git kopyasında Shared memory seçeneği işaretsiz gelir (tıklanabilir): asıl AI Office'in Claude Code / Codex bağlantısı kendiliğinden taşınmasın.
  */
-async function sheetWelcome() {
-  api('/api/settings', { method: 'PATCH', body: { welcomed: true } }).catch(() => {});
-  if (!state.memSearch) await loadMemSearch();
-  if (!state.later) { try { state.later = await api('/api/later'); } catch { /* yoksa kutu çıkmaz */ } }
-  const tm = state.data?.settings?.telemetry || {};
-  const dev = !!state.data?.settings?.from_git, memOn = !!state.memSearch?.on;
-  openSheet(`${sheetHead('Welcome to AI Office 👋', 'All your AI sessions in one place, on your Mac and your phone.')}<div class="sheet-body welcome">
-    <ol class="welcome-steps">
-      <li><b>Add a model account.</b> Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key, under Settings.</li>
-      <li><b>Start a session.</b> Press <b>+ New session</b>. Code works in a folder (Claude Code, Codex…); Chat just talks. Pick a project so it is easy to find later.</li>
-      <li><b>Follow it in War Room.</b> Every session on one board: orange needs you, green is working. Answer from your phone too.</li>
-    </ol>
-    <div class="welcome-mem welcome-wd" id="welcome-wd">${wdRowHTML()}</div>
-    ${memOn ? `<div class="welcome-mem">${icon('layers')}<div><b>Shared memory is on</b><small>Claude Code and Codex share one memory of your past work. Manage it in Memory.</small></div></div>`
-    : `<label class="welcome-mem">${icon('layers')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-mem" ${dev ? '' : 'checked'}> <b>Turn on shared memory</b> <span class="dim">(recommended)</span></span>
-      <small>One memory for all your AI tools: what you worked out in Claude Code yesterday, Codex can find today. Sets it up in Claude Code and Codex: an <code>ai-office</code> entry, searching without asking each time, and a 3-line reminder in your <code>CLAUDE.md</code> / <code>AGENTS.md</code>. Turn it off anytime in Memory.</small>
-      ${dev ? `<small><b>Unticked here:</b> this AI Office runs from a git checkout. Ticking it moves Claude Code and Codex from your main AI Office to this one (port ${esc(location.port)}).</small>` : ''}</span></label>`}
-    ${laterRuleState() === 'off' ? `<label class="welcome-mem">${icon('pin')}<span class="welcome-mem-t"><span><input type="checkbox" id="welcome-later" ${dev ? '' : 'checked'}> <b>Turn on the Later list</b> <span class="dim">(recommended)</span></span>
-      <small>When you leave something for later, your agents note it in that project’s Later list, and it shows up in Plan and on Home. Adds a short rule to ${laterTools().map((t) => `<code>${esc(home(t.path))}</code>`).join(' and ')}; the rest of the file stays as it is. Turn it off anytime in Settings → General.</small>
-      ${dev ? '<small><b>Unticked here:</b> this AI Office runs from a git checkout, and the rule goes into your real rule files.</small>' : ''}</span></label>` : ''}
-    ${tm.reason === 'no_token' ? '' : `<p class="muted welcome-note">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off anytime in <button class="linkish" type="button" data-act="welcome-privacy">Settings → Privacy & security</button>.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}
-  </div><div class="sheet-foot"><button class="btn ghost" type="button" data-act="welcome-guide">Open the guide</button><button class="btn primary" type="button" data-act="welcome-done">Get started</button></div>`);
-}
 /** Proje klasörü (Settings → General'taki "Projects folder"): hoş geldin penceresinde ve Guide'da; "Choose a folder" penceresiyle seçilir */
 function wdRowHTML() {
   const wd = workDir();
-  return `${icon('folder')}<div><b>Projects folder</b><small>${wd ? `New projects get a folder inside <code>${esc(home(wd))}</code>.` : 'Where you keep your work, e.g. <code>~/projects</code>. New projects get a folder inside it. Optional.'}</small></div>
+  return `${icon('folder')}<div><b>Home folder</b><small>${wd ? `New sessions start here; new projects get a folder inside <code>${esc(home(wd))}</code>.` : 'Where you keep your work, e.g. <code>~/projects</code>. New projects get a folder inside it. Optional.'}</small></div>
     <button class="btn sm" type="button" data-browse="wd-pick">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="wd-pick" value="${esc(home(wd || ''))}">`;
 }
-/** Hoş geldin kapanırken: Shared memory işaretliyse bağla (Get started ya da Open the guide; × ile kapatmak bağlamaz) */
-async function welcomeDone() {
-  const on = $('#welcome-mem')?.checked, later = $('#welcome-later')?.checked;
+/**
+ * Hoş geldin, adım adım (taslak aioffice-home-continue.html → 3, kullanıcı onayı 2026-12-08): Accounts · Home folder · Past sessions · Memory · Ready.
+ * Atlanmaz: × yok, Esc ve dışarı tıklama kapatmaz; sadece Back / Next. "Yapma" seçenekleri adımın içinde (Leave as they are, anahtarı kapatmak).
+ * Uymayan adım gösterilmez (projesiz oturum yoksa Past sessions). Hesap ekleme penceresi kapanınca sihirbaz kaldığı adıma döner.
+ * Bitince (Start): seçilen ayarlar uygulanır, welcomed yazılır, seçildiyse Organize penceresi açılır.
+ */
+const wz = { open: false, i: 0, wd: '', past: 'folder', mem: true, later: true };
+function wzSteps() {
+  const unfiled = (state.data?.sessions || []).filter((s) => !s.archived && !s.project_id).length;
+  return ['accounts', 'folder', ...(unfiled ? ['past'] : []), 'memory', 'ready'];
+}
+const WZ_NAMES = { accounts: 'Accounts', folder: 'Home folder', past: 'Past sessions', memory: 'Memory', ready: 'Ready' };
+/** Home folder önerisi: ayar yoksa oturumların en çok açıldığı klasörlerin üst klasörü (ev klasörü değilse) */
+function wzSuggestFolder() {
+  if (workDir()) return workDir();
+  const h = state.data?.home || '', count = new Map();
+  for (const s of state.data?.sessions || []) {
+    if (!s.cwd || s.mode !== 'agent') continue;
+    const up = s.cwd.slice(0, s.cwd.lastIndexOf('/'));
+    if (!up || up === h || up.length <= 1 || /^\/(private\/)?(tmp|var)\b/.test(up)) continue;
+    count.set(up, (count.get(up) || 0) + 1);
+  }
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+async function sheetWelcome() {
+  if (!state.memSearch) await loadMemSearch();
+  if (!state.later) { try { state.later = await api('/api/later'); } catch { /* yoksa Later satırı çıkmaz */ } }
+  const dev = !!state.data?.settings?.from_git;
+  Object.assign(wz, { open: true, i: 0, wd: wzSuggestFolder(), past: 'folder', mem: !dev, later: !dev });
+  paintWelcome();
+}
+function paintWelcome() {
+  if (!wz.open) return;
+  const steps = wzSteps();
+  wz.i = Math.min(wz.i, steps.length - 1);
+  const k = steps[wz.i], last = wz.i === steps.length - 1;
+  const accts = (state.data?.accounts || []).filter((a) => a.enabled);
+  const ss = (state.data?.sessions || []).filter((s) => !s.archived);
+  const unfiled = ss.filter((s) => !s.project_id);
+  const byProv = {}; for (const s of unfiled) byProv[s.provider] = (byProv[s.provider] || 0) + 1;
+  const memOn = !!state.memSearch?.on, lr = laterRuleState();
+  const hasClaude = accts.some((a) => a.provider === 'claude');
+  const tm = state.data?.settings?.telemetry || {};
+  let h = '', p = '', b = '';
+  if (k === 'accounts') {
+    h = 'Your AI accounts'; p = 'AI Office runs sessions on your own plans. It never charges for AI use.';
+    b = `<div class="wz-list">${accts.map((a) => `<div class="wz-acc">${provMark(a.provider)}<span class="wz-tx"><b>${esc(PROVIDERS[a.provider]?.name || a.provider)}${a.auth === 'api' ? ' API' : ''}</b><small>${esc(a.label || '')}</small></span><span class="pjb-chip work idle-ok"><i></i>Added</span></div>`).join('')}
+      <div class="wz-acc"><span class="wz-plus">${icon('plus', 'sm')}</span><span class="wz-tx"><b>${accts.length ? 'Another account' : 'Add your first account'}</b><small>Claude, ChatGPT, Gemini or Kimi; a subscription or an API key</small></span><button class="btn sm ${accts.length ? '' : 'primary'}" type="button" data-act="add-account">Add account</button></div></div>
+      <p class="wz-tiny">${accts.length ? 'You can add, switch or remove accounts any time in Settings → Accounts.' : 'You need one account to start a session. You can also add it later in Settings → Accounts.'}</p>`;
+  } else if (k === 'folder') {
+    const wd = wz.wd;
+    h = 'Your home folder'; p = 'Where your work lives. New sessions start here, and each project gets its own folder inside it.';
+    const kids = []; const seen = new Set();
+    for (const s of [...ss].sort((x, y) => y.updated_at - x.updated_at)) {
+      if (!wd || !s.cwd?.startsWith(`${wd}/`)) continue;
+      const kid = s.cwd.slice(wd.length + 1).split('/')[0];
+      if (kid && !seen.has(kid)) { seen.add(kid); kids.push([kid, project(s.project_id)]); }
+      if (kids.length >= 3) break;
+    }
+    b = wd ? `<div class="wz-tree"><div class="r">${icon('folder', 'sm')}<b>${esc(home(wd))}</b><span class="tg">your home folder · new sessions start here</span><button class="btn sm" type="button" data-browse="wz-wd">Change</button><input type="hidden" id="wz-wd" value="${esc(home(wd))}"></div>
+        ${kids.map(([n, pr]) => `<div class="r sub">${icon('folder', 'sm')}<span>${esc(n)}</span>${pr ? `<span class="tg">→ project <em style="color:${pr.color}">${esc(pr.name)}</em></span>` : ''}</div>`).join('')}
+        <div class="r sub dim">${icon('folder', 'sm')}<span>&lt;new project&gt;</span><span class="tg">→ a new project gets its own folder here</span></div></div>
+        <ul class="wz-points"><li>A new project's folder is made with its first session</li><li>Sessions started in a project's folder, from any app, land in that project</li><li>A project can point to any other folder too</li></ul>
+        <p class="wz-tiny">${workDir() ? 'This is your current home folder.' : 'We picked the folder you work in most on this Mac.'} Nothing is created until you start a session.</p>`
+      : `<div class="wz-tree"><div class="r">${icon('folder', 'sm')}<span class="dim">No home folder yet</span><button class="btn sm primary" type="button" data-browse="wz-wd">Choose…</button><input type="hidden" id="wz-wd" value=""></div></div>
+        <ul class="wz-points"><li>For example <code>~/projects</code>: the folder you keep your work in</li><li>A new project gets its own folder inside it, made with its first session</li><li>Without one, new sessions start in your user folder (~)</li></ul>`;
+  } else if (k === 'past') {
+    const TOOL = { claude: 'Claude Code', openai: 'Codex', gemini: 'Gemini CLI', kimi: 'Kimi Code' };
+    const provs = Object.entries(byProv).map(([pv, n]) => `${TOOL[pv] || PROVIDERS[pv]?.name || pv} (${n})`).join(' and ');
+    h = 'Your past sessions are already here';
+    p = `We found <b>${unfiled.length} ${unfiled.length === 1 ? 'session' : 'sessions'}</b> without a project${provs ? `, from ${esc(provs)}` : ''}. They show up in Continue right away. Want to group them into projects?`;
+    const ch = (v, ic, t, d, meta, dis) => `<label class="wz-choice ${wz.past === v ? 'on' : ''} ${dis ? 'dis' : ''}"><input type="radio" name="wz-past" value="${v}" ${wz.past === v ? 'checked' : ''} ${dis ? 'disabled' : ''}><b>${ic ? icon(ic, 'sm') : ''}${t}</b><small>${d}</small><span class="meta">${meta}</span></label>`;
+    b = `<div class="wz-choices">${ch('folder', 'folder', 'Organize by folder', 'One project for each folder you worked in. You pick the folders.', 'Instant · no AI')}${ch('claude', 'spark', 'Organize with Claude', 'Claude reads the session titles and suggests projects.', hasClaude ? 'About a minute · one call on your Claude account' : 'Needs a Claude account', !hasClaude)}${ch('leave', '', 'Leave as they are', 'Keep them without projects. You can organize any time.', 'Nothing to do')}</div>
+      <div class="wz-safe">${icon('shield', 'sm')}<div><b>Nothing changes until you say so</b><span>You'll see the list when you finish here and choose what to apply. Projects are labels inside AI Office only: your files, folders and the sessions in Claude Code or Codex are not moved, renamed or edited. Undo right after.</span></div></div>`;
+  } else if (k === 'memory') {
+    h = 'Let your AI tools remember'; p = 'Two small helpers. Both are recommended, both are off with one click.';
+    const tools = laterTools().map((t) => `<code>${esc(home(t.path))}</code>`).join(' and ');
+    const opt = (key, ic, c, t, d, on, already, chg) => `<div class="wz-opt"><div class="wz-opt-h"><span class="hm-ico" style="--c:${c}">${icon(ic, 'sm')}</span><span class="wz-tx"><b>${t}</b><small>${d}</small></span>${already ? '<span class="pjb-chip work"><i></i>On</span>' : `<button type="button" class="wz-tg ${on ? 'on' : ''}" data-wztg="${key}" role="switch" aria-checked="${on}" aria-label="${t}"></button>`}</div>
+      <details><summary>What it changes</summary><div class="wz-chg">${chg}</div></details></div>`;
+    b = opt('mem', 'layers', '#06b6d4', 'Shared memory', 'What you worked out in Claude Code yesterday, Codex can find today. Searches stay on this Mac.', wz.mem, memOn,
+      '<span>• Adds an <code>ai-office</code> entry to Claude Code and Codex, so they can search your past work, and lets them search without asking each time</span><span>• Adds a 3-line reminder to your <code>CLAUDE.md</code> and <code>AGENTS.md</code></span><span>• Turn off any time in Memory or Settings → General</span>')
+      + (lr ? opt('later', 'pin', '#0ea5e9', 'Later list', 'When you leave something for later, your agents note it; it shows up in Plan and on Home.', wz.later, lr !== 'off',
+        `<span>• Adds a short rule to ${tools}; the rest of the file stays as it is</span><span>• Turn off any time in Settings → General</span>`) : '');
+  } else {
+    h = "You're set"; p = 'Here is what you picked. You can change any of it later.';
+    const row = (ok, t, where) => `<div class="wz-sum-r"><span class="${ok ? 'ok' : 'no'}">${icon(ok ? 'check' : 'x', 'sm')}</span><span class="wz-tx"><span>${t}</span><small>${where}</small></span></div>`;
+    const memFinal = memOn || wz.mem, laterFinal = lr && (lr !== 'off' || wz.later);
+    b = `<div class="wz-sum">${row(accts.length, accts.length ? `${esc([...new Set(accts.map((a) => PROVIDERS[a.provider]?.name))].join(', '))} ${accts.length === 1 ? 'account' : 'accounts'}` : 'No account yet', 'Settings → Accounts')}
+      ${row(!!wz.wd, wz.wd ? `Home folder <code>${esc(home(wz.wd))}</code>` : 'No home folder; new sessions start in ~', 'Settings → General')}
+      ${steps.includes('past') ? row(wz.past !== 'leave', wz.past === 'folder' ? 'Organize by folder: the list opens next, nothing is applied yet' : wz.past === 'claude' ? 'Organize with Claude: the window opens next, nothing is applied yet' : 'Past sessions stay without projects', 'Home → Projects → Organize') : ''}
+      ${row(memFinal, memFinal ? 'Shared memory on' : 'Shared memory off', 'Settings → General')}
+      ${lr ? row(laterFinal, laterFinal ? 'Later list on' : 'Later list off', 'Settings → General') : ''}</div>
+      <div class="wz-safe calm">${icon('gear', 'sm')}<div><b>Change these later</b><span>Everything here is in Settings, and the Guide can show this welcome again.</span></div></div>
+      ${tm.reason === 'no_token' ? '' : `<p class="wz-tiny">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off any time in Settings → Privacy &amp; security.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}`;
+  }
+  openSheet(`<div class="wz" id="wz-sheet"><div class="wz-head"><span class="wz-of">Welcome to AI Office · ${wz.i + 1} of ${steps.length}</span><h2>${h}</h2><p>${p}</p></div>
+    <div class="wz-steps">${steps.map((x, i) => `<button type="button" class="${i === wz.i ? 'on' : i < wz.i ? 'done' : ''}" ${i < wz.i ? `data-wzgo="${i}"` : 'disabled'}><i>${i < wz.i ? icon('check', 'sm') : i + 1}</i><span>${WZ_NAMES[x]}</span></button>`).join('')}</div>
+    <div class="wz-bar"><span style="width:${((wz.i + 1) / steps.length) * 100}%"></span></div></div>
+    <div class="sheet-body wz-body">${b}</div>
+    <div class="sheet-foot">${wz.i ? '<button class="btn ghost" type="button" data-wzgo="back">Back</button>' : ''}<span class="spacer"></span><button class="btn primary" type="button" data-wzgo="next">${last ? 'Start' : 'Next'}</button></div>`, { wide: true });
+}
+async function wzNext() {
+  const steps = wzSteps(), k = steps[wz.i];
+  if (k === 'folder' && wz.wd && wz.wd !== workDir()) await saveWorkDir(wz.wd);
+  if (wz.i < steps.length - 1) { wz.i++; paintWelcome(); return; }
+  // Start: ayarları uygula, pencereyi kapat, seçildiyse Organize
+  wz.open = false;
+  api('/api/settings', { method: 'PATCH', body: { welcomed: true } }).catch(() => {});
+  if (state.data?.settings) state.data.settings.welcomed = true;
   closeSheet();
-  if (later) {
-    try { const r = await api('/api/later/rule', { method: 'POST', body: { on: true, tools: laterTools().map((t) => t.tool) } }); loadLater(true); if (r.changed.length && !on) toast('Later list is on. Your agents add what you leave for later.'); }
+  if (wz.later && laterRuleState() === 'off') {
+    try { await api('/api/later/rule', { method: 'POST', body: { on: true, tools: laterTools().map((t) => t.tool) } }); loadLater(true); }
     catch (e) { toast(`Later list: ${e.message}`, false); }
   }
-  if (!on) return;
-  try {
-    const r = await api('/api/memory/search-connect', { method: 'POST', body: { on: true, ...memOpts } }); // Shared memory penceresindeki önerilenlerle aynı
-    const bad = r.results.filter((x) => !x.ok);
-    state.memSearch = { ...state.memSearch, ...r };
-    await loadMemSearch();
-    if (bad.length) toast(`Shared memory: ${bad.map((x) => x.label).join(', ')} could not be set up (${bad[0].error}). Try again in Memory.`, false);
-    else toast('Shared memory is on. New Claude Code and Codex sessions can find your past work.');
-  } catch (e) { toast(`Shared memory: ${e.message}`, false); }
+  if (wz.mem && !state.memSearch?.on) {
+    try {
+      const r = await api('/api/memory/search-connect', { method: 'POST', body: { on: true, ...memOpts } });
+      const bad = r.results.filter((x) => !x.ok);
+      state.memSearch = { ...state.memSearch, ...r };
+      await loadMemSearch();
+      if (bad.length) toast(`Shared memory: ${bad.map((x) => x.label).join(', ')} could not be set up (${bad[0].error}). Try again in Memory.`, false);
+    } catch (e) { toast(`Shared memory: ${e.message}`, false); }
+  }
+  if (state.route === 'home') render();
+  if (wzSteps().includes('past') && wz.past !== 'leave') { openOrganize(wz.past); return; }
+  $('#hn-text')?.focus();
 }
 /** Sayfa sayacı: sayfa değişince bir "açıldı", sayfa açık ve görünürken dakikada bir "dakika" (gömülü bölmeler sayılmaz) */
 let usagePage = null;
@@ -4436,7 +4623,7 @@ async function sheetPair() {
 async function saveWorkDir(value) {
   try {
     state.data.settings = await api('/api/settings', { method: 'PATCH', body: { work_dir: value } });
-    toast(value ? 'Projects folder saved' : 'Projects folder cleared');
+    toast(value ? 'Home folder saved' : 'Home folder cleared');
     refreshSoon();
     render();
   } catch (e) { toast(e.message, false); }
@@ -4508,7 +4695,7 @@ function guideSteps() {
   const acc = (state.data?.accounts || []).some((a) => a.enabled), ses = (state.data?.sessions || []).length > 0;
   const steps = [
     { done: acc, t: 'Add a model account', d: 'Claude, ChatGPT, Gemini or Kimi, with a subscription or an API key.', btn: `<button class="btn sm primary" type="button" data-go="connections">Add account</button>` },
-    { done: !!workDir(), t: 'Set your projects folder', d: workDir() ? `New projects go in ${esc(home(workDir()))}.` : 'Where you keep your work; new projects get a folder inside it.', btn: `<button class="btn sm" type="button" data-browse="wd-pick">Choose…</button><input type="hidden" id="wd-pick" value="">` },
+    { done: !!workDir(), t: 'Set your home folder', d: workDir() ? `New projects go in ${esc(home(workDir()))}.` : 'Where you keep your work; new projects get a folder inside it.', btn: `<button class="btn sm" type="button" data-browse="wd-pick">Choose…</button><input type="hidden" id="wd-pick" value="">` },
     { done: ses, t: 'Start a session', d: 'Code works in a folder; Chat just talks.', btn: `<button class="btn sm${acc ? ' primary' : ''}" type="button" data-act="new-task">New session</button>` },
     { done: (state.todos || []).length > 0, t: 'Add a to-do', d: 'Your own task list. Press <kbd>T</kbd> anywhere to add one.', btn: `<button class="btn sm" type="button" data-act="todo-quick">Add a to-do</button>`, wait: !state.todos },
     { done: !!state.memSearch?.on, t: 'Turn on shared memory', d: 'Claude Code and Codex find your past work.', btn: `<button class="btn sm" type="button" data-act="mem-search">Turn on</button>`, wait: !state.memSearch },
@@ -4687,7 +4874,7 @@ function openSheet(inner, { wide = false } = {}) {
   const f = root.querySelector('textarea, input:not([type=checkbox]):not([type=radio]), select');
   if (f && matchMedia('(min-width: 861px)').matches) f.focus();
 }
-const closeSheet = () => { $('#sheet-root').innerHTML = ''; };
+const closeSheet = () => { const wasWz = !!$('#wz-sheet'); $('#sheet-root').innerHTML = ''; if (wz.open && !wasWz) setTimeout(paintWelcome, 0); }; // hoş geldin açıkken başka pencere (hesap ekleme) kapanınca sihirbaz kaldığı adımdan döner
 const sheetHead = (title, sub) => `<div class="sheet-head"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><button class="btn icon sm ghost" type="button" data-close aria-label="Close">${icon('x', 'sm')}</button></div>`;
 
 // Yeni oturum
@@ -5341,7 +5528,7 @@ function sheetProject() {
       </div>
       <label class="field">Project folder <span class="dim" style="font-weight:500">(optional)</span>
         <span class="path-row"><input class="input" id="project-folder" value="${esc(home(p?.folder || projectFlow.folder || ''))}" placeholder="${esc(projectFolderPlaceholder(p?.name || ''))}" autocomplete="off" spellcheck="false">${browseBtn('project-folder')}</span>
-        <span class="hint">New sessions start here, and sessions opened in this folder from any app (AI Office, Terminal, VS Code) belong to this project. ${workDir() ? 'Leave empty to use your projects folder + the project name.' : 'Leave empty to pick a folder each time.'} Add more folders or repositories on the project page.</span>
+        <span class="hint">New sessions start here, and sessions opened in this folder from any app (AI Office, Terminal, VS Code) belong to this project. ${workDir() ? 'Leave empty to use your home folder + the project name.' : 'Leave empty to pick a folder each time.'} Add more folders or repositories on the project page.</span>
         ${projFolderChips(p)}
       </label>
       ${projectFlow.assignTo ? '<p class="muted" style="margin:0">This session goes into the new project.</p>' : ''}
@@ -5475,7 +5662,7 @@ document.addEventListener('click', async (e) => {
   }
   if (link) e.preventDefault(); // düz tık: uygulama içinde gezin
   if (e.target.closest('[data-wrask]')) return; // satır içi onay düğmeleri: kendi dinleyicisi cevaplar, satır açılmasın
-  const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session], .hm-row[data-session]');
+  const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session], .hm-row[data-session], .hm-cc[data-session]');
   if (!t) return;
   if (t.dataset.copyid) {
     e.preventDefault(); e.stopPropagation();
@@ -5488,6 +5675,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (t.matches('[data-close-scrim]') && e.target !== t) return;
+  if (t.matches('[data-close-scrim]') && $('#wz-sheet')) return; // sihirbaz dışarı tıklayınca kapanmaz
   if (t.matches('[data-close-scrim]') || t.hasAttribute('data-close')) { closeSheet(); return; }
   const d = t.dataset;
 
@@ -5526,7 +5714,14 @@ document.addEventListener('click', async (e) => {
   // Home
   if (d.hnmode) { draft.mode = d.hnmode; hmPaintComposer(); return; }
   if ('hmprojopen' in d) { state.hmProjOpen = !state.hmProjOpen; hmPaintProjects(); return; }
-  if (d.hmproj) { state.hmProj = d.hmproj; const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); return; }
+  if (d.hmproj) { state.hmProj = d.hmproj; state.hmContN = 8; hmPaintContinue(); return; }
+  if (d.wzgo) { if (d.wzgo === 'next') await wzNext(); else { wz.i = d.wzgo === 'back' ? wz.i - 1 : Number(d.wzgo); paintWelcome(); } return; }
+  if (d.wztg) { wz[d.wztg] = !wz[d.wztg]; paintWelcome(); return; }
+  if (d.orgtab) { orgFlow.tab = d.orgtab; store.set('aio-org-tab', d.orgtab); orgFlow.error = ''; sheetOrganize(); if (d.orgtab === 'folder' && !orgFlow.folders) loadOrgFolders(); return; }
+  if ('orgfall' in d) { orgFlow.allF = true; sheetOrganize(); return; }
+  if ('hmcmore' in d) { state.hmContN += 8; hmPaintContinue(); return; }
+  if ('hmcless' in d) { state.hmContN = 8; hmPaintContinue(); return; }
+  if (d.hmtry) { const x = HM_TRY[Number(d.hmtry)]; if (x) { draft.text = x[2]; store.set('aio-new-text', draft.text); hmPaintComposer(); const ta = $('#hn-text'); ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); } return; }
   if (d.hmstop) { t.disabled = true; try { await api(`/api/sessions/${d.hmstop}/interrupt`, { method: 'POST' }); toast('Stopping…'); refreshSoon(); } catch (er) { toast(er.message, false); t.disabled = false; } return; }
   if (d.hmswitch) { go('session', { session: d.hmswitch }); for (let i = 0; i < 30 && state.current?.id !== d.hmswitch; i++) await new Promise((r) => setTimeout(r, 100)); if (state.current?.id === d.hmswitch) openTransfer(); return; }
   // Memory → Memory Files | Memory Graph
@@ -5755,8 +5950,6 @@ document.addEventListener('click', async (e) => {
     case 'logout': closeSheet(); logout({ manual: true }); break;
     case 'clear-workdir': saveWorkDir(''); break;
     case 'welcome-privacy': closeSheet(); state.connTab = 'security'; go('connections'); break;
-    case 'welcome-done': welcomeDone(); break;
-    case 'welcome-guide': welcomeDone(); go('guide'); break;
     case 'welcome-again': sheetWelcome(); break;
     case 'art-refresh': state.artifactsAt = 0; loadArtifacts(true); break;
     case 'art-import': $('#art-upload')?.click(); break;
@@ -5781,6 +5974,8 @@ document.addEventListener('click', async (e) => {
     case 'telemetry-show': await loadTelemetry(); sheetTelemetry(); break;
     case 'telemetry-reset': try { state.telemetry = await api('/api/telemetry/reset-id', { method: 'POST' }); render(); toast('New install ID'); } catch (er) { toast(er.message, false); } break;
     case 'device-pair': sheetPair(); break;
+    case 'phone-tip-go': store.set('aio-phone-tip', '1'); hmPaintContinue(); sheetPair(); break;
+    case 'phone-tip-hide': store.set('aio-phone-tip', '1'); hmPaintContinue(); break;
     case 'copy-pair-link': copyText($('#pair-link')); break;
     case 'project-archive': closeSheet(); archiveProject(d.id, true); break;
     case 'open-devices': state.connTab = 'hosts'; go('connections'); break;
@@ -5891,7 +6086,8 @@ document.addEventListener('click', async (e) => {
       } catch (er) { toast(er.message, false); }
       break;
     }
-    case 'organize': orgFlow = { phase: 'intro', data: null, error: '' }; sheetOrganize(); break;
+    case 'organize': orgFlow.then = null; openOrganize(); break;
+    case 'org-fapply': t.disabled = true; await organizeFolderApply(); t.disabled = false; break;
     case 'org-suggest': case 'org-again': organizeSuggest(); break;
     case 'org-apply': t.disabled = true; await organizeApply(); t.disabled = false; break;
     case 'heavy-later': heavyLater(); break;
@@ -5954,6 +6150,10 @@ document.addEventListener('input', (e) => {
   if ((t.id === 'pjsk-import' || t.id === 'sk-import') && t.value) { skillImport(t.value, t.id === 'pjsk-import' ? t.dataset.pid : null); t.value = ''; }
   if (t.id === 'pjsk-lib-q') { const q = t.value.trim().toLocaleLowerCase('tr'); document.querySelectorAll('#pjsk-lib-list [data-q]').forEach((r) => { r.hidden = !!q && !r.dataset.q.includes(q); }); }
   if (t.id === 'wd-pick' && t.value) { saveWorkDir(t.value).then(() => { const w = $('#welcome-wd'); if (w) w.innerHTML = wdRowHTML(); }); }
+  if (t.id?.startsWith('orgfold-')) { const gi = t.id.slice(8), b = $(`#orgfold-t-${gi}`), c = $(`[data-orgfolder="${gi}"]`); if (b && t.value) { b.textContent = home(t.value); c.checked = true; const w = b.nextElementSibling; if (w) w.textContent = 'you chose this folder'; } }
+  if (t.id === 'wz-wd' && t.value) { wz.wd = t.value.replace(/^~(?=\/|$)/, state.data?.home || '~'); paintWelcome(); }
+  if (t.name === 'wz-past') { wz.past = t.value; paintWelcome(); }
+  if (t.id === 'wd-home' && t.value) { saveWorkDir(t.value).then(() => { if (state.route === 'home') render(); }); }
   if (t.id === 'art-q') { state.artQ = t.value; paintArtifacts(); }
   if (t.id === 'hm-pq') { state.hmProjQ = t.value; hmPaintProjects(); }
   if (t.id === 'hn-cwd') { draft.cwd = t.value; draft.cwdTouched = true; hmPaintComposer(); } // klasör penceresinden (New session'daki "Choose a folder")
@@ -6083,12 +6283,13 @@ document.addEventListener('keydown', (e) => {
   if (['new-text', 'new-title'].includes(e.target.id) && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#new-go')?.disabled) startNew(); return; }
   if (e.key === 'Escape') {
     if (EMBED && !$('#sheet-root').innerHTML) parent.postMessage({ type: 'pane-escape' }, location.origin);
+    if ($('#wz-sheet')) return; // hoş geldin sihirbazı Esc ile kapanmaz
     if ($('#sheet-root').innerHTML) closeSheet(); else if (state.wrOpen) wrClose();
   }
   if (state.route === 'warroom' && wrKey(e)) return;
   if (e.key === 'Enter' && e.target.matches?.('[data-rename]')) { e.preventDefault(); e.target.blur(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-copyid]')) { e.preventDefault(); e.target.click(); return; }
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.row[data-session]')) { e.preventDefault(); go('session', { session: e.target.dataset.session }); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.row[data-session], .hm-cc[data-session]')) { e.preventDefault(); go('session', { session: e.target.dataset.session }); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.row[data-openproject]')) { e.preventDefault(); e.target.click(); }
   if (e.target.id === 'ask-q' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('[data-act="ask-go"]')?.disabled) startAsk(); return; }
   if (e.target.id === 'composer-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && (matchMedia('(min-width: 861px)').matches || (EMBED && matchMedia('(hover: hover) and (pointer: fine)').matches))) { e.preventDefault(); sendMessage({ now: e.metaKey || e.ctrlKey }); }
@@ -6699,7 +6900,7 @@ function memDetailHTML() {
     <span class="mem-dacts">${p.files ? `<button class="btn sm ask-glow" type="button" data-askmem="${p.id}">${icon('sparkles', 'sm')}Ask</button>` : ''}${p.home ? `<button class="btn sm ${p.new_since ? '' : 'ghost'}" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Merge</button>` : ''}<a class="btn sm ghost" href="#project-${p.id}" data-openproject="${p.id}">${icon('folder', 'sm')}Open project</a></span></div>`;
   if (!p.home) return `${head}<div class="mem-nohome home-ask">${homeAsk(project(p.id) || p, m?.suggest || (p.suggest ? [p.suggest] : []))}</div>`;
   if (!m) return `${head}<div class="dim">Loading…</div>`;
-  const missing = m.main_exists === false ? `<div class="mem-due">${icon('folder', 'sm')}<span><code>${esc(home(m.main))}</code> is this project’s folder (Projects folder + name) but it does not exist yet. It is created with the first session there, or now.</span><button class="btn sm" type="button" data-createfolder="${p.id}">Create…</button></div>` : '';
+  const missing = m.main_exists === false ? `<div class="mem-due">${icon('folder', 'sm')}<span><code>${esc(home(m.main))}</code> is this project’s folder (home folder + name) but it does not exist yet. It is created with the first session there, or now.</span><button class="btn sm" type="button" data-createfolder="${p.id}">Create…</button></div>` : '';
   const folders = m.folders.filter((f) => f.main || f.claude.length || f.instr.length).map((f) => memFolderHTML(f, f.home ? '<span class="dim mem-fnote">Every topic: Sync takes only what concerns this project</span>' : f.shared ? '<span class="dim mem-fnote">Mostly other work: Sync takes only what concerns this project</span>' : '')).join('');
   return `${head}${missing}<div class="mem-status ${m.new_since ? 'due' : ''}">${esc(syncState(m))}</div>
     <div class="mem-split"><div class="mem-files">${folders || `<div class="dim">No notes yet. Claude starts keeping them in <code>${esc(home(m.main))}</code> as you work there.</div>`}</div>${memReaderHTML()}</div>`;
