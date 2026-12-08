@@ -2801,11 +2801,11 @@ function hmCard(s) {
   const acts = st === 'need' ? (s.ask && !s.ask.choice ? `<span class="hm-ask">${wrAsk(s)}</span>` : `<button class="btn sm" type="button" data-session="${s.id}">Answer</button>`)
     : st === 'error' && limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>`
     : st === 'working' ? `<button class="btn sm ghost" type="button" data-hmstop="${s.id}">Stop</button>` : '';
+  // Üstte her kartta dolu satır: proje (yoksa aracın logosu) + açıldığı yer + ne zaman; durum çipi alttaki satırın başında (boş üst satır kalmasın)
   return `<div class="hm-cc hmc-${st}" role="button" tabindex="0" data-session="${s.id}">
-    <span class="hmcc-hd">${pill}<span class="spacer"></span><span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></span>
+    <span class="hmcc-pj">${p ? `${pjLogo(p, 'hmf-logo')}<em style="color:${p.color}">${esc(p.name)}</em>` : `${provMark(s.provider)}<span>No project</span>`}${where ? `<span class="hmcc-w">· ${esc(where)}</span>` : ''}<span class="spacer"></span><span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></span>
     <b class="hmcc-t">${esc(s.title || 'Untitled')}</b>
-    <span class="hmcc-pj">${p ? `${pjLogo(p, 'hmf-logo')}<em style="color:${p.color}">${esc(p.name)}</em>` : `${provMark(s.provider)}<span>No project</span>`}${where ? `<span class="hmcc-w">· ${esc(where)}</span>` : ''}</span>
-    <span class="hmcc-ln${st === 'working' ? ' step' : ''}">${esc(ovLine(s, st))}</span>
+    <span class="hmcc-ft">${pill}<span class="hmcc-ln${st === 'working' ? ' step' : ''}">${esc(ovLine(s, st))}</span></span>
     ${acts ? `<span class="hmcc-acts">${acts}</span>` : ''}
   </div>`;
 }
@@ -4380,7 +4380,7 @@ function paintWelcome() {
   let h = '', p = '', b = '';
   if (k === 'accounts') {
     h = 'Your AI accounts'; p = 'AI Office runs sessions on your own plans. It never charges for AI use.';
-    b = `<div class="wz-list">${accts.map((a) => `<div class="wz-acc">${provMark(a.provider)}<span class="wz-tx"><b>${esc(PROVIDERS[a.provider]?.name || a.provider)}${a.auth === 'api' ? ' API' : ''}</b><small>${esc(a.label || '')}</small></span><span class="pjb-chip work idle-ok"><i></i>Added</span></div>`).join('')}
+    b = `<div class="wz-list">${accts.map((a) => `<div class="wz-acc">${provMark(a.provider)}<span class="wz-tx"><b>${esc(PROVIDERS[a.provider]?.name || a.provider)}${a.auth === 'api' ? ' API' : ''}</b><small>${/-main$/.test(a.id) ? `Found on this Mac: you are signed in to ${esc({ claude: 'Claude Code', openai: 'Codex', kimi: 'Kimi Code' }[a.provider] || PROVIDERS[a.provider]?.name)}` : esc(a.label || '')}</small></span><span class="pjb-chip work idle-ok"><i></i>${/-main$/.test(a.id) ? 'Ready' : 'Added'}</span></div>`).join('')}
       <div class="wz-acc"><span class="wz-plus">${icon('plus', 'sm')}</span><span class="wz-tx"><b>${accts.length ? 'Another account' : 'Add your first account'}</b><small>Claude, ChatGPT, Gemini or Kimi; a subscription or an API key</small></span><button class="btn sm ${accts.length ? '' : 'primary'}" type="button" data-act="add-account">Add account</button></div></div>
       <p class="wz-tiny">${accts.length ? 'You can add, switch or remove accounts any time in Settings → Accounts.' : 'You need one account to start a session. You can also add it later in Settings → Accounts.'}</p>`;
   } else if (k === 'folder') {
@@ -4457,9 +4457,9 @@ async function wzNext() {
       if (bad.length) toast(`Shared memory: ${bad.map((x) => x.label).join(', ')} could not be set up (${bad[0].error}). Try again in Memory.`, false);
     } catch (e) { toast(`Shared memory: ${e.message}`, false); }
   }
-  if (state.route === 'home') render();
+  if (state.route === 'home') render(); else go('home'); // Start her zaman Home'a götürür
   if (wzSteps().includes('past') && wz.past !== 'leave') { openOrganize(wz.past); return; }
-  $('#hn-text')?.focus();
+  setTimeout(() => $('#hn-text')?.focus(), 50);
 }
 /** Sayfa sayacı: sayfa değişince bir "açıldı", sayfa açık ve görünürken dakikada bir "dakika" (gömülü bölmeler sayılmaz) */
 let usagePage = null;
