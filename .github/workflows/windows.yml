@@ -24,6 +24,8 @@ jobs:
       # Bir git komutu giriş isterse beklemesin (Windows'ta Git Credential Manager pencere açıp sonsuza kadar bekleyebilir)
       GIT_TERMINAL_PROMPT: '0'
       GCM_INTERACTIVE: never
+      # Deneme kurulumu kullanım istatistiği göndermesin (ai-office start bunu servise de geçirir)
+      AI_OFFICE_TELEMETRY: '0'
     steps:
       - uses: actions/checkout@v4
 
@@ -103,7 +105,9 @@ jobs:
           $env:AI_OFFICE_NO_OPEN = '1'
           & $aio open
           & $aio doctor # bilgi için; görev çalışmadıysa "Startup task" eksik görünür
-          & $aio telemetry status
+          $t = (& $aio telemetry status) -join ' '
+          Write-Host $t
+          if ($t -notmatch 'Anonymous usage stats: off') { throw 'usage stats must be off in this test install' }
           exit 0
 
       - name: Stop and uninstall
@@ -115,7 +119,9 @@ jobs:
           Start-Sleep 3
           try { Invoke-RestMethod http://127.0.0.1:4320/hello.json -TimeoutSec 3 | Out-Null; throw 'still answering after stop' } catch { if ($_.Exception.Message -eq 'still answering after stop') { throw } }
           & $aio uninstall --keep-app
-          if (schtasks /Query /TN "AI Office" 2>$null) { throw 'the startup task is still there' }
+          # schtasks'ın "bulunamadı" mesajı PowerShell 5.1'de hata sayılmasın diye cmd üzerinden
+          cmd /c 'schtasks /Query /TN "AI Office" >nul 2>&1'
+          if ($LASTEXITCODE -eq 0) { throw 'the startup task is still there' }
           exit 0 # schtasks'ın "bulunamadı" çıkış kodu adımı düşürmesin
 
       - name: Logs

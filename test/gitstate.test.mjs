@@ -7,7 +7,7 @@ import path from 'node:path';
 import { hasWork, repoRoot, repoState } from '../server/gitstate.js';
 
 // Push'lanmamış iş: commit'lenmemiş dosya ve hiçbir uzağa gitmemiş commit sayılır; uzağı olmayan depoda commit uyarısı yok
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-git-test-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-git-test-')));
 const g = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 

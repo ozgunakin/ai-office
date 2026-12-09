@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 // Sahte ev klasörü: gerçek ~/.claude okunmaz
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-projmem-test-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-projmem-test-')));
 const home = path.join(root, 'home');
 fs.mkdirSync(home, { recursive: true });
 process.env.HOME = home;
+process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, accountsRepo, projectsRepo, sessionsRepo } = await import('../server/db.js');
 const places = await import('../server/places.js');

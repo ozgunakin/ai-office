@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'aio-library-test-'));process.env.AI_OFFICE_HOME=path.join(root,'data');
+const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'aio-library-test-')));process.env.AI_OFFICE_HOME=path.join(root,'data');
 const {discoverMemoryFiles,hashText}=await import('../server/library-sources.js');
 const {db,projectsRepo}=await import('../server/db.js');
 const lib=await import('../server/library.js');

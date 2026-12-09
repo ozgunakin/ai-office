@@ -106,7 +106,9 @@ async function cmdStart(args) {
   const body = taskXml({ user, node: NODE, app: APP_DIR, workDir: APP_DIR });
   if (dry) { console.log(`Would register the task "${TASK}":\n${body}`); return; }
   fs.mkdirSync(path.join(DATA_DIR, 'tmp'), { recursive: true });
-  fs.writeFileSync(SERVICE_FILE, JSON.stringify({ port: p, node: NODE, app: APP_DIR }, null, 2));
+  // İstatistiği kapatan ayar (AI_OFFICE_TELEMETRY=0 ai-office start) servise de geçsin: görev kullanıcının ortamıyla açılır, bu komutunkiyle değil
+  const keep = Object.fromEntries(['AI_OFFICE_TELEMETRY', 'DO_NOT_TRACK'].filter((k) => process.env[k] != null).map((k) => [k, process.env[k]]));
+  fs.writeFileSync(SERVICE_FILE, JSON.stringify({ port: p, node: NODE, app: APP_DIR, env: keep }, null, 2));
   const file = path.join(DATA_DIR, 'tmp', 'task.xml');
   // Görev Zamanlayıcı XML'i UTF-16 (BOM'lu) okur
   fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]));
@@ -255,7 +257,7 @@ async function cmdService() {
   // Görevin PATH'i kullanıcınınkidir; AI Office'in Node'u ve Claude Code'un yeri öne
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'Path';
   const extra = [path.dirname(NODE), path.join(HOME, '.local', 'bin')];
-  const env = { ...process.env, [pathKey]: [...extra, process.env[pathKey] || ''].join(';'), AI_OFFICE_HOME: DATA_DIR, PORT: String(cfg.port || port()) };
+  const env = { ...process.env, ...(cfg.env || {}), [pathKey]: [...extra, process.env[pathKey] || ''].join(';'), AI_OFFICE_HOME: DATA_DIR, PORT: String(cfg.port || port()) };
   for (;;) {
     if (fs.existsSync(STOP_FILE)) break;
     const out = fs.openSync(LOG, 'a');

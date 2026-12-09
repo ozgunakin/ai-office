@@ -23,6 +23,8 @@ function pickAccount() {
 const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 /** Proje klasörü olamayacak yerler: ev klasörü, kök, geçici klasörler, AI Office'in sohbet klasörü */
+/** ~ açılır; tam yolsa bu sistemin biçimine (Windows'ta ~/work → C:\\Users\\x\\work); göreli ad olduğu gibi kalır (plainFolder onu almaz) */
+const expandFolder = (f) => { const x = f.trim().replace(/^~(?=[\\/]|$)/, os.homedir()); return path.isAbsolute(x) ? path.resolve(x) : x; };
 function plainFolder(dir) {
   if (!dir || !path.isAbsolute(dir)) return false;
   const d = path.resolve(dir), h = os.homedir();
@@ -126,7 +128,7 @@ export async function suggestProjects() {
     const name = existing ? projectsRepo.get(existing).name : clip(g.name, 60) || 'New project';
     // Klasör: önce oturumların gerçekten açıldığı yer; bulunamazsa modelin söylediği (ev klasörü değilse)
     const guess = existing ? null : guessFolder(sessions.map((k) => keys.get(k).cwd));
-    const said = !existing && typeof g.folder === 'string' && g.folder.trim() ? g.folder.trim().replace(/^~(?=\/|$)/, os.homedir()) : null;
+    const said = !existing && typeof g.folder === 'string' && g.folder.trim() ? expandFolder(g.folder) : null;
     const folder = guess?.path || (said && plainFolder(said) ? said : null);
     groups.push({ existing, name, folder: folder ? home(folder) : null, folder_why: guess ? { n: guess.n, total: guess.total } : null,
       sessions: sessions.map((k) => ({ id: keys.get(k).id, title: keys.get(k).title, provider: keys.get(k).provider })) });
@@ -154,7 +156,7 @@ export function applyProjects(groups) {
       if (same) pid = same.id;
       else {
         pid = crypto.randomUUID();
-        const folder = typeof g.folder === 'string' && g.folder.trim() ? g.folder.trim().replace(/^~(?=\/|$)/, os.homedir()) : null;
+        const folder = typeof g.folder === 'string' && g.folder.trim() ? expandFolder(g.folder) : null;
         projectsRepo.insert({ id: pid, name, color: PROJECT_COLORS[projectsRepo.list().length % PROJECT_COLORS.length], folder });
         undo.projects.push(pid);
         created++;

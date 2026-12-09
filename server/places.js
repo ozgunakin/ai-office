@@ -191,7 +191,7 @@ function skipCwd(cwd) {
 }
 // Uygulamaların geçici klasörde yaptığı kısa çağrılar (başlık, özet, soru) oturum değildir
 // (Windows'ta geçici klasör ev klasörünün içinde: AppData\Local\Temp)
-const isTempCwd = (cwd) => (IS_WIN ? isTempDir(cwd) : /^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep));
+const isTempCwd = (cwd) => (/^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep)) || (IS_WIN && isTempDir(cwd));
 
 // ---------- Tarama ----------
 export const scanState = { running: false, at: 0, added: 0, error: null };

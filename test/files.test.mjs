@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileLinks, openableOutside } from '../server/files.js';
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-files-home-')));
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-files-home-')));
 const tmp = fs.realpathSync(os.tmpdir());
 const put = (p, body = 'x') => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); return p; };
 const cwd = path.join(home, 'proj');
@@ -39,7 +39,7 @@ test('links: session folder (relative works), home, ~/ and temp; hidden and othe
   assert.equal((await open(L.link(session, '~/Desktop/report.pdf', home))).file, path.join(home, 'Desktop', 'report.pdf'));
   assert.equal((await open(L.link(session, shot, home))).file, shot);
   assert.throws(() => L.link(session, '~/.ssh/id.png', home), (e) => e.status === 403);
-  assert.throws(() => L.link(session, '/etc/hosts', home), (e) => e.status === 403);
+  assert.throws(() => L.link(session, process.execPath, home), (e) => e.status === 403); // var olan, ama izinli yerlerin dışında bir dosya
   assert.throws(() => L.link(session, 'missing.png', home), (e) => e.status === 404);
   // Sohbet oturumu: klasör yok, sadece mutlak yol
   assert.throws(() => L.link({ id: 's2', mode: 'chat' }, 'a.png', home), (e) => e.status === 400);

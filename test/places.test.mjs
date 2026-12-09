@@ -7,10 +7,11 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
 // Sahte ev klasörü: araçların kayıtları ve projeler burada; gerçek ~/.claude ve ~/.codex okunmaz
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-places-test-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-places-test-')));
 const home = path.join(root, 'home');
 fs.mkdirSync(home, { recursive: true });
 process.env.HOME = home;
+process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, accountsRepo, projectsRepo, sessionsRepo, settingsRepo } = await import('../server/db.js');
 const places = await import('../server/places.js');

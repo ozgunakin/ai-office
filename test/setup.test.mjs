@@ -6,7 +6,9 @@ import path from 'node:path';
 import { detectSetup, findBin, searchDirs, setupPrompt, SETUP } from '../server/setup.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aio-setup-'));
-const exe = (dir, name) => { fs.mkdirSync(dir, { recursive: true }); const p = path.join(dir, name); fs.writeFileSync(p, '#!/bin/sh\n'); fs.chmodSync(p, 0o755); return p; };
+// Windows'ta program uzantısıyla bulunur (.cmd), Mac'te çalıştırma izniyle
+const EXT = process.platform === 'win32' ? '.cmd' : '';
+const exe = (dir, name) => { fs.mkdirSync(dir, { recursive: true }); const p = path.join(dir, name + EXT); fs.writeFileSync(p, '#!/bin/sh\n'); fs.chmodSync(p, 0o755); return p; };
 
 test('every provider has ways to connect and install commands', () => {
   for (const [k, p] of Object.entries(SETUP)) {
@@ -20,10 +22,10 @@ test('search dirs include PATH, ~/.local/bin and every nvm node, newest first', 
   const home = tmp();
   fs.mkdirSync(path.join(home, '.nvm/versions/node/v20.1.0/bin'), { recursive: true });
   fs.mkdirSync(path.join(home, '.nvm/versions/node/v22.3.0/bin'), { recursive: true });
-  const dirs = searchDirs({ PATH: '/usr/bin:/bin' }, home);
+  const dirs = searchDirs({ PATH: ['/usr/bin', '/bin'].join(path.delimiter) }, home);
   assert.equal(dirs[0], '/usr/bin');
   assert.ok(dirs.includes(path.join(home, '.local/bin')));
-  assert.ok(dirs.indexOf(path.join(home, '.nvm/versions/node/v22.3.0/bin')) < dirs.indexOf(path.join(home, '.nvm/versions/node/v20.1.0/bin')));
+  if (process.platform !== 'win32') assert.ok(dirs.indexOf(path.join(home, '.nvm/versions/node/v22.3.0/bin')) < dirs.indexOf(path.join(home, '.nvm/versions/node/v20.1.0/bin')));
 });
 
 test('finds only executable files', () => {
@@ -31,7 +33,7 @@ test('finds only executable files', () => {
   exe(d, 'gemini');
   fs.writeFileSync(path.join(d, 'kimi'), 'not executable');
   fs.mkdirSync(path.join(d, 'codex'));
-  assert.equal(findBin('gemini', [d]), path.join(d, 'gemini'));
+  assert.equal(findBin('gemini', [d]), path.join(d, 'gemini' + EXT));
   assert.equal(findBin('kimi', [d]), null);
   assert.equal(findBin('codex', [d]), null);
 });
@@ -41,9 +43,9 @@ test('detects Terminal programs from PATH and nvm', () => {
   exe(bin, 'codex'); exe(bin, 'npm');
   exe(path.join(home, '.nvm/versions/node/v22.3.0/bin'), 'gemini');
   const r = detectSetup({ env: { PATH: bin }, home });
-  assert.equal(r.providers.openai.terminal, path.join(bin, 'codex'));
-  assert.equal(r.providers.gemini.terminal, path.join(home, '.nvm/versions/node/v22.3.0/bin/gemini'));
-  assert.equal(r.tools.npm, path.join(bin, 'npm'));
+  assert.equal(r.providers.openai.terminal, path.join(bin, 'codex' + EXT));
+  if (process.platform !== 'win32') assert.equal(r.providers.gemini.terminal, path.join(home, '.nvm/versions/node/v22.3.0/bin/gemini')); // nvm'in bu düzeni Mac/Linux'ta
+  assert.equal(r.tools.npm, path.join(bin, 'npm' + EXT));
   assert.equal(r.providers.openai.builtIn, true);
   assert.ok(!r.providers.claude.builtIn);
 });

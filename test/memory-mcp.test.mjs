@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-memmcp-'));
 process.env.HOME = path.join(root, 'home'); // eşitleme gerçek kayıtları okumasın
+process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
 fs.mkdirSync(process.env.HOME, { recursive: true });
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { projectsRepo } = await import('../server/db.js');

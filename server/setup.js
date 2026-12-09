@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { IS_WIN } from './platform.js';
 
 const HOME = os.homedir();
 
@@ -49,12 +50,22 @@ export function searchDirs(env = process.env, home = HOME) {
   const nvm = path.join(home, '.nvm', 'versions', 'node');
   let nodes = [];
   try { nodes = fs.readdirSync(nvm).sort().reverse().map((v) => path.join(nvm, v, 'bin')); } catch { /* nvm yok */ }
-  const dirs = [...String(env.PATH || '').split(':'), path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin',
-    path.join(home, '.npm-global', 'bin'), path.join(home, '.bun', 'bin'), path.join(home, '.volta', 'bin'), ...nodes];
+  // Windows'ta PATH ; ile ayrılır ve adı Path olabilir; npm'in genel programları %APPDATA%\npm'de
+  const pathVar = env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'];
+  const extra = IS_WIN
+    ? [path.join(home, '.local', 'bin'), env.APPDATA && path.join(env.APPDATA, 'npm'), path.join(home, '.bun', 'bin'), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Volta', 'bin')]
+    : [path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.npm-global', 'bin'), path.join(home, '.bun', 'bin'), path.join(home, '.volta', 'bin'), ...nodes];
+  const dirs = [...String(pathVar || '').split(path.delimiter), ...extra];
   return [...new Set(dirs.filter(Boolean))];
 }
+/** Çalıştırılabilir program: Mac'te çalıştırma izni olan dosya, Windows'ta .exe / .cmd / .bat uzantılısı (izin kavramı yok) */
+const WIN_EXT = ['.exe', '.cmd', '.bat'];
 export function findBin(name, dirs) {
   for (const d of dirs) {
+    if (IS_WIN) {
+      for (const ext of WIN_EXT) { const p = path.join(d, name + ext); try { if (fs.statSync(p).isFile()) return p; } catch { /* yok */ } }
+      continue;
+    }
     const p = path.join(d, name);
     try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch { /* yok */ }
   }

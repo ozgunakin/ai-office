@@ -16,7 +16,7 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(root, 'work-')));
 accountsRepo.insert({ id: 'acc', provider: 'claude', auth: 'subscription', label: 'Test' });
 const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: 'claude', account_id: 'acc', mode: 'agent', cwd: dir, title: 't' });
 const fire = (e) => { for (const h of eventHooks) h({ id: s.id }, e); };
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+test.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows açık veritabanını silmez
 const versions = () => db.prepare('SELECT * FROM page_versions WHERE session_id = ? ORDER BY created_at, rowid').all(s.id);
 
 test('only HTML pages written by write tools count', () => {

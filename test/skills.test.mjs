@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { trashDir } from '../server/platform.js';
 import { disableSkill, enableSkill, enableTarget, importSkill, inSkill, listSkills, parseClaudeUsage, parseCodexUsage, parseFrontmatter, restoreSkill, skillFiles, skillUsage, stripFrontmatter, toolOnly } from '../server/skills.js';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-skills-'));
@@ -89,7 +90,7 @@ test('turning a tool on links the original (no copy); off removes the link, an o
   assert.equal(items.filter((i) => i.name === 'chrome-browser').length, 1);
   assert.equal(cb.avail.openai.kind, 'own');
   const off = disableSkill(cb, 'openai', { home: HOME });
-  assert.ok(off.trashed.startsWith(path.join(HOME, '.Trash')));
+  assert.ok(off.trashed.startsWith(trashDir(HOME))); // Mac'te Çöp, Windows'ta AI Office'in çöp klasörü
   assert.equal(fs.existsSync(path.join(codex, 'skills', 'chrome-browser')), false);
   restoreSkill(off.trashed);
   assert.ok(fs.existsSync(path.join(codex, 'skills', 'chrome-browser', 'SKILL.md')));

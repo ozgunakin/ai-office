@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 // Organize: sadece projesiz oturumlar taşınır, klasör istenmedikçe yazılmaz, Undo sadece Organize'ın yaptığını geri alır
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-organize-test-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-organize-test-')));
 process.env.HOME = path.join(root, 'home');
+process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, projectsRepo, sessionsRepo } = await import('../server/db.js');
 const { applyProjects, undoProjects } = await import('../server/organize.js');
@@ -60,21 +61,22 @@ test('undo removes a project it created when it is empty again', () => {
 // Klasör tahmini: oturumların açıldığı yer; ev klasörü, geçici klasörler proje klasörü olmaz
 const { guessFolder, folderGroups } = await import('../server/organize.js');
 const H = os.homedir();
+const J = (...p) => path.join(H, ...p); // bu sistemin ayırıcısıyla (Windows'ta \)
 test('guessFolder picks the folder most sessions ran in', () => {
-  assert.deepEqual(guessFolder([`${H}/w/app`, `${H}/w/app`, `${H}/w/app`, `${H}/w/other`]), { path: `${H}/w/app`, n: 3, total: 4 });
+  assert.deepEqual(guessFolder([J('w', 'app'), J('w', 'app'), J('w', 'app'), J('w', 'other')]), { path: J('w', 'app'), n: 3, total: 4 });
 });
 test('guessFolder falls back to the shared parent, never the home folder or a temp folder', () => {
-  assert.deepEqual(guessFolder([`${H}/w/app/a`, `${H}/w/app/b`, `${H}/w/app/c`]), { path: `${H}/w/app`, n: 3, total: 3 });
-  assert.equal(guessFolder([`${H}/a`, `${H}/b`, `${H}/c`]), null);
-  assert.equal(guessFolder([H, H, `${H}/x`]), null);
-  assert.equal(guessFolder(['/tmp/x', '/tmp/x']), null);
+  assert.deepEqual(guessFolder([J('w', 'app', 'a'), J('w', 'app', 'b'), J('w', 'app', 'c')]), { path: J('w', 'app'), n: 3, total: 3 });
+  assert.equal(guessFolder([J('a'), J('b'), J('c')]), null);
+  assert.equal(guessFolder([H, H, J('x')]), null);
+  assert.equal(guessFolder([path.join(os.tmpdir(), 'x'), path.join(os.tmpdir(), 'x')]), null);
   assert.equal(guessFolder(['/a/b', '/c/d', '/e/f']), null);
   assert.equal(guessFolder([]), null);
 });
 test('folderGroups lists unfiled sessions by folder; home and chat sessions are counted apart', () => {
   const mk2 = (id, cwd, mode = 'agent') => sessionsRepo.insert({ id, provider: 'claude', account_id: 'a', mode, cwd, title: id });
-  for (const i of [1, 2, 3]) mk2(`fa${i}`, `${H}/code/alpha`);
-  mk2('fb1', `${H}/code/beta`);
+  for (const i of [1, 2, 3]) mk2(`fa${i}`, J('code', 'alpha'));
+  mk2('fb1', J('code', 'beta'));
   mk2('fh1', H);
   mk2('fc1', '', 'chat');
   const r = folderGroups();
@@ -85,9 +87,9 @@ test('folderGroups lists unfiled sessions by folder; home and chat sessions are 
   assert.ok(r.loose >= 2);
 });
 test('a folder that holds other candidate folders is not ticked by default', () => {
-  for (const i of [1, 2, 3]) sessionsRepo.insert({ id: `fw${i}`, provider: 'claude', account_id: 'a', mode: 'agent', cwd: `${H}/code`, title: `fw${i}` });
+  for (const i of [1, 2, 3]) sessionsRepo.insert({ id: `fw${i}`, provider: 'claude', account_id: 'a', mode: 'agent', cwd: J('code'), title: `fw${i}` });
   const r = folderGroups();
-  const ws = r.folders.find((f) => f.path === `${H}/code`);
+  const ws = r.folders.find((f) => f.path === J('code'));
   assert.equal(ws.suggested, false); assert.equal(ws.parent, true);
   assert.equal(r.folders.find((f) => f.name === 'alpha').suggested, true);
 });
