@@ -7,6 +7,7 @@ import path from 'node:path';
 // Ask memory: notlar yol ve tarihle modele gider, boş dosya atlanır, çok uzun metin kesilir; desteklenmeyen sağlayıcı reddedilir
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-ask-test-')));
 process.env.HOME = path.join(root, 'home');
+process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 fs.mkdirSync(process.env.HOME, { recursive: true });
 const { db } = await import('../server/db.js');
@@ -20,7 +21,7 @@ test('notesText: each file under its home-relative path and date, empty files sk
   const b = write('b.md', '   \n');
   const { text, count } = notesText([{ path: a, mtime: Date.UTC(2026, 9, 20) }, { path: b }, { path: path.join(root, 'missing.md') }]);
   assert.equal(count, 1);
-  assert.match(text, /^### ~\/a\.md \(modified 2026-10-20\)\n\nBranch names/);
+  assert.match(text, /^### ~[\\/]a\.md \(modified 2026-10-20\)\n\nBranch names/);
   assert.doesNotMatch(text, /b\.md/);
 });
 

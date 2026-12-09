@@ -9,16 +9,15 @@ import path from 'node:path';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-changes-'));
 process.env.AI_OFFICE_HOME = home;
-const { accountsRepo, eventsRepo, sessionsRepo } = await import('../server/db.js');
+const { accountsRepo, db, eventsRepo, sessionsRepo } = await import('../server/db.js');
 const { LiveSession } = await import('../server/live.js');
 const ch = await import('../server/changes.js');
 
-const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-changes-repo-')));
+const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-changes-repo-')));
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const g = (...a) => execFileSync('git', ['-C', repo, ...a], { env, encoding: 'utf8' });
 const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
 const r = (f) => fs.readFileSync(path.join(repo, f), 'utf8');
-test.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true }); });
 
 g('init', '-q', '-b', 'main');
 w('a.txt', 'one\ntwo\nthree\n'); w('.gitignore', 'ignored.log\n');
@@ -125,4 +124,5 @@ test('folders outside a repository are skipped without error', async () => {
   l2.close(); fs.rmSync(plain, { recursive: true, force: true });
 });
 
-test.after(() => l.close());
+// Windows açık veritabanını silmediği için önce oturum, sonra veritabanı kapanır, sonra klasörler silinir
+test.after(() => { l.close(); db.close(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true }); });

@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Aynı dala yeni push gelince eski deneme iptal olur
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-latest

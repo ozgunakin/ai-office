@@ -62,7 +62,7 @@ test('sent uploads are kept; unsent ones can be removed and are cleaned up after
   assert.ok(getUpload(a.id));
 });
 
-test('PDF: sent as a file where the model reads PDFs, otherwise its text; scanned PDF says so', async () => {
+test('PDF: sent as a file where the model reads PDFs, otherwise its text; scanned PDF says so', { skip: process.platform === 'win32' && 'PDF text is read with macOS (osascript); not on Windows yet' }, async () => {
   const p = saveUpload(pdf(['Quarterly revenue grew', 'Page two']), 'q.pdf');
   const native = await prepareAttachments([p], { pdf: 'native' });
   assert.equal(native.parts[0].type, 'pdf');
@@ -81,7 +81,7 @@ test('PDF: sent as a file where the model reads PDFs, otherwise its text; scanne
   assert.equal(img.parts[0].mime, 'image/png');
 });
 
-test('Codex: images go by path, PDF as text before the message; the event keeps only file info', async () => {
+test('Codex: images go by path, PDF as text before the message; the event keeps only file info', { skip: process.platform === 'win32' && 'PDF text is read with macOS (osascript); not on Windows yet' }, async () => {
   const account = accountsRepo.insert({ id: 'codex', provider: 'openai', auth: 'subscription', label: 'Codex' });
   class FakeRpc {
     constructor(binary, env, callbacks) { this.callbacks = callbacks; this.calls = []; }
@@ -140,7 +140,7 @@ test('Gemini: image block and the PDF as an embedded file', async () => {
   assert.equal(only.prompt[0].mimeType, 'image/png');
 });
 
-test('Kimi: PDF as text; an agent without image support gets a note instead of the image; attachments alone are enough', async () => {
+test('Kimi: PDF as text; an agent without image support gets a note instead of the image; attachments alone are enough', { skip: process.platform === 'win32' && 'PDF text is read with macOS (osascript); not on Windows yet' }, async () => {
   const atts = takeUploads([saveUpload(PNG, 'a.png').id, saveUpload(pdf(['Hello Kimi']), 'doc.pdf').id]);
   const { l, prompt } = await acpPrompt(KimiLive, 'kimi', { image: false, embeddedContext: true }, atts, '');
   assert.deepEqual(prompt.map((p) => p.type), ['text']);
