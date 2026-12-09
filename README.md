@@ -27,6 +27,7 @@ Everything runs on your own Mac. Sessions, settings and the sign-in key live in 
 ## Two ways to run it
 
 - **Users:** install with Homebrew, `brew install ozgunakin/ai-office/ai-office`, then `ai-office start`. Releases, the public README and issues live in [ozgunakin/ai-office-releases](https://github.com/ozgunakin/ai-office-releases); the formula in [ozgunakin/homebrew-ai-office](https://github.com/ozgunakin/homebrew-ai-office). `ai-office update` runs `brew upgrade`.
+- **Windows (beta):** `irm https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.ps1 | iex` in PowerShell (`packaging/windows/install.ps1`): its own Node.js and the app under `%LOCALAPPDATA%\ai-office`, a hidden startup task (Task Scheduler), the `ai-office` command from `bin/ai-office.mjs`. `ai-office update` runs the latest installer again.
 - **Working on the code:** run it from a git checkout with the Setup guide below. `ai-office update` then pulls from git.
 
 ## Releasing a version
@@ -35,7 +36,7 @@ Everything runs on your own Mac. Sessions, settings and the sign-in key live in 
 2. Optional: release notes in `packaging/release-notes/v<version>.md` (public: write them for users, no internal names).
 3. Tag and push: `git tag v<version> && git push origin v<version>`.
 
-The **Release** workflow (`.github/workflows/release.yml`) builds `ai-office-<version>.tar.gz` with `scripts/package.sh` (committed files only; `test/`, `tools/`, notes and packaging are left out by `.gitattributes`; packages are installed by `npm ci` on the user's Mac), publishes it as a release in `ai-office-releases`, copies `packaging/releases/README.md` and `LICENSE` there, and writes the formula from `packaging/homebrew/ai-office.rb` into `homebrew-ai-office`. It needs the repository secret `PUBLISH_TOKEN`: a fine-grained token with *Contents: Read and write* on those two repositories.
+The **Release** workflow (`.github/workflows/release.yml`) builds `ai-office-<version>.tar.gz` with `scripts/package.sh` (committed files only; `test/`, `tools/`, notes and packaging are left out by `.gitattributes`; packages are installed by `npm ci` on the user's Mac), publishes it as a release in `ai-office-releases`, copies `packaging/releases/README.md` and `LICENSE` there, and writes the formula from `packaging/homebrew/ai-office.rb` into `homebrew-ai-office`. It also uploads `SHA256SUMS` and `packaging/windows/install.ps1` to the release; the Windows installer finds the latest package through them. The **Windows** workflow (`.github/workflows/windows.yml`, run by hand or by pushing a `FEATURE-windows-*` branch) runs the tests on Windows and installs, starts, checks and removes AI Office there. It needs the repository secret `PUBLISH_TOKEN`: a fine-grained token with *Contents: Read and write* on those two repositories.
 
 ## Setup guide
 

@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
+import { fromGit } from './platform.js';
 
 const run = promisify(execFile);
 async function git(dir, args) {
@@ -11,7 +12,7 @@ async function git(dir, args) {
 
 /** Klasörün deposunun kökü (depo değilse null) */
 export async function repoRoot(dir) {
-  return (await git(dir, ['rev-parse', '--show-toplevel']))?.trim() || null;
+  return fromGit(await git(dir, ['rev-parse', '--show-toplevel'])) || null;
 }
 
 /**

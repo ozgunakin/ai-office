@@ -7,7 +7,7 @@
 // claude.ai sohbetleri: içe aktarılan dışa aktarımdaki `artifacts` çağrıları (collectChatArtifacts); kendiliğinden güncellenmez.
 const URL_RE = /https:\/\/claude\.ai\/artifact\/([A-Za-z0-9]{10,40})/;
 const PUBLISHED = /Published\s+(\S+)\s+at\s+(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9]{10,40})/;
-const base = (p) => String(p || '').split('/').pop();
+const base = (p) => String(p || '').split(/[\\/]/).pop();
 
 /** Artifact aracının girdisi; değilse null. `text` arşivde "Artifact\n{json}", olaylarda doğrudan JSON. */
 export function artifactInput(name, input) {

@@ -10,6 +10,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { envFor } from './accounts.js';
 import { accountsRepo, eventsRepo, projectsRepo, sessionsRepo } from './db.js';
 import { CHAT_DIR } from './runners/claude.js';
+import { IS_WIN, isTempDir } from './platform.js';
 
 export const ORGANIZE_MODEL = 'sonnet';
 const MAX_SESSIONS = 150;
@@ -25,7 +26,8 @@ const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
 function plainFolder(dir) {
   if (!dir || !path.isAbsolute(dir)) return false;
   const d = path.resolve(dir), h = os.homedir();
-  if (d === h || d === path.dirname(h) || d === '/') return false;
+  if (d === h || d === path.dirname(h) || d === path.parse(d).root) return false;
+  if (IS_WIN && isTempDir(d)) return false; // Windows'ta geçici klasör ev klasörünün içinde
   const chat = path.resolve(CHAT_DIR);
   if (d === chat || d.startsWith(`${chat}${path.sep}`)) return false;
   if (d.startsWith(`${h}${path.sep}`)) return true; // ev klasörünün altı hiçbir zaman geçici klasör değil

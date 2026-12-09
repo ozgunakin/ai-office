@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { db, DATA_DIR, accountsRepo, projectsRepo, sessionsRepo, settingsRepo, json } from './db.js';
 import { isNoiseText, isProviderContext, previewText } from './text.js';
+import { IS_WIN, fromGit, isTempDir } from './platform.js';
 
 const HOME = os.homedir();
 db.exec(`
@@ -189,7 +190,8 @@ function skipCwd(cwd) {
   return inside(DATA_DIR) || inside(path.join(HOME, '.ai-office')) || inside(path.join(HOME, '.ai-office-dev')) || inside(path.join(HOME, '.ocs-office')) || /^\/(private\/)?tmp\/claude-/.test(cwd);
 }
 // Uygulamaların geçici klasörde yaptığı kısa çağrılar (başlık, özet, soru) oturum değildir
-const isTempCwd = (cwd) => /^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep);
+// (Windows'ta geçici klasör ev klasörünün içinde: AppData\Local\Temp)
+const isTempCwd = (cwd) => (IS_WIN ? isTempDir(cwd) : /^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep));
 
 // ---------- Tarama ----------
 export const scanState = { running: false, at: 0, added: 0, error: null };
@@ -277,7 +279,7 @@ export function placeOf(dir) {
   if (!dir) return null;
   if (gitRoots.has(dir)) return gitRoots.get(dir);
   let root = dir;
-  if (exists(dir)) try { root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim() || dir; } catch { /* repo değil */ }
+  if (exists(dir)) try { root = fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })) || dir; } catch { /* repo değil */ }
   gitRoots.set(dir, root);
   return root;
 }

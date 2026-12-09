@@ -23,13 +23,23 @@ export function listFolders(dir, { hidden = false, home = os.homedir() } = {}) {
     .filter((e) => e.isDirectory() || (e.isSymbolicLink() && isDir(path.join(dir, e.name))))
     .map((e) => ({ name: e.name, path: path.join(dir, e.name) }))
     .sort((a, b) => a.name.localeCompare(b.name, 'tr', { sensitivity: 'base', numeric: true }));
-  return { path: dir, parent: dir === path.dirname(dir) ? null : path.dirname(dir), dirs: dirs.slice(0, LIMIT), more: Math.max(0, dirs.length - LIMIT) };
+  return { path: dir, parent: dir === path.dirname(dir) ? null : path.dirname(dir), crumbs: crumbs(dir, home), dirs: dirs.slice(0, LIMIT), more: Math.max(0, dirs.length - LIMIT) };
+}
+
+/** Yolun tıklanabilir parçaları: ev klasörünün içindeyse ~'dan, değilse kökten (/ ya da C:\). Ayırıcı arayüzde gösterilir. */
+export function crumbs(dir, home = os.homedir(), P = path) {
+  const inHome = dir === home || dir.startsWith(home + P.sep);
+  const root = inHome ? home : P.parse(dir).root;
+  const out = [{ name: inHome ? '~' : root.replace(/[\\/]+$/, '') || '/', path: root }];
+  let cur = root;
+  for (const seg of P.relative(root, dir).split(P.sep).filter(Boolean)) { cur = P.join(cur, seg); out.push({ name: seg, path: cur }); }
+  return out;
 }
 
 /** Yeni klasör (tek seviye, ev klasörünün içinde) */
 export function makeFolder(parent, name, { home = os.homedir() } = {}) {
   const n = String(name ?? '').trim();
-  if (!n || n === '.' || n === '..' || n.includes('/') || n.startsWith('.') || n.length > 120) throw err(400, 'Use a plain folder name, without / and not starting with a dot');
+  if (!n || n === '.' || n === '..' || /[\\/:*?"<>|]/.test(n) || n.startsWith('.') || n.length > 120) throw err(400, 'Use a plain folder name, without / or \\ and not starting with a dot');
   if (!isDir(parent)) throw err(404, `Folder not found: ${parent}`);
   const target = path.join(parent, n);
   if (target !== home && !target.startsWith(home + path.sep)) throw err(403, 'New folders can only be created inside your home folder');

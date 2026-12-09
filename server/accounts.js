@@ -8,30 +8,19 @@ import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 
 import { accountsRepo, DATA_DIR } from './db.js';
+import { IS_WIN, deleteSecret, findClaude, findCodex, linkDir, linkFile, readSecret, saveSecret, secretEnvLine } from './platform.js';
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
 export const KEYCHAIN_SERVICE = 'ai-office';
 const HOME = os.homedir();
 
-// Codex SDK kendi ikilisini getirir; giriş komutları için aynı ikiliyi kullanıyoruz.
-export const CODEX_BIN = (() => {
-  try {
-    // Apple Silicon ve Intel Mac: npm o makineye uygun paketi kurar
-    const x64 = process.arch === 'x64';
-    const pkg = path.dirname(require.resolve(`@openai/codex-darwin-${x64 ? 'x64' : 'arm64'}/package.json`));
-    const p = path.join(pkg, 'vendor', x64 ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin', 'bin', 'codex');
-    if (fs.existsSync(p)) return p;
-  } catch { /* başka platform */ }
-  return 'codex';
-})();
+// Codex SDK kendi ikilisini getirir; giriş komutları için aynı ikiliyi kullanıyoruz (npm makineye uygun paketi kurar).
+export const CODEX_BIN = findCodex(require.resolve);
 // Kimi Code CLI (npm paketi) bu sunucunun node'uyla çalışır: Node 22 ister, launchd'nin PATH'inde node olmayabilir
 export const KIMI_JS = path.join(path.dirname(require.resolve('@moonshot-ai/kimi-code/package.json')), 'dist', 'main.mjs');
 const KIMI_HOME = path.join(HOME, '.kimi-code');
-export const CLAUDE_BIN = (() => {
-  for (const p of [path.join(HOME, '.local/bin/claude'), '/usr/local/bin/claude', '/opt/homebrew/bin/claude']) if (fs.existsSync(p)) return p;
-  return 'claude';
-})();
+export const CLAUDE_BIN = findClaude(HOME);
 
 export const PROVIDERS = {
   claude: { name: 'Claude', modes: ['chat', 'agent'] },
@@ -40,28 +29,13 @@ export const PROVIDERS = {
   kimi: { name: 'Kimi', modes: ['chat', 'agent'] },
 };
 
-// ---------- Keychain ----------
-// Anahtar komut satırında görünmesin diye `security -i` ile stdin'den veriliyor.
-function securityInteractive(command) {
-  return new Promise((resolve, reject) => {
-    const p = spawn('security', ['-i']);
-    let err = '';
-    p.stderr.on('data', (d) => { err += d; });
-    p.on('close', (code) => (code === 0 && !/error/i.test(err) ? resolve() : reject(new Error(err.trim() || `security exited with code ${code}`))));
-    p.stdin.end(`${command}\n`);
-  });
-}
-const q = (s) => `"${String(s).replace(/(["\\])/g, '\\$1')}"`;
-export async function saveKey(accountId, key) {
-  await securityInteractive(`add-generic-password -U -s ${q(KEYCHAIN_SERVICE)} -a ${q(accountId)} -w ${q(key)}`);
-}
-export async function readKey(accountId) {
-  const { stdout } = await run('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', accountId, '-w']);
-  return stdout.trim();
-}
-export async function deleteKey(accountId) {
-  try { await run('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', accountId]); } catch { /* yoksa sorun değil */ }
-}
+// ---------- API anahtarları (Mac'te Keychain, Windows'ta kullanıcıya şifreli dosya; bkz. platform.js) ----------
+const secret = (accountId) => ({ service: KEYCHAIN_SERVICE, account: accountId, dir: DATA_DIR });
+export const saveKey = (accountId, key) => saveSecret({ ...secret(accountId), value: key });
+export const readKey = (accountId) => readSecret(secret(accountId));
+export const deleteKey = (accountId) => deleteSecret(secret(accountId));
+/** Terminal betiğinde anahtarı ortam değişkenine okuyan satır */
+export const keyEnvLine = (name, accountId) => secretEnvLine(name, secret(accountId));
 
 // ---------- Oturum ortamı ----------
 /** Bir hesabın alt süreçlerine verilecek ortam değişkenleri (her zaman process.env ile birleştirilir). */
@@ -250,7 +224,7 @@ export async function createAccount({ provider, auth, label, key }) {
       // Ayarlar, skiller ve CLAUDE.md her hesapta aynı olsun
       for (const name of LINKED) {
         const src = path.join(HOME, '.claude', name);
-        if (fs.existsSync(src)) try { fs.symlinkSync(src, path.join(config_dir, name)); } catch { /* zaten var */ }
+        if (fs.existsSync(src)) try { (fs.statSync(src).isDirectory() ? linkDir : linkFile)(src, path.join(config_dir, name)); } catch { /* zaten var */ }
       }
     } else {
       const src = path.join(HOME, '.codex', 'config.toml');
@@ -278,7 +252,16 @@ export async function removeAccount(account) {
 // ---------- Giriş (tarayıcıda açılır) ----------
 const logins = new Map(); // accountId -> { proc, output, started }
 
+const q = (s) => `"${String(s).replace(/(["\\])/g, '\\$1')}"`;
+/** Terminal'de aynı girişi yapan komut (Windows'ta PowerShell biçiminde) */
 export function loginCommand(account) {
+  if (IS_WIN) {
+    const ps = (v) => `'${String(v).replace(/'/g, "''")}'`;
+    if (account.provider === 'claude') return `$env:CLAUDE_CONFIG_DIR=${ps(account.config_dir)}; & ${ps(CLAUDE_BIN)} auth login`;
+    if (account.provider === 'openai') return `$env:CODEX_HOME=${ps(account.config_dir)}; & ${ps(CODEX_BIN)} login`;
+    if (account.provider === 'kimi') return `$env:KIMI_CODE_HOME=${ps(account.config_dir)}; & ${ps(process.execPath)} ${ps(KIMI_JS)} login`;
+    return '';
+  }
   if (account.provider === 'claude') return `CLAUDE_CONFIG_DIR=${q(account.config_dir)} ${CLAUDE_BIN} auth login`;
   if (account.provider === 'openai') return `CODEX_HOME=${q(account.config_dir)} ${q(CODEX_BIN)} login`;
   if (account.provider === 'kimi') return `KIMI_CODE_HOME=${q(account.config_dir)} ${q(process.execPath)} ${q(KIMI_JS)} login`;

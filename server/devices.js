@@ -78,6 +78,24 @@ export function deviceFor(token) {
 
 const publicDevice = (d) => d && { id: d.id, name: d.name, created_at: d.created_at, last_seen: d.last_seen, added_by: d.added_by || null };
 
+// Anahtarsız girişin olmadığı yerde (Windows: karşı ucun kullanıcısı lsof ile okunamıyor) `ai-office open` tek kullanımlık bir kod alır
+// (ana anahtarla, yani sadece anahtar dosyasını okuyabilen kullanıcı) ve tarayıcıyı #signin=<kod> ile açar; kod localSignInGuard'dan
+// geçen istekte bir kez, 2 dakika içinde ana anahtarla değişir.
+const SIGNIN_TTL = 2 * 60 * 1000;
+const signinCodes = new Map(); // kod -> son geçerlilik
+export function makeSigninCode() {
+  for (const [c, until] of signinCodes) if (until < Date.now()) signinCodes.delete(c);
+  const code = crypto.randomBytes(18).toString('base64url');
+  signinCodes.set(code, Date.now() + SIGNIN_TTL);
+  return code;
+}
+export function useSigninCode(code) {
+  const until = signinCodes.get(String(code || ''));
+  if (!until) return false;
+  signinCodes.delete(String(code));
+  return until >= Date.now();
+}
+
 // ---------- Bu Mac'te anahtarsız giriş ----------
 // Mac'teki tarayıcı ana anahtarı kendisi alır (POST /api/local-key). Anahtar zaten bu Mac'teki kullanıcının okuyabildiği bir dosyada;
 // burada korunan şey başka cihazlar, başka siteler ve aynı Mac'teki başka macOS kullanıcıları.

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { DATA_DIR } from './db.js';
+import { IS_WIN } from './platform.js';
 
 const execFileP = promisify(execFile);
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
@@ -110,6 +111,8 @@ export async function pdfInfo(u) {
   const cache = path.join(path.dirname(u.path), 'text.json');
   try { return JSON.parse(fs.readFileSync(cache, 'utf8')); } catch { /* ilk kez */ }
   let info;
+  // Metni macOS'un PDF okuyucusu çıkarıyor (osascript); Windows'ta henüz yok
+  if (IS_WIN) return { error: 'unsupported' };
   try {
     const { stdout } = await execFileP('osascript', ['-l', 'JavaScript', '-e', PDF_JXA, u.path], { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
     info = JSON.parse(stdout);
@@ -123,6 +126,12 @@ async function pdfAsText(u) {
   const info = await pdfInfo(u);
   const pages = info.pages ? ` pages="${info.pages}"` : '';
   let text = String(info.text || '').trim();
+  if (info.error === 'unsupported') {
+    return {
+      text: `<attachment name="${u.name}"${pages}>The text of this PDF could not be read on this computer.</attachment>`,
+      note: `${u.name}: PDF text is not read on Windows yet, so this model cannot see its content. Claude reads PDFs directly; pick a Claude account for this file.`,
+    };
+  }
   if (!text) {
     return {
       text: `<attachment name="${u.name}"${pages}>No text could be read from this PDF (it may be scanned pages).</attachment>`,

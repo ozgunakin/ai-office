@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { IS_WIN } from './platform.js';
 
 const run = promisify(execFile);
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,6 +21,8 @@ function etimeSec(t) {
 }
 
 async function processes() {
+  // Windows'ta ps ve lsof yok: arka plan listesi şimdilik boş (süreçlerin klasörü Windows'ta kolay okunmuyor)
+  if (IS_WIN) return { rows: new Map(), kids: new Map() };
   const { stdout } = await run('ps', ['-axo', 'pid=,ppid=,etime=,%cpu=,rss=,command='], { maxBuffer: 16 * 1024 * 1024 });
   const rows = new Map();
   for (const line of stdout.split('\n')) {
@@ -140,6 +143,7 @@ async function plistJson(file) {
 }
 export async function scheduledJobs() {
   const out = [];
+  if (IS_WIN) return out; // crontab ve launchd sadece Mac'te
   // crontab
   try {
     const { stdout } = await run('crontab', ['-l'], { timeout: 4000 });
@@ -204,6 +208,7 @@ const AGENTS_DIR = path.join(HOME, 'Library', 'LaunchAgents');
 export const SELF_LABEL = 'com.ocsbase.ai-office'; // bu uygulama: durdurulamaz
 const NAMES = { 'com.ocsbase.ai-office': 'AI Office' };
 export async function listServices() {
+  if (IS_WIN) return [];
   const loaded = new Map();
   try {
     const { stdout } = await run('launchctl', ['list'], { timeout: 5000 });

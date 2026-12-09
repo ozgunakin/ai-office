@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { linkDir, removeLink, trashDir } from './platform.js';
 
 export const USAGE_DAYS = 30;
 const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
@@ -16,7 +17,7 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { retu
 const subdirs = (dir, { hidden = false } = {}) => {
   try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => (e.isDirectory() || e.isSymbolicLink()) && (hidden || !e.name.startsWith('.')) && isDir(path.join(dir, e.name))).map((e) => path.join(dir, e.name)); } catch { return []; }
 };
-const short = (p, home) => (p === home ? '~' : p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p);
+const short = (p, home) => (p === home ? '~' : p.startsWith(`${home}${path.sep}`) ? `~${p.slice(home.length)}` : p);
 const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const readHead = (f, n = 200_000) => { try { return fs.readFileSync(f, 'utf8').slice(0, n); } catch { return ''; } };
 
@@ -239,7 +240,7 @@ export function enableSkill(it, to, opts = {}) {
   const dirs = [];
   for (let d = path.dirname(dest); !fs.existsSync(d); d = path.dirname(d)) dirs.push(d);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.symlinkSync(it.origin.dir, dest, 'dir');
+  linkDir(it.origin.dir, dest);
   made.set(dest, { dirs });
   return { to: dest };
 }
@@ -255,12 +256,12 @@ export function disableSkill(it, to, { home = os.homedir() } = {}) {
   const c = it.copies.find((x) => x.dir === a.dir);
   const also = (c?.tools || [to]).filter((t) => t !== to && it.avail[t]?.dir === a.dir);
   if (isLink(a.dir)) {
-    fs.unlinkSync(a.dir);
+    removeLink(a.dir);
     for (const d of made.get(a.dir)?.dirs || []) { try { fs.rmdirSync(d); } catch { break; } } // boş değilse dokunmaz
     made.delete(a.dir);
     return { removed: a.dir, also };
   }
-  const trash = path.join(home, '.Trash');
+  const trash = trashDir(home);
   fs.mkdirSync(trash, { recursive: true });
   const dest = path.join(trash, `${path.basename(a.dir)} (${to}) ${new Date().toISOString().slice(0, 19).replace(/:/g, '.')}`);
   fs.renameSync(a.dir, dest);
@@ -272,7 +273,7 @@ export function disableSkill(it, to, { home = os.homedir() } = {}) {
  * başka yerdeki skill'ler böyle tanıtılır. link: bağlantı (asıl yerinde kalır, güncellenince yenisi görülür; kütüphane), değilse kopya (proje: klasörle birlikte gider).
  */
 export function importSkill(from, destDir, { home = os.homedir(), link = false } = {}) {
-  const src = path.resolve(String(from || '').replace(/^~(?=$|\/)/, home));
+  const src = path.resolve(String(from || '').replace(/^~(?=$|[\\/])/, home));
   const has = (d) => fs.existsSync(path.join(d, 'SKILL.md'));
   const dirs = has(src) ? [src] : subdirs(src).filter(has);
   if (!dirs.length) throw Object.assign(new Error('No skill there: pick a folder with a SKILL.md in it, or a folder of skill folders'), { status: 400 });
@@ -282,7 +283,7 @@ export function importSkill(from, destDir, { home = os.homedir(), link = false }
     const dest = path.join(destDir, name);
     if (fs.existsSync(dest) || isLink(dest)) { skipped.push(name); continue; }
     fs.mkdirSync(destDir, { recursive: true });
-    if (link) fs.symlinkSync(d, dest, 'dir');
+    if (link) linkDir(d, dest);
     else fs.cpSync(d, dest, { recursive: true, errorOnExist: true, force: false, filter: (x) => !['.git', 'node_modules', '.DS_Store'].includes(path.basename(x)) });
     added.push({ name, to: dest });
   }

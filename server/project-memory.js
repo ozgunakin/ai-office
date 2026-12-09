@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { accountsRepo, db, DATA_DIR } from './db.js';
 import { instructionHealth } from './places.js';
+import { fromGit } from './platform.js';
 
 const HOME = os.homedir();
 const INSTR = ['AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')];
@@ -41,8 +42,8 @@ export function memoryRoot(dir) {
   let root = dir;
   if (statSafe(dir)) {
     try {
-      const common = execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
-      if (common) root = path.basename(common) === '.git' ? path.dirname(common) : execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim() || dir;
+      const common = fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }));
+      if (common) root = path.basename(common) === '.git' ? path.dirname(common) : fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })) || dir;
     } catch { /* repo değil */ }
   }
   memRoots.set(dir, root);

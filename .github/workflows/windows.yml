@@ -1,0 +1,108 @@
+# Windows denemesi: testler, sonra temiz bir Windows'ta install.ps1 ile kurulum (Windows PowerShell 5.1, `irm | iex` gibi),
+# servisin Görev Zamanlayıcı'yla başlaması, birkaç API çağrısı, tek kullanımlık giriş kodu, durdurma ve kaldırma.
+# Elle (Actions → Windows → Run workflow) ya da windows dallarına push'la çalışır; sürüm çıkarmaz.
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['FEATURE-windows-*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Packages
+        run: npm ci --no-audit --no-fund
+
+      - name: Tests
+        run: node --test (Get-ChildItem test -Filter *.test.mjs).FullName
+
+      - name: Build the package (as the release does)
+        run: |
+          $v = node -p "require('./package.json').version"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          git archive --format=tar.gz --prefix="ai-office-$v/" -o "dist/ai-office-$v.tar.gz" HEAD
+          Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "PKG=$((Resolve-Path "dist/ai-office-$v.tar.gz").Path)"
+
+      - name: Install with install.ps1 (Windows PowerShell 5.1, the way irm | iex runs it)
+        shell: powershell
+        env:
+          AI_OFFICE_NO_START: '1'
+        run: |
+          $env:AI_OFFICE_PACKAGE = $env:PKG
+          Invoke-Expression (Get-Content -Raw .\packaging\windows\install.ps1)
+          & "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd" version
+
+      - name: Start (Task Scheduler, hidden)
+        shell: powershell
+        run: |
+          $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
+          & $aio start
+          if ($LASTEXITCODE -ne 0) {
+            # Barındırılan makinede etkileşimli oturum olmayabilir: görev çalışmazsa servisi doğrudan başlatıp geri kalanını yine dene
+            Write-Host "::warning::The startup task did not start on this runner; starting the service directly to test the rest"
+            schtasks /Query /TN "AI Office" /V /FO LIST
+            $env:AI_OFFICE_NODE = "$env:LOCALAPPDATA\ai-office\node\node.exe"
+            $env:AI_OFFICE_APP = "$env:LOCALAPPDATA\ai-office\app\current"
+            Start-Process -WindowStyle Hidden -FilePath $env:AI_OFFICE_NODE -ArgumentList "`"$env:AI_OFFICE_APP\bin\ai-office.mjs`"", 'service'
+            for ($i = 0; $i -lt 30; $i++) { try { Invoke-RestMethod http://127.0.0.1:4320/hello.json | Out-Null; break } catch { Start-Sleep 1 } }
+          }
+          & $aio status
+
+      - name: Smoke test
+        shell: powershell
+        run: |
+          $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
+          $base = 'http://127.0.0.1:4320'
+          $tok = (& $aio token).Trim()
+          $h = @{ Authorization = "Bearer $tok" }
+          $hello = Invoke-RestMethod "$base/hello.json"
+          if ($hello.machine -ne 'PC') { throw "hello.json says $($hello.machine)" }
+          $o = Invoke-RestMethod "$base/api/overview" -Headers $h
+          if ($o.machine -ne 'PC') { throw 'overview does not say PC' }
+          Write-Host "home: $($o.home)"
+          $b = Invoke-RestMethod "$base/api/browse?path=~" -Headers $h
+          Write-Host "browse: $($b.path) · crumbs: $(($b.crumbs | ForEach-Object name) -join ' \ ') · $($b.dirs.Count) folders · local picker: $($b.local)"
+          if ($b.local) { throw 'the Mac folder window must not be offered on Windows' }
+          $page = Invoke-WebRequest "$base/" -UseBasicParsing
+          if ($page.StatusCode -ne 200) { throw 'the app page did not load' }
+          # ai-office open: tek kullanımlık kod → yerel tarayıcı ana anahtarı alır; ikinci kez çalışmaz
+          $c = Invoke-RestMethod -Method Post "$base/api/local-key/code" -Headers $h
+          $body = @{ code = $c.code } | ConvertTo-Json
+          $r = Invoke-RestMethod -Method Post "$base/api/local-key" -Headers @{ Origin = $base } -ContentType 'application/json' -Body $body
+          if ($r.token -ne $tok) { throw 'the sign-in code did not sign in' }
+          try { Invoke-RestMethod -Method Post "$base/api/local-key" -Headers @{ Origin = $base } -ContentType 'application/json' -Body $body; throw 'used twice' } catch { if ($_.Exception.Message -eq 'used twice') { throw } }
+          $env:AI_OFFICE_NO_OPEN = '1'
+          & $aio open
+          & $aio doctor # bilgi için; görev çalışmadıysa "Startup task" eksik görünür
+          & $aio telemetry status
+          exit 0
+
+      - name: Stop and uninstall
+        shell: powershell
+        run: |
+          $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
+          & $aio stop
+          Start-Sleep 3
+          try { Invoke-RestMethod http://127.0.0.1:4320/hello.json -TimeoutSec 3 | Out-Null; throw 'still answering after stop' } catch { if ($_.Exception.Message -eq 'still answering after stop') { throw } }
+          & $aio uninstall --keep-app
+          if (schtasks /Query /TN "AI Office" 2>$null) { throw 'the startup task is still there' }
+          exit 0 # schtasks'ın "bulunamadı" çıkış kodu adımı düşürmesin
+
+      - name: Logs
+        if: always()
+        shell: powershell
+        run: |
+          $log = "$env:USERPROFILE\.ai-office\server.log"
+          if (Test-Path $log) { Get-Content $log -Tail 80 }

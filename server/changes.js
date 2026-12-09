@@ -14,6 +14,7 @@ import { forkSession, getSessionMessages } from '@anthropic-ai/claude-agent-sdk'
 import { accountsRepo, DATA_DIR, db, eventsRepo, json, now, sessionsRepo } from './db.js';
 import { live, turnHooks } from './live.js';
 import { CHAT_DIR, withConfigDir } from './runners/claude.js';
+import { fromGit } from './platform.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS turn_snapshots (
   session_id  TEXT NOT NULL,
@@ -44,7 +45,7 @@ export async function rootOf(cwd) {
   if (!cwd) return null;
   const c = roots.get(cwd);
   if (c && Date.now() - c.at < 60_000) return c.root;
-  const root = (await tryGit(cwd, ['rev-parse', '--show-toplevel']))?.trim() || null;
+  const root = fromGit(await tryGit(cwd, ['rev-parse', '--show-toplevel'])) || null;
   roots.set(cwd, { root, at: Date.now() });
   return root;
 }

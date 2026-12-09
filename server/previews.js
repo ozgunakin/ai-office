@@ -9,6 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { IS_WIN } from './platform.js';
 
 const run = promisify(execFile);
 const HOME = os.homedir();
@@ -37,6 +38,7 @@ function isHttp(host, port) {
 
 /** Bu Mac'te dinleyen geliştirme sunucuları (ev klasörü altındaki projelerden, HTTP cevabı verenler). */
 export async function listDevServers(tsIp) {
+  if (IS_WIN) return []; // lsof yok: dev sunucuları Windows'ta şimdilik kendiliğinden bulunmuyor
   let stdout = '';
   try { ({ stdout } = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { timeout: 6000 })); } catch (e) { stdout = e.stdout || ''; }
   const byPort = new Map();

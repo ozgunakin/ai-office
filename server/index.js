@@ -11,7 +11,7 @@ import express from 'express';
 import QRCode from 'qrcode';
 
 import {
-  CLAUDE_BIN, CODEX_BIN, KEYCHAIN_SERVICE, KIMI_JS, checkStatus, codexModels, createAccount, ensureDefaults, envFor, loginCommand, loginState, PROVIDERS, readCodexLimits, removeAccount, startLogin,
+  CLAUDE_BIN, CODEX_BIN, KIMI_JS, keyEnvLine, checkStatus, codexModels, createAccount, ensureDefaults, envFor, loginCommand, loginState, PROVIDERS, readCodexLimits, removeAccount, startLogin,
 } from './accounts.js';
 import { accountsRepo, DATA_DIR, db, eventsRepo, projectsRepo, search, sessionsRepo, settingsRepo } from './db.js';
 import { addBoardWatcher, broadcastBoard, live, liveWatchers } from './live.js';
@@ -21,7 +21,7 @@ import { activeRuns, runRoutes } from './run.js';
 import { fileLinks, VIEWABLE } from './files.js';
 import { cleanupUploads, dropUpload, getUpload, MAX_UPLOAD, saveUpload, takeUploads } from './attachments.js';
 import { chooseOnMac, isLocalRequest, listFolders, makeFolder } from './folders.js';
-import { completePairing, deviceFor, devicesRepo, localSignInGuard, pairingState, samePeerUser, startPairing } from './devices.js';
+import { completePairing, deviceFor, devicesRepo, localSignInGuard, makeSigninCode, pairingState, samePeerUser, startPairing, useSigninCode } from './devices.js';
 import { tokenUsage } from './tokens.js';
 import { isSkillFile, registerSkillRoutes } from './skills.js';
 import { discoverExternal, mergedEvents } from './external.js';
@@ -43,6 +43,7 @@ import { DONE_DAYS, todosRepo } from './todos.js';
 import { queueInfo, queueRoutes, queueStopped } from './queue.js';
 import { backgroundSchedules, scheduleRoutes } from './schedules.js';
 import { mountCompare } from './compare.js';
+import { IS_WIN, MACHINE, OPEN_IN_NAMES, TERMINAL_SCRIPT_EXT, isTempDir, openFolderIn, runInTerminal, tailscaleInstalled } from './platform.js';
 import { addonRoutes, initAddons, loadEnabled, publicAddons } from './addons.js';
 import { markWelcomed, resetInstallId, setTelemetry, startTelemetry, telemetryInfo, telemetryState, trackError, trackFeature, trackPage, trackSession } from './telemetry.js';
 import { parseLater, addLater, removeLater, hasRule, ruleCurrent, addRule, removeRule, LATER_RULE } from './later.js';
@@ -58,7 +59,7 @@ const FROM_GIT = fs.existsSync(path.join(__dirname, '..', '.git'));
 const PORT = Number(process.env.PORT || 4320);
 const execFileP = promisify(execFile);
 /** Bu Mac'in sahibinin görünen adı (macOS tam adı; yoksa kullanıcı adı) — menünün altında gösterilir */
-const OWNER = (() => { try { return execFileSync('id', ['-F'], { encoding: 'utf8' }).trim() || os.userInfo().username; } catch { return os.userInfo().username; } })();
+const OWNER = (() => { if (IS_WIN) return os.userInfo().username; try { return execFileSync('id', ['-F'], { encoding: 'utf8' }).trim() || os.userInfo().username; } catch { return os.userInfo().username; } })();
 const TOKEN_FILE = path.join(DATA_DIR, 'token');
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
 let TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); // Settings → Security → Change sign-in key değiştirir
@@ -132,7 +133,11 @@ let pagesUp = false;
 app.post('/api/local-key', async (req, res) => {
   const bad = localSignInGuard({ local: isLocalRequest(req), host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'], headers: req.headers });
   if (bad) return res.status(bad[0]).json({ error: bad[1] });
-  if (!(await samePeerUser(req.socket?.remoteAddress, req.socket?.remotePort))) return res.status(403).json({ error: 'Only for the Mac user running AI Office' });
+  // ai-office open'ın verdiği tek kullanımlık kod (Windows) ya da Mac'te karşı ucun aynı kullanıcı olduğu
+  const code = typeof req.body?.code === 'string' ? req.body.code : '';
+  if (code ? !useSigninCode(code) : !(await samePeerUser(req.socket?.remoteAddress, req.socket?.remotePort))) {
+    return res.status(403).json({ error: code ? 'That sign-in link expired or was already used. Run ai-office open again.' : `Only for the ${MACHINE} user running AI Office` });
+  }
   res.json({ token: TOKEN });
 });
 
@@ -161,6 +166,11 @@ app.use('/api', (req, res, next) => {
   if (d) req.device = d;
   if (!hasViewCookie(req)) res.append('Set-Cookie', `aio_view=${viewCookie()}; Path=/_mockups; HttpOnly; SameSite=Lax; Max-Age=2592000`);
   next();
+});
+// ai-office open (Windows): tarayıcıyı anahtarsız açmak için tek kullanımlık kod. Sadece ana anahtarla (komut anahtarı dosyadan okur).
+app.post('/api/local-key/code', (req, res) => {
+  if (req.device) return res.status(403).json({ error: 'Only with the sign-in key' });
+  res.json({ code: makeSigninCode() });
 });
 // Giriş anahtarını değiştir: eski anahtar, bağlı telefonlar ve dosya linkleri geçersiz olur; bu tarayıcı yeni anahtarla devam eder.
 // Sadece ana anahtarla (telefon anahtarıyla değil).
@@ -261,8 +271,8 @@ function agentPermission(provider, permission) {
 function expandPath(input, what = 'Folder') {
   const raw = String(input ?? '').trim();
   if (!raw) return null;
-  const p = raw.replace(/^~(?=$|\/)/, os.homedir());
-  if (!path.isAbsolute(p)) throw fail(400, `${what} must be a full path, like ~/work or /Users/you/work`);
+  const p = raw.replace(/^~(?=$|[\\/])/, os.homedir());
+  if (!path.isAbsolute(p)) throw fail(400, `${what} must be a full path, like ~/work or ${IS_WIN ? 'C:\\Users\\you\\work' : '/Users/you/work'}`);
   return path.resolve(p).replace(/\/+$/, '') || '/';
 }
 /** Oturum klasörü. Varsayılan çalışma klasörünün içindeyse ve yoksa oluşturulur (proje klasörleri ilk oturumda açılır). */
@@ -325,10 +335,12 @@ function handoffBrief(session, { history = true, busy = false, carry = null, cop
 
 // ---------- API ----------
 app.get('/api/ping', (req, res) => res.json({ ok: true, host: os.hostname() }));
+// Giriş ekranı da makinenin adını bilsin ("this Mac" / "this PC"); anahtar istemez, başka bilgi vermez
+app.get('/hello.json', (req, res) => res.json({ machine: MACHINE }));
 
 // ---------- Cihazlar (Settings → Devices) ----------
 // Tailscale o an açık mı (açılıştan sonra kapatılmış olabilir); kurulu değilse arayüz indirme bağlantısını gösterir
-const tailscaleApp = () => fs.existsSync('/Applications/Tailscale.app') || fs.existsSync('/opt/homebrew/bin/tailscale') || fs.existsSync('/usr/local/bin/tailscale');
+const tailscaleApp = tailscaleInstalled;
 app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!ensureTsListen(), tailscale_app: tailscaleApp() }));
 app.post('/api/devices/pair', wrap(async (req, res) => {
   if (!ensureTsListen()) throw fail(409, 'Tailscale is off on this Mac, so other devices cannot reach it. Turn Tailscale on and try again.');
@@ -368,6 +380,7 @@ app.get('/api/overview', wrap(async (req, res) => {
     sessions,
     owner: OWNER,
     home: os.homedir(), // hoş geldin → Home folder önerisi (ev klasörü proje klasörü olmaz)
+    machine: MACHINE, // arayüzde "this Mac" / "this PC"
     hosts: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), via: TS_IP ? `Tailscale · ${TS_IP}` : 'local only', status: 'online', agents: ['Claude Code', 'Codex', 'Gemini CLI', 'Kimi Code'] }],
     stats: {
       apiCostToday: Object.entries(costTodayByAccount).filter(([id]) => accountsRepo.get(id)?.auth === 'api').reduce((n, [, c]) => n + c, 0),
@@ -529,20 +542,20 @@ registerChanges(app, { wrap, fail, ensureLive });
 // Önizleme panelindeki HTML sürümleri (page-versions.js)
 registerPageVersions(app, { wrap, fail, files });
 
-// Klasörü bu Mac'te VS Code'da ya da Terminal'de aç (sadece klasör açar; komut çalıştırmaz)
-const OPEN_IN = { vscode: 'Visual Studio Code', terminal: 'Terminal', finder: 'Finder' };
+// Klasörü bu Mac'te (Windows'ta bu PC'de) VS Code'da, Terminal'de ya da dosya yöneticisinde aç (sadece klasör açar; komut çalıştırmaz)
 app.post('/api/open-in', wrap(async (req, res) => {
-  const appName = OPEN_IN[req.body?.app];
+  const appName = OPEN_IN_NAMES[req.body?.app];
   if (!appName) throw fail(400, 'Unknown app');
   const dir = resolveCwd(req.body?.path);
-  try { await execFileP('open', ['-a', appName, dir], { timeout: 10_000 }); } catch { throw fail(400, `${appName} could not be opened on this Mac`); }
+  try { await openFolderIn(req.body.app, dir); } catch { throw fail(400, `${appName} could not be opened on this ${MACHINE}`); }
   res.json({ ok: true, path: dir });
 }));
 
 // Klasör seçici: alt klasörleri listele, yeni klasör aç, Mac'te sistem penceresiyle seç (server/folders.js)
 app.get('/api/browse', wrap(async (req, res) => {
   const dir = expandPath(req.query.path) || os.homedir();
-  res.json({ ...listFolders(dir, { hidden: req.query.hidden === '1' }), home: os.homedir(), local: isLocalRequest(req) });
+  // Sistemin klasör penceresi (Choose on Mac…) sadece Mac'te; Windows'ta liste yeterli
+  res.json({ ...listFolders(dir, { hidden: req.query.hidden === '1' }), home: os.homedir(), local: !IS_WIN && isLocalRequest(req) });
 }));
 app.post('/api/browse/folder', wrap(async (req, res) => {
   res.json({ path: makeFolder(expandPath(req.body?.parent) || os.homedir(), req.body?.name) });
@@ -1212,8 +1225,8 @@ app.delete('/api/todos/:id', wrap(async (req, res) => {
 // Sadece okur; sonuç bir dakika saklanır (War Room sık yeniden çizilir). Ev klasörü ve geçici klasörler sayılmaz.
 let gitCache = { at: 0, data: null, busy: null };
 async function scanGit() {
-  const home = os.homedir(), tmps = [os.tmpdir(), '/tmp', '/private/tmp'];
-  const skipDir = (d) => !d || d === home || tmps.some((t) => d === t || d.startsWith(`${t}/`)) || !fs.existsSync(d);
+  const home = os.homedir();
+  const skipDir = (d) => !d || d === home || isTempDir(d) || !fs.existsSync(d);
   const since = Date.now() - 14 * 864e5, rootOf = new Map(), byProject = {};
   for (const p of projectsRepo.list()) {
     const dirs = [projectHome(p).path, ...db.prepare("SELECT DISTINCT cwd FROM sessions WHERE project_id = ? AND mode = 'agent' AND cwd IS NOT NULL AND updated_at > ?").all(p.id, since).map((r) => r.cwd)];
@@ -1239,7 +1252,7 @@ app.get('/api/git-state', wrap(async (req, res) => {
 const gitDismissed = () => { try { return JSON.parse(settingsRepo.all().git_dismissed || '{}'); } catch { return {}; } };
 app.post('/api/git-state/dismiss', wrap(async (req, res) => {
   const root = String(req.body?.root || ''), sig = req.body?.sig ? String(req.body.sig).slice(0, 40) : null;
-  if (!root.startsWith('/')) throw fail(400, 'Pick a repository');
+  if (!path.isAbsolute(root)) throw fail(400, 'Pick a repository');
   const d = gitDismissed();
   if (sig) d[root] = sig; else delete d[root];
   settingsRepo.set('git_dismissed', Object.keys(d).length ? JSON.stringify(d) : null);
@@ -1555,6 +1568,42 @@ app.post('/api/sessions/:id/rename', wrap(async (req, res) => {
   sessionsRepo.update(req.params.id, { title });
   res.json({ ok: true });
 }));
+/** Terminal'de devam betiği (zsh, .command): API anahtarı betiğe yazılmaz, Keychain'den okunur */
+function terminalScriptMac(s, a) {
+  const q = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+  const lines = ['#!/bin/zsh', `cd ${q(s.cwd)} || exit 1`];
+  if (s.provider === 'claude') {
+    if (a?.auth === 'api') lines.push(keyEnvLine('ANTHROPIC_API_KEY', a.id), 'unset CLAUDE_CODE_OAUTH_TOKEN');
+    else { lines.push('unset ANTHROPIC_API_KEY'); if (a?.config_dir) lines.push(`export CLAUDE_CONFIG_DIR=${q(a.config_dir)}`); }
+    lines.push(`exec ${q(CLAUDE_BIN)} --resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'openai') {
+    if (a?.config_dir) lines.push(`export CODEX_HOME=${q(a.config_dir)}`);
+    lines.push(`exec ${q(CODEX_BIN)} resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'kimi') {
+    lines.push(a?.config_dir ? `export KIMI_CODE_HOME=${q(a.config_dir)}` : 'unset KIMI_CODE_HOME');
+    if (a?.auth === 'api') lines.push(keyEnvLine('KIMI_API_KEY', a.id));
+    lines.push(`exec ${q(process.execPath)} ${q(KIMI_JS)} --session ${q(s.provider_sid)}`);
+  } else throw fail(400, 'Not supported for this model yet');
+  return lines;
+}
+/** Aynı betiğin PowerShell hali (.ps1): anahtar betiğe yazılmaz, kullanıcıya şifreli dosyadan okunur */
+function terminalScriptWin(s, a) {
+  const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
+  const lines = [`Set-Location -LiteralPath ${q(s.cwd)}`];
+  if (s.provider === 'claude') {
+    if (a?.auth === 'api') lines.push(keyEnvLine('ANTHROPIC_API_KEY', a.id), 'Remove-Item Env:CLAUDE_CODE_OAUTH_TOKEN -ErrorAction SilentlyContinue');
+    else { lines.push('Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue'); if (a?.config_dir) lines.push(`$env:CLAUDE_CONFIG_DIR = ${q(a.config_dir)}`); }
+    lines.push(`& ${q(CLAUDE_BIN)} --resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'openai') {
+    if (a?.config_dir) lines.push(`$env:CODEX_HOME = ${q(a.config_dir)}`);
+    lines.push(`& ${q(CODEX_BIN)} resume ${q(s.provider_sid)}`);
+  } else if (s.provider === 'kimi') {
+    lines.push(a?.config_dir ? `$env:KIMI_CODE_HOME = ${q(a.config_dir)}` : 'Remove-Item Env:KIMI_CODE_HOME -ErrorAction SilentlyContinue');
+    if (a?.auth === 'api') lines.push(keyEnvLine('KIMI_API_KEY', a.id));
+    lines.push(`& ${q(process.execPath)} ${q(KIMI_JS)} --session ${q(s.provider_sid)}`);
+  } else throw fail(400, 'Not supported for this model yet');
+  return lines;
+}
 /**
  * Oturumu bu Mac'te Terminal'de devam ettir: oturum klasöründe ve aynı hesapla `claude --resume <id>` / `codex resume <id>`.
  * Aynı oturum iki yerde birden yazmasın diye uygulamadaki canlı bağlantı kapatılır. API anahtarı komuta yazılmaz; Terminal'de Keychain'den okunur.
@@ -1567,26 +1616,13 @@ app.post('/api/sessions/:id/terminal', wrap(async (req, res) => {
   if (!s.provider_sid) throw fail(400, 'This session has not started yet');
   if (!fs.existsSync(s.cwd)) throw fail(400, `Folder not found: ${s.cwd}`);
   const a = accountsRepo.get(s.account_id);
-  const q = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
-  const lines = ['#!/bin/zsh', `cd ${q(s.cwd)} || exit 1`];
-  if (s.provider === 'claude') {
-    if (a?.auth === 'api') lines.push(`export ANTHROPIC_API_KEY="$(security find-generic-password -s ${KEYCHAIN_SERVICE} -a ${q(a.id)} -w)"`, 'unset CLAUDE_CODE_OAUTH_TOKEN');
-    else { lines.push('unset ANTHROPIC_API_KEY'); if (a?.config_dir) lines.push(`export CLAUDE_CONFIG_DIR=${q(a.config_dir)}`); }
-    lines.push(`exec ${q(CLAUDE_BIN)} --resume ${q(s.provider_sid)}`);
-  } else if (s.provider === 'openai') {
-    if (a?.config_dir) lines.push(`export CODEX_HOME=${q(a.config_dir)}`);
-    lines.push(`exec ${q(CODEX_BIN)} resume ${q(s.provider_sid)}`);
-  } else if (s.provider === 'kimi') {
-    lines.push(a?.config_dir ? `export KIMI_CODE_HOME=${q(a.config_dir)}` : 'unset KIMI_CODE_HOME');
-    if (a?.auth === 'api') lines.push(`export KIMI_API_KEY="$(security find-generic-password -s ${KEYCHAIN_SERVICE} -a ${q(a.id)} -w)"`);
-    lines.push(`exec ${q(process.execPath)} ${q(KIMI_JS)} --session ${q(s.provider_sid)}`);
-  } else throw fail(400, 'Not supported for this model yet');
-  live.get(s.id)?.close('Continued in Terminal on the Mac');
+  const lines = IS_WIN ? terminalScriptWin(s, a) : terminalScriptMac(s, a);
+  live.get(s.id)?.close(`Continued in Terminal on the ${MACHINE}`);
   const dir = path.join(DATA_DIR, 'tmp');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `resume-${s.id.slice(0, 8)}.command`);
-  fs.writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o700 });
-  try { await execFileP('open', ['-a', 'Terminal', file], { timeout: 10_000 }); } catch { throw fail(400, 'Terminal could not be opened on this Mac'); }
+  const file = path.join(dir, `resume-${s.id.slice(0, 8)}${TERMINAL_SCRIPT_EXT}`);
+  fs.writeFileSync(file, `${lines.join(IS_WIN ? '\r\n' : '\n')}${IS_WIN ? '\r\n' : '\n'}`, { mode: 0o700 });
+  try { await runInTerminal(file); } catch { throw fail(400, `Terminal could not be opened on this ${MACHINE}`); }
   setTimeout(() => fs.rm(file, { force: true }, () => {}), 60_000);
   res.json({ ok: true });
 }));

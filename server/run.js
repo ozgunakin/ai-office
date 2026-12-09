@@ -2,7 +2,7 @@
 // Komutlar sadece AI Office'in veritabanında durur; repoya dosya yazılmaz. Hiçbir şey kullanıcı Run'a basmadan çalışmaz.
 // Komut kullanıcının kabuğunda (login + interaktif, Terminal'deki gibi: nvm, PATH) kendi süreç grubunda açılır;
 // AI Office kapanınca durdurulur (process 'exit'). Günlüğün son 500 satırı bellekte tutulur, yeniden başlatınca sonuçlar kaybolur.
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +10,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { db, now, projectsRepo } from './db.js';
 import { listDevServers } from './previews.js';
+import { EXTRA_PATH, IS_WIN, killTree, shellSpawn, treeAlive, withPath } from './platform.js';
 
 const execRun = promisify(execFile);
 const HOME = os.homedir();
@@ -33,7 +34,7 @@ const cleanCmd = (t) => String(t ?? '').replace(/\r/g, '').trim().slice(0, 2000)
 function cleanFolder(f) {
   const raw = String(f ?? '').trim();
   if (!raw) return null;
-  const p = raw.replace(/^~(?=$|\/)/, HOME);
+  const p = raw.replace(/^~(?=$|[\\/])/, HOME);
   if (!path.isAbsolute(p)) throw Object.assign(new Error('Folder must be a full path, like ~/work/app'), { status: 400 });
   return path.resolve(p).replace(/\/+$/, '') || '/';
 }
@@ -119,12 +120,11 @@ export function suggestions(dir, existing = []) {
 const procs = new Map(); // komut id -> çalışma (çalışan ya da son biten)
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]/g;
 
-/** Kullanıcının kabuğu: login + interaktif (Terminal'deki gibi .zprofile ve .zshrc okunur: nvm, PATH) */
-const userShell = () => process.env.SHELL || (() => { try { return os.userInfo().shell; } catch { return null; } })() || '/bin/zsh';
 function runEnv() {
   // launchd'de PATH dar: kabuk kendi PATH'ini kurar; yine de AI Office'in node'u ve bilinen yerler yedek olarak eklenir
-  const extra = [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin'];
-  return { ...process.env, PATH: [...extra, process.env.PATH || '/usr/bin:/bin'].join(':'), AI_OFFICE_RUN: '1' };
+  // (kabuk: Mac'te kullanıcının login + interaktif kabuğu, Windows'ta cmd.exe; bkz. platform.js shellSpawn)
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  return { ...process.env, [key]: withPath([path.dirname(process.execPath), ...EXTRA_PATH], process.env[key]), AI_OFFICE_RUN: '1' };
 }
 
 function pushLog(r, chunk) {
@@ -141,8 +141,8 @@ function pushLog(r, chunk) {
   if (r.lines.length > LOG_LINES) r.lines.splice(0, r.lines.length - LOG_LINES);
 }
 
-const alive = (pid) => { try { process.kill(-pid, 0); return true; } catch { return false; } };
-const killGroup = (pid, sig) => { try { process.kill(-pid, sig); } catch { /* bitmiş */ } };
+const alive = treeAlive;
+const killGroup = killTree;
 
 export function startRun(cmd, cwd) {
   const cur = procs.get(cmd.id);
@@ -152,7 +152,7 @@ export function startRun(cmd, cwd) {
     started_at: now(), ended_at: null, lines: [], partial: '', seq: 0, stopping: false, port: null, mem: 0, error: null };
   let child;
   try {
-    child = spawn(userShell(), ['-l', '-i', '-c', cmd.command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: runEnv() });
+    child = shellSpawn(cmd.command, { cwd, env: runEnv() });
   } catch (e) { throw Object.assign(new Error(`Could not start: ${e.message}`), { status: 400 }); }
   r.pid = child.pid;
   r.child = child;
@@ -204,6 +204,7 @@ export function refreshMetrics(tsIp) {
   if (!running.length) return Promise.resolve();
   if (metricsJob) return metricsJob;
   if (Date.now() - metricsAt < 4000) return Promise.resolve();
+  if (IS_WIN) return Promise.resolve(); // Windows'ta süreç grubu ve lsof yok: bellek ve port gösterilmez
   metricsJob = (async () => {
     try {
       const { stdout } = await execRun('ps', ['-axo', 'pid=,pgid=,rss='], { maxBuffer: 8 * 1024 * 1024 });

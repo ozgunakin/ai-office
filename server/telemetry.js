@@ -3,15 +3,14 @@
 // Asla gitmeyenler: mesajlar, cevaplar, dosya/klasör yolları, proje/repo adları, e-postalar, anahtarlar, cihaz adları.
 // Kapatma: Settings → Security & privacy, AI_OFFICE_TELEMETRY=0, DO_NOT_TRACK=1. Git kopyasından çalışırken (geliştirme) kapalı;
 // AI_OFFICE_TELEMETRY=1 ile açılırsa olaylar internal: true taşır (PostHog'da dahili kullanım olarak ayıklanır).
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { accountsRepo, db, settingsRepo } from './db.js';
 import { devicesRepo } from './devices.js';
+import { IS_WIN, osVersion } from './platform.js';
 
 const APP_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 // PostHog proje anahtarı (phc_…): sadece veri göndermeye yarar, okuma yetkisi yok (gizli değil, istemcilere gömülmek için tasarlanmış)
@@ -119,7 +118,7 @@ export function trackError(e, t) {
   bump('error', { status, code: /^E[A-Z0-9_]{2,30}$/.test(String(e?.code || '')) ? e.code : 'none' }, { t });
 }
 
-const macVersion = (() => { try { return execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(); } catch { return os.release(); } })();
+const systemVersion = osVersion();
 const appVersion = (() => { try { return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version; } catch { return '0'; } })();
 
 /** Gönderim anındaki ortam: sürüm, sistem, bağlı sağlayıcıların türleri ve sayıları, telefon bağlı mı */
@@ -128,7 +127,7 @@ function environment() {
   for (const a of accountsRepo.list()) if (a.enabled) { const k = `${pick(a.provider, PROVIDERS)}_${a.auth === 'api' ? 'api' : 'subscription'}`; providers[k] = (providers[k] || 0) + 1; }
   let phone = false;
   try { phone = devicesRepo.list().length > 0; } catch { /* yok */ }
-  return { app_version: appVersion, os: 'macos', os_version: macVersion, arch: process.arch, node: process.versions.node, providers: Object.keys(providers).sort(), ...Object.fromEntries(Object.entries(providers).map(([k, n]) => [`accounts_${k}`, n])), phone_connected: phone };
+  return { app_version: appVersion, os: IS_WIN ? 'windows' : 'macos', os_version: systemVersion, arch: process.arch, node: process.versions.node, providers: Object.keys(providers).sort(), ...Object.fromEntries(Object.entries(providers).map(([k, n]) => [`accounts_${k}`, n])), phone_connected: phone };
 }
 
 /** UUID biçiminde olay kimliği (anahtardan türer) */

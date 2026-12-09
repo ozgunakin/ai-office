@@ -140,8 +140,15 @@ function ago(ms) {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
   return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
-const home = (p) => (p || '').replace(/^\/Users\/[^/]+/, '~');
-const base = (p) => (p ? p.split('/').filter(Boolean).pop() : '');
+// Yollar Mac'te /, Windows'ta \ ile ayrılır (sunucunun sistemine göre); yardımcılar ikisini de tanır
+const lastSep = (p) => Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+const under = (p, dir) => !!p && !!dir && (p.startsWith(`${dir}/`) || p.startsWith(`${dir}\\`));
+const home = (p) => {
+  const h = state.data?.home;
+  if (p && h && (p === h || under(p, h))) return `~${p.slice(h.length)}`;
+  return (p || '').replace(/^\/Users\/[^/]+/, '~');
+};
+const base = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : '');
 const acct = (id) => state.data?.accounts.find((a) => a.id === id);
 // Claude ve ChatGPT için kendi logoları, diğerleri için harf
 const PROV_LOGO = { claude: 'logo-claude', openai: 'logo-openai' };
@@ -323,10 +330,13 @@ function logout({ manual = false } = {}) {
   if (!manual) signInHere().then((ok) => { if (ok && !backToMockup()) start(); });
 }
 let localTry = null;
-/** Bu Mac'teysek ana anahtarı sunucudan al; başka cihazda ya da elle çıkış yapılmışsa false */
-function signInHere() {
-  if (EMBED || sessionStorage.getItem('aio-out')) return Promise.resolve(false);
-  return (localTry ||= fetch('/api/local-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+/**
+ * Bu Mac'teysek ana anahtarı sunucudan al; başka cihazda ya da elle çıkış yapılmışsa false.
+ * code: `ai-office open`'ın adrese koyduğu tek kullanımlık kod (#signin=…; Windows'ta anahtarsız giriş bununla).
+ */
+function signInHere(code) {
+  if (EMBED || (!code && sessionStorage.getItem('aio-out'))) return Promise.resolve(false);
+  return (localTry ||= fetch('/api/local-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code ? { code } : {}) })
     .then((r) => (r.ok ? r.json() : {}))
     .then((d) => { if (!d.token) return false; state.token = d.token; store.set('aio-token', d.token); return true; })
     .catch(() => false)
@@ -866,7 +876,7 @@ function dur(sec) {
   if (sec >= 3600) return `${Math.floor(sec / 3600)} h`;
   return `${Math.max(1, Math.floor(sec / 60))} min`;
 }
-const baseName = (p) => (p ? p.split('/').filter(Boolean).pop() || '~' : '');
+const baseName = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() || '~' : '');
 const stopBtn = (attr, label = 'Stop') => `<button class="btn sm ghost" type="button" ${attr}>${label}</button>`;
 /** Sade liste: önce durdurulabilen şeyler (Claude Code'un açık bıraktığı işler, servisler), en altta tek satırlık özetler. */
 function backgroundList() {
@@ -4359,7 +4369,7 @@ function wzSuggestFolder() {
   const h = state.data?.home || '', count = new Map();
   for (const s of state.data?.sessions || []) {
     if (!s.cwd || s.mode !== 'agent') continue;
-    const up = s.cwd.slice(0, s.cwd.lastIndexOf('/'));
+    const up = s.cwd.slice(0, lastSep(s.cwd));
     if (!up || up === h || up.length <= 1 || /^\/(private\/)?(tmp|var)\b/.test(up)) continue;
     count.set(up, (count.get(up) || 0) + 1);
   }
@@ -4395,8 +4405,8 @@ function paintWelcome() {
     h = 'Your home folder'; p = 'Where your work lives. New sessions start here, and each project gets its own folder inside it.';
     const kids = []; const seen = new Set();
     for (const s of [...ss].sort((x, y) => y.updated_at - x.updated_at)) {
-      if (!wd || !s.cwd?.startsWith(`${wd}/`)) continue;
-      const kid = s.cwd.slice(wd.length + 1).split('/')[0];
+      if (!wd || !under(s.cwd, wd)) continue;
+      const kid = s.cwd.slice(wd.length + 1).split(/[\\/]/)[0];
       if (kid && !seen.has(kid)) { seen.add(kid); kids.push([kid, project(s.project_id)]); }
       if (kids.length >= 3) break;
     }
@@ -4570,7 +4580,7 @@ function sheetTailscaleOff(installed) {
       <div class="ts-off-note">${icon('alert', 'sm')}<span>Tailscale is ${installed ? 'off' : 'not installed'} on this Mac. Your phone reaches AI Office only through Tailscale, so a code would not work yet.</span></div>
       <ol class="pair-steps">${installed
         ? '<li><b>On this Mac:</b> click the Tailscale icon in the menu bar and turn it on (Connect).</li>'
-        : '<li><b>On this Mac:</b> install Tailscale from <a href="https://tailscale.com/download/mac" target="_blank" rel="noopener">tailscale.com/download</a>, open it and sign in.</li>'}
+        : '<li><b>On this Mac:</b> install Tailscale from <a href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a>, open it and sign in.</li>'}
         <li><b>On the phone or other computer:</b> install Tailscale and sign in with the same account.</li>
         <li>Come back here and press <b>Try again</b>.</li></ol>
     </div>
@@ -7063,8 +7073,64 @@ async function pairDevice(code) {
     const er = $('#login-error'); er.textContent = e.message; er.hidden = false;
   }
 }
-window.addEventListener('hashchange', () => { const c = pairCode(); if (c) pairDevice(c); });
-if (pairCode()) pairDevice(pairCode());
+// ---------- Makinenin adı ve kısayol tuşu ----------
+// Metinler Mac için yazıldı ("this Mac", Finder). AI Office Windows'ta çalışıyorsa görünen yazılar "this PC" olur (sohbet içeriği,
+// kod ve yazı alanları hariç); Mac'te hiçbir şey değişmez. ⌘ ise bu cihaza göre: Apple dışı cihazlarda Ctrl+.
+const HOST_WORDS = [[/\bthis Mac\b/g, 'this PC'], [/\bThis Mac\b/g, 'This PC'], [/\bthe Mac\b/g, 'the PC'], [/\byour Mac\b/g, 'your PC'],
+  [/\bon Mac\b/g, 'on PC'], [/\bMac's\b/g, "PC's"], [/\bFinder\b/g, 'File Explorer'], [/\bthe menu bar\b/g, 'the system tray'],
+  [/\b(the )?macOS Keychain\b/g, 'Windows, encrypted for your user'], [/\bin Keychain\b/g, 'stored encrypted on this PC']];
+const KEY_WORDS = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? [] : [[/⌘\s?/g, 'Ctrl+']];
+const WORD_SKIP = '.md, .thread, pre, code, textarea, input, select, [contenteditable]';
+const WORD_ATTRS = ['title', 'placeholder', 'aria-label', 'data-tip'];
+let wordRules = null;
+function fixWords(node) {
+  const fix = (t) => wordRules.reduce((v, [re, to]) => v.replace(re, to), t);
+  const one = (n) => {
+    if (n.nodeType === 3) { const v = fix(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; return; }
+    for (const a of WORD_ATTRS) { const x = n.getAttribute(a); if (x) { const v = fix(x); if (v !== x) n.setAttribute(a, v); } }
+  };
+  if (node.nodeType === 3) { if (!node.parentElement?.closest(WORD_SKIP)) one(node); return; }
+  if (node.nodeType !== 1 || node.closest(WORD_SKIP)) return;
+  one(node);
+  const tw = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    { acceptNode: (n) => (n.nodeType === 1 && n.matches(WORD_SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) one(n);
+}
+let wordObs = null;
+function hostWords(machine) {
+  const rules = [...(machine === 'PC' ? HOST_WORDS : []), ...KEY_WORDS];
+  if (!rules.length || rules.length === wordRules?.length) return;
+  wordRules = rules;
+  fixWords(document.body);
+  if (wordObs) return;
+  wordObs = new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'attributes') fixWords(m.target);
+      else for (const n of m.addedNodes) fixWords(n);
+    }
+  });
+  wordObs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: WORD_ATTRS });
+}
+hostWords(store.get('aio-machine'));
+fetch('/hello.json').then((r) => r.json()).then((d) => { if (d.machine) { store.set('aio-machine', d.machine); hostWords(d.machine); } }).catch(() => {});
+
+// ai-office open: #signin=<kod> ile açılan sekme anahtarsız girer (kod tek kullanımlık; adres çubuğunda kalmasın)
+const signinCode = () => (EMBED ? null : location.hash.match(/^#signin=([\w-]+)$/)?.[1]);
+function signInWithCode(code) {
+  history.replaceState(null, '', location.pathname + location.search);
+  if (state.data) return; // zaten açık
+  sessionStorage.removeItem('aio-out');
+  localTry = null;
+  signInHere(code).then((ok) => {
+    if (ok) { if (!backToMockup()) start(); return; }
+    if (state.token) return;
+    logout({ manual: true });
+    const er = $('#login-error'); er.textContent = 'That sign-in link expired or was already used. Run ai-office open again.'; er.hidden = false;
+  });
+}
+window.addEventListener('hashchange', () => { const c = pairCode(); if (c) pairDevice(c); const s = signinCode(); if (s) signInWithCode(s); });
+if (signinCode()) signInWithCode(signinCode());
+else if (pairCode()) pairDevice(pairCode());
 else if (state.token) api('/api/ping').then(start).catch(() => logout());
 else logout(); // bu Mac'teyse anahtar sormadan girer (signInHere)
 
@@ -7105,7 +7171,7 @@ async function openPicker(target) {
   const start = inp?.value.trim() || workDir() || '~';
   // Yazılan klasör henüz yoksa (ör. ilk oturumda açılacak proje klasörü) en yakın var olan üst klasörden başla
   let found = false;
-  for (let p = start; p && !found; p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') found = await pickerLoad(p, true, false);
+  for (let p = start; p && !found; p = lastSep(p) > 0 ? p.slice(0, lastSep(p)) : '') found = await pickerLoad(p, true, false);
   if (!found && !(await pickerLoad('~', false, false))) { picker = null; return; }
   paintPicker();
 }
@@ -7132,11 +7198,13 @@ function paintPicker() {
   const d = picker.data;
   if (!d) { root.innerHTML = '<div class="picker-scrim"><div class="picker"><div class="loading">Loading…</div></div></div>'; return; }
   // Yol: ev klasörünün içindeyse ~'dan, değilse /'dan tıklanabilir parçalar
-  const inHome = d.path === d.home || d.path.startsWith(`${d.home}/`);
+  // Parçalar sunucudan (Windows'ta C:\ kökü ve \ ayırıcı); eski sunucuda burada hesaplanır
+  const sep = d.path.includes('\\') ? '\\' : '/';
+  const inHome = d.path === d.home || under(d.path, d.home);
   const rootPath = inHome ? d.home : '/';
-  const parts = (inHome ? d.path.slice(d.home.length) : d.path).split('/').filter(Boolean);
-  const crumbs = [`<button type="button" data-picker-go="${esc(rootPath)}">${inHome ? '~' : '/'}</button>`,
-    ...parts.map((x, i) => `<span>/</span><button type="button" data-picker-go="${esc(`${rootPath === '/' ? '' : rootPath}/${parts.slice(0, i + 1).join('/')}`)}">${esc(x)}</button>`)].join('');
+  const parts = d.crumbs || [{ name: inHome ? '~' : '/', path: rootPath }, ...(inHome ? d.path.slice(d.home.length) : d.path).split('/').filter(Boolean)
+    .map((x, i, all) => ({ name: x, path: `${rootPath === '/' ? '' : rootPath}/${all.slice(0, i + 1).join('/')}` }))];
+  const crumbs = parts.map((c, i) => `${i ? `<span>${sep}</span>` : ''}<button type="button" data-picker-go="${esc(c.path)}">${esc(c.name)}</button>`).join('');
   const quick = pickerQuick().map(([label, p, ic]) => `<button type="button" class="chip ${p === d.path ? 'on' : ''}" data-picker-go="${esc(p)}" title="${esc(home(p))}">${icon(ic, 'sm')}${esc(label)}</button>`).join('');
   const rows = d.dirs.map((x) => `<button type="button" class="picker-row" data-picker-go="${esc(x.path)}">${icon('folder', 'sm')}<span>${esc(x.name)}</span>${icon('back', 'sm chev')}</button>`).join('')
     || '<div class="picker-empty dim">No folders inside. Use this folder, or create one.</div>';
