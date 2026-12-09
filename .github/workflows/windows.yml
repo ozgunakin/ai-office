@@ -49,6 +49,14 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           git archive --format=tar.gz --prefix="ai-office-$v/" -o "dist/ai-office-$v.tar.gz" HEAD
           Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "PKG=$((Resolve-Path "dist/ai-office-$v.tar.gz").Path)"
+          Copy-Item packaging/windows/install.ps1 dist/
+
+      # Sürüm çıkmadan gerçek bir Windows'ta denemek için: paket + install.ps1 (çalıştırma sayfasından indirilir, 14 gün durur)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-office-windows-test
+          path: dist/
+          retention-days: 14
 
       - name: Install with install.ps1 (Windows PowerShell 5.1, the way irm | iex runs it)
         timeout-minutes: 12
