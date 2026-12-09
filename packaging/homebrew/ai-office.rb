@@ -30,10 +30,14 @@ class AiOffice < Formula
     <<~EOS
       Start AI Office (it also starts with your Mac from then on):
         ai-office start
-      Then open http://localhost:4320 and sign in with the key printed by:
-        ai-office token
+      Then open http://localhost:4320 (on this Mac no key is needed):
+        ai-office open
+      Check what is missing:
+        ai-office doctor
       Update later with:
         ai-office update
+      Setup guide, also for AI assistants:
+        https://github.com/ozgunakin/homebrew-ai-office#readme
       Your data stays in ~/.ai-office, also after brew uninstall.
     EOS
   end
