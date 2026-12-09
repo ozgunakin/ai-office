@@ -15,7 +15,7 @@ process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan o
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, accountsRepo, projectsRepo, sessionsRepo, settingsRepo } = await import('../server/db.js');
 const places = await import('../server/places.js');
-test.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+test.after(() => { places.closeOtherOffices(); db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows açık veritabanını silmez
 
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';

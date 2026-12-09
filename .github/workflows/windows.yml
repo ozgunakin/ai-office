@@ -37,10 +37,9 @@ jobs:
         timeout-minutes: 10
         run: npm ci --no-audit --no-fund
 
-      # Takılan test 2 dakikada adıyla düşer; testler düşse de kurulum adımları yine çalışır (ikisinin sonucu ayrı görünür)
+      # Takılan test 2 dakikada adıyla düşer
       - name: Tests
         timeout-minutes: 15
-        continue-on-error: true
         run: node --test --test-timeout=120000 --test-reporter=spec (Get-ChildItem test -Filter *.test.mjs).FullName
 
       - name: Build the package (as the release does)

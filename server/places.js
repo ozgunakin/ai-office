@@ -63,6 +63,11 @@ export function appFromCwd(cwd) {
 }
 // Aynı Mac'teki başka bir AI Office (ör. ikinci kurulum): oturumları onun kaydında; sadece okunur, açılamazsa yok sayılır
 const otherOffices = new Map();
+/** Öbür AI Office'in veritabanı tarama boyunca açık; bitince kapanır (Windows açık dosyayı kilitler: o kurulum onu silemez, taşıyamaz) */
+export function closeOtherOffices() {
+  for (const d of otherOffices.values()) { try { d.close(); } catch { /* kapalı */ } }
+  otherOffices.clear();
+}
 function otherOfficeHas(provider, sid) {
   const mine = (() => { try { return fs.realpathSync(DATA_DIR); } catch { return DATA_DIR; } })();
   for (const dir of [path.join(HOME, '.ai-office'), path.join(HOME, '.ai-office-dev')]) {
@@ -219,6 +224,7 @@ export async function scanSessions() {
   for (const x of changed) {
     try { added += applyFound(x, byRoot, save); } catch (e) { console.error(`scan ${x.file}: ${e.message}`); }
   }
+  closeOtherOffices();
   return added;
 }
 
