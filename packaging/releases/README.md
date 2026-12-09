@@ -1,8 +1,79 @@
-# AI Office
+<h1 align="center">AI Office</h1>
 
-**One control surface for your AI work.** Run Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, from your Mac or your phone. Projects, memory, previews and background jobs live in one place, on your own machine.
+<p align="center"><b>One control surface for your AI work.</b><br>
+Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, on your Mac and your phone.</p>
 
-This repository holds AI Office's releases and is the place for questions and bug reports. The source code is not public.
+<p align="center">
+  <a href="#install-macos"><b>Install</b></a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="https://github.com/ozgunakin/homebrew-ai-office#setup-guide-for-people-and-ai-assistants">Setup guide for AI assistants</a> ·
+  <a href="https://github.com/ozgunakin/ai-office-releases/releases">Releases</a>
+</p>
+
+<p align="center"><img src="images/hero.jpg" alt="AI Office on a Mac and a phone: sessions that need you, sessions running now and your projects" width="900"></p>
+
+```bash
+brew install ozgunakin/ai-office/ai-office
+ai-office start
+```
+
+## Why AI Office
+
+- **Stop switching windows.** Every Claude Code, Codex, Gemini and Kimi session in one place, wherever you started it: AI Office, Terminal, VS Code or the desktop apps.
+- **Never miss "waiting for you".** Sessions that need an approval come to the top. Allow or deny from the card, on your Mac or on your phone.
+- **Your work, organized.** Projects, plans, memory and usage limits next to the sessions that use them. Everything stays on your Mac.
+
+## What you get
+
+### Home: what needs you, what is running, what is new
+
+Approve a command without opening the session, see what each agent is doing right now, and pick up new replies. Your projects show what is happening in each one.
+
+<img src="images/home.jpg" alt="Home with sessions that need you, running sessions and projects" width="900">
+
+### War Room: a live queue
+
+The next thing that needs you, big and clear, with **Allow / Always / Deny** (or just press **A** and **D**). Below it, what is running and what just finished. Every session, searchable and filtered by project, model or where it started.
+
+<img src="images/war-room.jpg" alt="War Room Live: a session waiting for approval, sessions working now and new replies" width="900">
+
+### From your phone
+
+Your Mac does the work; your phone keeps up. Approve actions, read replies and start new sessions from anywhere over [Tailscale](https://tailscale.com). Nothing is opened to the internet.
+
+<img src="images/phone.jpg" alt="AI Office on a phone: Home and the live queue" width="900">
+
+### Projects
+
+A page for each project: its sessions, its Later list and scheduled tasks, skills, files and memory. Sessions you started in Terminal or VS Code are sorted in by the folder they ran in.
+
+<img src="images/project.jpg" alt="A project page with sessions, Later items and scheduled tasks" width="900">
+
+### Sessions with every model
+
+Chat with Claude, ChatGPT, Gemini or Kimi, switch account or model, see each step the agent takes, and open the pages and files it wrote right next to the chat. Move a session's context to another model when one hits its limit.
+
+<img src="images/session.jpg" alt="A session: the request, the steps the agent took and the result" width="900">
+
+### Plan
+
+Your to-dos, the **Later** list your agents keep for you in each project, and scheduled sessions on a 7-day calendar ("every Monday at 08:30, prepare the sales report").
+
+<img src="images/plan.jpg" alt="Plan: scheduled tasks for the week, Later items by project and personal to-dos" width="900">
+
+### Memory
+
+See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Claude Code's memory). **Shared memory** lets Claude Code and Codex search your earlier work from any folder. **Memory Graph** maps your work into areas, systems, decisions and open items, each with its source.
+
+<img src="images/memory-graph.jpg" alt="Memory Graph: work areas with their systems, decisions and open items" width="900">
+
+### And more
+
+- **Several accounts per provider**, with 5-hour and weekly limits on one screen.
+- **Skills** in one list: use the same skill in Claude, ChatGPT, Gemini and Kimi.
+- **Previews:** open a local dev server or a page a session wrote, also on your phone.
+- **Background:** see and stop what runs on your Mac (tasks agents left running, other Claude Code / Codex windows).
+- **Add-ons:** your own pages (a dashboard, a cost report) from your team's git repository.
 
 ## Install (macOS)
 
@@ -13,15 +84,17 @@ brew install ozgunakin/ai-office/ai-office
 ai-office start
 ```
 
-Open [http://localhost:4320](http://localhost:4320); on your Mac no key is needed. AI Office starts with your Mac from then on.
+Open [http://localhost:4320](http://localhost:4320); on your Mac no key is needed. AI Office starts with your Mac from then on. A short welcome guide walks you through accounts, your home folder, past sessions and memory.
 
-Then add your accounts under **Settings → Accounts**:
+Accounts AI Office finds signed in on your Mac (Claude Code, Codex) are added on their own. More under **Settings → Accounts**:
 
 - **Claude**: a Claude subscription (sign in with Claude Code) or an Anthropic API key
 - **ChatGPT**: a ChatGPT subscription (Codex)
-- **Gemini** and **Kimi**: an API key
+- **Gemini** and **Kimi**: an API key (Kimi also with a Kimi Code plan)
 
 **Phone, tablet or another computer:** install [Tailscale](https://tailscale.com) on the Mac and the device, then **Settings → Devices → Connect a device**: scan the QR code, or type the short code. A connected phone can connect further devices when the Mac is not with you.
+
+**Setting up with an AI assistant?** The [step-by-step setup guide](https://github.com/ozgunakin/homebrew-ai-office#setup-guide-for-people-and-ai-assistants) has a command, a check and a fix for every step, so Claude Code or Codex can follow it.
 
 Windows support is planned.
 
@@ -65,3 +138,5 @@ Open an [issue](https://github.com/ozgunakin/ai-office-releases/issues). Please 
 ## License
 
 AI Office is proprietary software. Copyright © 2026 Özgün Akın. All rights reserved. See [LICENSE](LICENSE).
+
+<sub>Screenshots show sample data.</sub>

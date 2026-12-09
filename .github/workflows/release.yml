@@ -42,8 +42,10 @@ jobs:
         run: |
           git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${RELEASES}.git" releases
           cp packaging/releases/README.md LICENSE releases/
+          # README'deki görseller (Homebrew reposunun README'si de buradan gösterir)
+          rm -rf releases/images && cp -R packaging/releases/images releases/images
           cd releases
-          git add README.md LICENSE
+          git add -A README.md LICENSE images
           git diff --cached --quiet || { git commit -qm "AI Office $VERSION"; git push -q origin HEAD:main; }
 
       - name: Publish the release
