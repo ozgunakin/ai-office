@@ -1,6 +1,6 @@
 {
   "name": "ai-office",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "private": true,
   "type": "module",
   "description": "AI Office: one control surface for your AI work. Run Claude, Claude Code and ChatGPT (Codex) sessions from one place, on your Mac and your phone",
