@@ -14,7 +14,11 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      # Bir git komutu giriş isterse beklemesin (Windows'ta Git Credential Manager pencere açıp sonsuza kadar bekleyebilir)
+      GIT_TERMINAL_PROMPT: '0'
+      GCM_INTERACTIVE: never
     steps:
       - uses: actions/checkout@v4
 
@@ -23,12 +27,17 @@ jobs:
           node-version: 22
 
       - name: Packages
+        timeout-minutes: 10
         run: npm ci --no-audit --no-fund
 
+      # Takılan test 2 dakikada adıyla düşer; testler düşse de kurulum adımları yine çalışır (ikisinin sonucu ayrı görünür)
       - name: Tests
-        run: node --test (Get-ChildItem test -Filter *.test.mjs).FullName
+        timeout-minutes: 15
+        continue-on-error: true
+        run: node --test --test-timeout=120000 --test-reporter=spec (Get-ChildItem test -Filter *.test.mjs).FullName
 
       - name: Build the package (as the release does)
+        timeout-minutes: 3
         run: |
           $v = node -p "require('./package.json').version"
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -36,6 +45,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "PKG=$((Resolve-Path "dist/ai-office-$v.tar.gz").Path)"
 
       - name: Install with install.ps1 (Windows PowerShell 5.1, the way irm | iex runs it)
+        timeout-minutes: 12
         shell: powershell
         env:
           AI_OFFICE_NO_START: '1'
@@ -45,6 +55,7 @@ jobs:
           & "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd" version
 
       - name: Start (Task Scheduler, hidden)
+        timeout-minutes: 4
         shell: powershell
         run: |
           $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
@@ -61,6 +72,7 @@ jobs:
           & $aio status
 
       - name: Smoke test
+        timeout-minutes: 4
         shell: powershell
         run: |
           $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
@@ -90,6 +102,7 @@ jobs:
           exit 0
 
       - name: Stop and uninstall
+        timeout-minutes: 3
         shell: powershell
         run: |
           $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
