@@ -1,6 +1,7 @@
 #!/bin/bash
 # ai-office: start, stop and update AI Office on this Mac (a launchd login service).
-# Installed with Homebrew (brew install ozgunakin/ai-office/ai-office) or run from a git checkout (`ai-office link` puts it on your PATH).
+# Installed with Homebrew (brew install ozgunakin/ai-office/ai-office), with the one-line installer (curl … install.sh | sh;
+# packaging/macos/install.sh) or run from a git checkout (`ai-office link` puts it on your PATH).
 set -euo pipefail
 
 LABEL="${AI_OFFICE_LABEL:-com.ocsbase.ai-office}"
@@ -15,6 +16,10 @@ APP_DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
 # Homebrew tarifi sabit yolu verir (opt/ai-office/libexec): sürüm klasörü değişse de servis aynı yolu kullanır
 [ -n "${AI_OFFICE_APP:-}" ] && APP_DIR="$AI_OFFICE_APP"
 BREW="${AI_OFFICE_BREW:-0}" # 1: Homebrew ile kuruldu (güncelleme brew upgrade ile)
+# script: tek satırlık kurulumla (~/.local/share/ai-office); güncelleme kurulum betiğini yeniden çalıştırır
+INSTALL="${AI_OFFICE_INSTALL:-}"
+INSTALLER="${AI_OFFICE_INSTALLER:-https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh}"
+REINSTALL="curl -fsSL $INSTALLER | sh" # kurulum eksikse ne yapılır
 
 die() { echo "$*" >&2; exit 1; }
 loaded() { launchctl print "gui/$UID_/$LABEL" >/dev/null 2>&1; }
@@ -50,13 +55,19 @@ cmd_start() {
   local dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
   [ "$(uname)" = "Darwin" ] || die "AI Office runs on macOS only."
   local node; node="$(node_bin)"
-  [ -d "$APP_DIR/node_modules" ] || { [ "$BREW" = 1 ] && die "The installation is incomplete. Run: brew reinstall ai-office"; die "Run 'npm install' in $APP_DIR first."; }
+  [ -d "$APP_DIR/node_modules" ] || { [ "$INSTALL" = script ] && die "The installation is incomplete. Run the installer again: $REINSTALL"; [ "$BREW" = 1 ] && die "The installation is incomplete. Run: brew reinstall ai-office"; die "Run 'npm install' in $APP_DIR first."; }
   local p; p="$(port)"
   # Servisin giriş kabuğu yok: node ve claude PATH'te olmalı
   local claude; claude="$(command -v claude || true)"
   local svc_path; svc_path="$(dirname "$node")"
   [ -n "$claude" ] && svc_path="$svc_path:$(dirname "$claude")"
   svc_path="$svc_path:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  # İstatistiği kapatan ayar (AI_OFFICE_TELEMETRY=0 ai-office start) servise de geçsin: launchd bu komutun ortamını almaz
+  local telemetry_env="" k
+  for k in AI_OFFICE_TELEMETRY DO_NOT_TRACK; do
+    [ -n "${!k:-}" ] && telemetry_env="$telemetry_env
+    <key>$k</key><string>${!k}</string>"
+  done
   local body="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\">
@@ -74,7 +85,7 @@ cmd_start() {
     <key>PATH</key><string>$svc_path</string>
     <key>AI_OFFICE_HOME</key><string>$DATA_DIR</string>
     <key>PORT</key><string>$p</string>
-    <key>LANG</key><string>en_US.UTF-8</string>
+    <key>LANG</key><string>en_US.UTF-8</string>$telemetry_env
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -93,7 +104,7 @@ cmd_start() {
   for _ in $(seq 1 20); do answering "$p" && break; sleep 1; done
   answering "$p" || { why_down; die "AI Office did not answer yet. Check again with: ai-office status"; }
   echo "AI Office is running at http://localhost:$p"
-  local cmd="ai-office"; [ "$BREW" = 1 ] || cmd="$(command -v ai-office || echo "$APP_DIR/bin/ai-office")"
+  local cmd="ai-office"; [ "$BREW" = 1 ] || [ "$INSTALL" = script ] || cmd="$(command -v ai-office || echo "$APP_DIR/bin/ai-office")"
   echo "On this Mac it opens without a key: $cmd open"
   echo "Phone, tablet or another computer: Settings → Devices → Connect a device"
   echo "The sign-in key (recovery, scripts) is in $DATA_DIR/token; print it with: $cmd token"
@@ -165,6 +176,12 @@ update_brew() {
 # Güncelleme: git pull (sadece ileri sarma) + npm install + yeniden başlatma. Elde değişiklik varsa dokunmaz.
 cmd_update() {
   [ "$BREW" = 1 ] && { update_brew; return; }
+  # Tek satırlık kurulum: en yeni kurulum betiği indirir, doğrular, veritabanını yedekler, yeni sürüme geçer, yeniden başlatır
+  if [ "$INSTALL" = script ]; then
+    echo "Running the latest installer ($INSTALLER)…"
+    curl -fsSL "$INSTALLER" | AI_OFFICE_UPDATE=1 sh
+    return
+  fi
   [ -d "$APP_DIR/.git" ] || die "$APP_DIR is not a git copy; update it the way you installed it."
   [ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=no)" ] \
     || die "There are local changes in $APP_DIR. Commit or stash them first (git -C \"$APP_DIR\" status)."
@@ -193,7 +210,8 @@ cmd_doctor() {
   optional() { if (eval "$2") >/dev/null 2>&1; then echo "✓ $1"; else echo "– $1 (optional) — $3"; fi; }
   check "macOS" '[ "$(uname)" = Darwin ]' "AI Office runs on macOS only."
   check "Node.js 22.13 or newer" 'node_bin' "brew install node@22 (or nvm install 22)"
-  if [ "$BREW" = 1 ]; then check "Packages installed" '[ -d "$APP_DIR/node_modules" ]' "brew reinstall ai-office"
+  if [ "$INSTALL" = script ]; then check "Packages installed" '[ -d "$APP_DIR/node_modules" ]' "run the installer again: $REINSTALL"
+  elif [ "$BREW" = 1 ]; then check "Packages installed" '[ -d "$APP_DIR/node_modules" ]' "brew reinstall ai-office"
   else check "Packages installed" '[ -d "$APP_DIR/node_modules" ]' "npm install in $APP_DIR"; fi
   check "Service installed" '[ -f "$PLIST" ]' "ai-office start"
   if [ -f "$PLIST" ]; then
@@ -212,6 +230,7 @@ cmd_doctor() {
 # Komutu her yerden çağırmak için ~/.local/bin'e mutlak yollu kısayol
 cmd_link() {
   [ "$BREW" = 1 ] && { echo "Homebrew already put ai-office on your PATH."; return; }
+  [ "$INSTALL" = script ] && { echo "The installer already put ai-office in ~/.local/bin."; return; }
   mkdir -p "$HOME/.local/bin"
   ln -sf "$APP_DIR/bin/ai-office" "$HOME/.local/bin/ai-office"
   echo "Linked: ~/.local/bin/ai-office → $APP_DIR/bin/ai-office"
@@ -233,6 +252,13 @@ cmd_uninstall() {
   rm -f "$PLIST"
   echo "AI Office service removed. Your data is still in $DATA_DIR."
   [ "$BREW" = 1 ] && echo "To remove the app as well: brew uninstall ai-office"
+  # Tek satırlık kurulum: uygulama ve kendi Node'u da gider (--keep-app ile kalır); veri klasörüne dokunulmaz
+  if [ "$INSTALL" = script ] && [ "${1:-}" != "--keep-app" ]; then
+    local root="${AI_OFFICE_ROOT:-$HOME/.local/share/ai-office}"
+    rm -f "$HOME/.local/bin/ai-office"
+    [ -d "$root/app" ] && rm -rf "$root"
+    echo "The app was removed from $root."
+  fi
   return 0
 }
 
@@ -277,7 +303,7 @@ ai-office: AI Office on this Mac
   ai-office logs [n]    last n lines of the log (80)
   ai-office update      install the latest version, back up the database, restart
   ai-office doctor      check what AI Office needs
-  ai-office uninstall   remove the service (your data is kept)
+  ai-office uninstall   remove the service (your data is kept; installed with the one-line installer: the app too, unless --keep-app)
   ai-office link        put ai-office on your PATH (~/.local/bin)
   ai-office telemetry [on|off|status|show]   anonymous usage stats (also in Settings → Privacy & security)
   ai-office version
@@ -294,7 +320,7 @@ case "${1:-help}" in
   logs) shift; cmd_logs "$@" ;;
   update|upgrade) cmd_update ;;
   doctor) cmd_doctor ;;
-  uninstall) cmd_uninstall ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
   link) cmd_link ;;
   telemetry) shift; cmd_telemetry "$@" ;;
   version|--version|-v) cmd_version ;;

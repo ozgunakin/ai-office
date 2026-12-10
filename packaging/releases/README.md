@@ -78,7 +78,15 @@ See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Clau
 
 ## Install (macOS)
 
-Requires a Mac (Apple Silicon or Intel) and [Homebrew](https://brew.sh).
+Requires a Mac (Apple Silicon or Intel). Open **Terminal**, paste this line and press Enter:
+
+```bash
+curl -fsSL https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh | sh
+```
+
+No Homebrew, no password and no developer tools are needed. The installer brings its own Node.js (the Node.js you use yourself is not touched), checks every download, puts the `ai-office` command in `~/.local/bin` and opens AI Office in your browser.
+
+With [Homebrew](https://brew.sh) instead (use one of the two, not both):
 
 ```bash
 brew install ozgunakin/ai-office/ai-office
@@ -117,7 +125,7 @@ No admin rights are needed. The installer brings its own Node.js (the Node.js yo
 ai-office update
 ```
 
-It backs up the database, installs the new version and restarts AI Office. Sessions that were running can be continued afterwards. On Windows it runs the latest installer, which does the same.
+It backs up the database, installs the new version and restarts AI Office. Sessions that were running can be continued afterwards. If you installed with the one-line command (Mac or Windows), it runs the latest installer, which does the same.
 
 ## Commands
 
@@ -137,10 +145,9 @@ Everything stays on your computer: sessions, settings and the sign-in key in `~/
 
 ```bash
 ai-office uninstall
-brew uninstall ai-office
 ```
 
-Run `ai-office uninstall` first: it also removes shared memory from Claude Code and Codex. On Windows `ai-office uninstall` alone removes the app too.
+It also removes shared memory from Claude Code and Codex. If you installed with the one-line command (Mac or Windows), it removes the app too. With Homebrew, run `brew uninstall ai-office` after it.
 
 Your data stays in `~/.ai-office`; delete that folder to remove it too.
 
