@@ -1119,11 +1119,15 @@ function railTop() {
     <label class="rail-find">${icon('search', 'sm')}<input id="rail-q" type="search" placeholder="Search sessions or projects" value="${esc(state.railQ || '')}" aria-label="Search sessions or projects" autocomplete="off"></label>
     <div id="rail-list"></div>`;
 }
+/** Sağ listedeki oturum satırı; altta proje (projenin renginde etiket; projesizse soluk "No project"), sonra durum ve zaman.
+ *  Açıldığı uygulama yazılmaz (proje adı sanılıyordu; kullanıcı istemedi), Details'ta "Started in" var.
+ *  noProj: projenin içindeki listede proje tekrar yazılmaz. Dikkat: .map((x) => railRow(x)) sıra numarasını noProj diye geçirir, hep (s) => railRow(s) */
 function railRow(s, noProj = false) {
   const [cls, label] = railState(s);
   const p = noProj ? null : project(s.project_id);
-  return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--dim)'}">
-      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}${esc(label)}${p ? ` · ${esc(p.name)}` : ''}${originName(s) ? ` · ${esc(originName(s))}` : ''}</small></span></button>`;
+  const pj = noProj ? '' : p ? `<span class="rail-pj" style="--pc:${p.color}"><i></i><span>${esc(p.name)}</span></span>` : '<span class="rail-pj none">No project</span>';
+  return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}${p ? ` · ${esc(p.name)}` : ''}" style="--pc:${p ? p.color : 'var(--dim)'}">
+      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${pj}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}<span class="rail-when">${esc(label)}</span></small></span></button>`;
 }
 const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
 function railTabs() {
@@ -1171,10 +1175,10 @@ function railBody() {
   if (q) {
     const hits = (state.data?.sessions || []).filter((s) => !s.archived && fold(`${s.title} ${project(s.project_id)?.name || ''} ${originName(s)}`).includes(q))
       .sort((a, b) => b.updated_at - a.updated_at);
-    return hits.length ? `<div class="rail-group"><div class="rail-title">${hits.length} ${hits.length === 1 ? 'session' : 'sessions'}</div>${hits.slice(0, 60).map(railRow).join('')}</div>`
+    return hits.length ? `<div class="rail-group"><div class="rail-title">${hits.length} ${hits.length === 1 ? 'session' : 'sessions'}</div>${hits.slice(0, 60).map((x) => railRow(x)).join('')}</div>`
       : '<p class="rail-empty">No session matches.</p>';
   }
-  return railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map(railRow).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
+  return railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map((x) => railRow(x)).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
 }
 /** Telefon ve dar ekran: başlığın altında yatay şerit (sadece en az iki oturum varsa) */
 function stripBody() {
@@ -9516,6 +9520,37 @@ document.addEventListener('pointerdown', (e) => {
   addEventListener('pointermove', move); addEventListener('pointerup', up);
 });
 document.addEventListener('dblclick', (e) => { if (!sideEdge(e)) return; document.documentElement.style.removeProperty('--side-w'); store.set('aio-side-w', ''); });
+
+// ---------- Sessions listesinin genişliği (oturum sayfasının sağı): sol kenarından sürükle (cihazda `aio-rail-w`), çift tık varsayılana (250px) döner ----------
+{ const w = Number(store.get('aio-rail-w')); if (w > 0) document.documentElement.style.setProperty('--rail-w', `${w}px`); }
+const RAIL_MIN = 200, RAIL_MAX = 560;
+const railEdge = (e) => {
+  if (EMBED || !matchMedia('(min-width: 1181px)').matches) return null;
+  const r = e.target.closest?.('.session:not(.show-ctx):not(.show-pg):not(.show-chg):not(.rail-off) > .rail');
+  return r && e.clientX - r.getBoundingClientRect().left < 6 ? r : null;
+};
+let railHot = null;
+document.addEventListener('pointermove', (e) => {
+  if (document.documentElement.classList.contains('side-dragging')) return;
+  const r = railEdge(e);
+  if (r === railHot) return;
+  railHot?.classList.remove('rail-edge'); railHot = r; r?.classList.add('rail-edge');
+}, { passive: true });
+document.addEventListener('pointerdown', (e) => {
+  const r = railEdge(e); if (!r || e.button) return;
+  e.preventDefault();
+  const root = document.documentElement, se = r.closest('.session');
+  root.classList.add('side-dragging');
+  let w = 0;
+  const move = (ev) => {
+    const b = se.getBoundingClientRect();
+    w = Math.round(Math.max(RAIL_MIN, Math.min(RAIL_MAX, b.width - 560, b.right - ev.clientX))); // sohbete en az 560px kalır (CSS'te de aynı sınır)
+    root.style.setProperty('--rail-w', `${w}px`);
+  };
+  const up = () => { root.classList.remove('side-dragging'); removeEventListener('pointermove', move); removeEventListener('pointerup', up); if (w) store.set('aio-rail-w', String(w)); };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (e) => { if (!railEdge(e)) return; document.documentElement.style.removeProperty('--rail-w'); store.set('aio-rail-w', ''); });
 
 // ---------- Proje kartı ve proje sayfası: tıklama, yerinde ad değiştirme ----------
 document.addEventListener('click', (e) => {

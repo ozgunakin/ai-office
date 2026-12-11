@@ -1506,7 +1506,7 @@ details.arch .results { padding: 0 10px 10px; }
 @keyframes rail-pulse { 50% { opacity: 0.35; } }
 @media (min-width: 1181px) {
   /* Raf sağda; Details açılınca onun yerini alır (sohbet daralmasın) */
-  .session { grid-template-columns: minmax(0, 1fr) 250px; }
+  .session { grid-template-columns: minmax(0, 1fr) min(var(--rail-w, 250px), calc(100% - 560px)); } /* sol kenarından sürüklenir (--rail-w, app.js) */
   .session.show-ctx { grid-template-columns: minmax(0, 1fr) 320px; }
   .session.show-ctx .rail { display: none; }
   .rail { display: block; overflow-y: auto; min-height: 0; padding: 14px 10px; border-left: 1px solid var(--line-soft); background: var(--bg); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
@@ -1526,6 +1526,18 @@ details.arch .results { padding: 0 10px 10px; }
 .rail-text { display: grid; min-width: 0; flex: 1; gap: 1px; }
 .rail-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-text small { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Satırın projesi: projenin renginde etiket (nokta + ad); ad uzunsa kısalır, zaman hep tam görünür */
+.rail-pj { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 26px; height: 18px; padding: 0 8px 0 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--pc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--pc) 38%, transparent);
+  color: color-mix(in srgb, var(--pc) 78%, var(--text)); font-size: 11px; font-weight: 650; }
+.rail-pj i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pc); }
+.rail-pj > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rail-pj.none { flex: none; height: auto; padding: 0; border: 0; background: none; color: var(--dim); font-weight: 500; }
+/* Koyu temada koyu renkli projeler (lacivert vb.) zeminde kayboluyordu: yazı ve nokta açık tona çekilir */
+[data-theme="dark"] .rail-pj:not(.none) { background: color-mix(in srgb, var(--pc) 30%, transparent); border-color: color-mix(in srgb, var(--pc) 55%, rgba(255, 255, 255, 0.25)); color: color-mix(in srgb, var(--pc) 35%, var(--text)); }
+[data-theme="dark"] .rail-pj i { background: color-mix(in srgb, var(--pc) 60%, #fff); }
+.rail-text small > * { flex-shrink: 0; }
+.rail-text small > .rail-pj:not(.none) { flex-shrink: 1; }
 .rail-item kbd { flex: none; font: 600 10.5px var(--font-mono); color: var(--dim); border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 4px; }
 
 /* 4'lü görünüm */
@@ -3785,6 +3797,8 @@ html.wr-focus .wr-fsb .wr-fs-off { display: inline-flex; }
   html:not(.embed) .session.show-pg .pg::before, html:not(.embed) .session.show-chg .chg::before { content: ""; position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 6; }
   html:not(.embed) .session.show-pg .pg:hover::before, html:not(.embed) .session.show-chg .chg:hover::before, html.side-dragging .session .pg::before, html.side-dragging .session .chg::before { background: linear-gradient(90deg, transparent 2px, var(--line-strong) 2px, var(--line-strong) 4px, transparent 4px); }
 }
+/* Sessions listesi: sol kenarına gelince çizgi ve sürükleme imleci (liste kendi içinde kaydığı için sözde öğe değil, sınıf: app.js) */
+.rail.rail-edge, html.side-dragging .rail { cursor: col-resize; box-shadow: inset 2px 0 0 var(--line-strong); }
 html.side-dragging, html.side-dragging * { cursor: col-resize !important; user-select: none !important; }
 html.side-dragging iframe { pointer-events: none; }
 /* My Projects kartı: üstüne gelince ad / arşiv / silme; sürükleyince sıra. Proje sayfası başlığında yerinde ad. */
