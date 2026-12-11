@@ -155,8 +155,4 @@ Your data stays in `~/.ai-office`; delete that folder to remove it too.
 
 Open an [issue](https://github.com/ozgunakin/ai-office-releases/issues). Please don't paste sign-in keys, API keys or private conversation text.
 
-## License
-
-AI Office is proprietary software. Copyright © 2026 Özgün Akın. All rights reserved. See [LICENSE](LICENSE).
-
 <sub>Screenshots show sample data.</sub>

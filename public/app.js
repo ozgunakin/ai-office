@@ -3252,6 +3252,33 @@ function sessionShell(s) {
 }
 
 const note = (text, err) => { const d = document.createElement('div'); d.className = 'note-line'; if (err) d.style.color = 'var(--bad)'; d.textContent = text; return d; };
+
+// Aboneliğin girişi ara sıra düşüyor (token süresi doluyor, "Please run /login"): Terminal'de yeniden giriş + Check again.
+// Asistan metni gibi gelenlerde sadece başı bakılır (konuşmada geçen "401" yanlış alarm vermesin)
+const AUTH_LOST = /please run \/login|not logged in|oauth token (?:has )?(?:expired|been revoked)|token (?:has been )?revoked|authentication_error|failed to authenticate|invalid (?:api key|bearer token)/i;
+const isSignedOut = (text, strict) => {
+  const t = String(text || '');
+  return t.length < 800 && (strict ? /^\s*(?:not logged in|please run \/login|invalid api key|oauth token|failed to authenticate|(?:api error:\s*)?401\b)/i : AUTH_LOST).test(t);
+};
+/** Bu Mac'teki girişle çalışan hesap için Terminal komutu; ayrı girişli hesap (custom_dir) Sign in penceresiyle girer */
+const loginCmd = (a) => (a.custom_dir || a.auth !== 'subscription' ? null : { claude: 'claude auth login', openai: 'codex login' }[a.provider] || null);
+function authHelp(s) {
+  const a = acct(s.account_id);
+  if (!a || a.auth !== 'subscription' || !['claude', 'openai'].includes(a.provider)) return null;
+  const cmd = loginCmd(a);
+  const step1 = cmd ? `In Terminal, run <code>${esc(cmd)}</code><button class="btn sm icon ghost" type="button" data-copyid="${esc(cmd)}" aria-label="Copy" data-tip="Copy">${icon('copy', 'sm')}</button>${a.provider === 'claude' ? ' (or open <code>claude</code> and type <code>/login</code>) and sign in in the browser.' : ' and sign in in the browser.'}`
+    : 'Press <b>Sign in</b> and follow the steps.';
+  return html(`<div class="auth-help"><b>${icon('lock', 'sm')}${esc(a.label)} is signed out</b>
+    <p>${PROVIDERS[a.provider].name} sign-ins expire now and then. Sign in again; this session and its history stay as they are.</p>
+    <ol><li>${step1}</li><li>Come back and press <b>Check again</b> (also in <b>Settings → Accounts</b>).</li><li>Send your message again.</li></ol>
+    <div class="auth-acts">${cmd ? '' : `<button class="btn sm primary" type="button" data-signin="${a.id}">Sign in</button>`}<button class="btn sm${cmd ? ' primary' : ''}" type="button" data-act="acct-recheck" data-acct="${a.id}">${icon('refresh', 'sm')}Check again</button><button class="btn sm ghost" type="button" data-act="acct-settings">Settings → Accounts</button></div></div>`);
+}
+/** Hata notunun altına bir kez: art arda gelen metin + hata için tek kutu, en sondakinin altına taşınır */
+function addAuthHelp(s) {
+  const into = addInto || $('#thread'); if (!into) return;
+  const n = [...into.children].filter((x) => x.id !== 'typing').slice(-3).find((x) => x.matches('.auth-help')) || authHelp(s);
+  if (n) add(n);
+}
 /**
  * Uzun sohbette ilk açılışta son 300 olay çizilir, öncesi "Show earlier messages" ile parça parça: 2000+ olayın hepsi sayfadayken
  * kaydırma, yazma ve canlı olaylar takılıyordu. Olaylar zaten yüklü (`state.threadEvents`), düğme sadece çizer.
@@ -3364,6 +3391,7 @@ function renderEvent(ev) {
       const n = html(`<div class="msg-ai">${provMark(s.provider)}<div class="md">${md(ev.text)}</div></div>`);
       add(n);
       outFilesRow(n, mentionedFiles(ev.text, s.mode === 'agent'));
+      if (isSignedOut(ev.text, true)) addAuthHelp(s);
       break;
     }
     case 'tool': {
@@ -3423,7 +3451,7 @@ function renderEvent(ev) {
     }
     case 'context': showContext(ev.tokens, ev.max); break;
     case 'rewind': case 'rewind_undo': rwEvent(ev); break;
-    case 'error': add(note(`Error: ${ev.message}`, true)); break;
+    case 'error': add(note(`Error: ${ev.message}`, true)); if (isSignedOut(ev.message)) addAuthHelp(s); break;
     default: break;
   }
 }
@@ -4203,8 +4231,10 @@ function accountsSec() {
         const st = state.acctStatus[a.id];
         return `<div class="st-row acct2">
           <div class="st-main"><b>${esc(a.label)}${a.is_default ? '<span class="default-pill">default</span>' : ''}</b><small>${esc(a.email || (a.auth === 'api' ? 'API key in Keychain' : a.custom_dir ? 'Separate sign-in' : 'Signed in on this Mac'))}</small>
-            <div class="st-meta"><span>${icon(a.auth === 'api' ? 'key' : 'lock', 'sm')}${a.auth === 'api' ? 'API key' : 'Subscription'}${a.plan ? ` · ${esc(a.plan)}` : ''}</span><span class="acct-status ${st ? (st.ok ? 'ok' : 'bad') : ''}"><span class="dot"></span>${st ? esc(st.detail) : 'Checking…'}</span></div></div>
+            <div class="st-meta"><span>${icon(a.auth === 'api' ? 'key' : 'lock', 'sm')}${a.auth === 'api' ? 'API key' : 'Subscription'}${a.plan ? ` · ${esc(a.plan)}` : ''}</span><span class="acct-status ${st ? (st.ok ? 'ok' : 'bad') : ''}"><span class="dot"></span>${st ? esc(st.detail) : 'Checking…'}</span></div>
+            ${st && !st.ok && loginCmd(a) ? `<div class="acct-relogin">Signed out? In Terminal, run <code>${esc(loginCmd(a))}</code><button class="btn sm icon ghost" type="button" data-copyid="${esc(loginCmd(a))}" aria-label="Copy" data-tip="Copy">${icon('copy', 'sm')}</button>${a.provider === 'claude' ? ' (or <code>claude</code>, then <code>/login</code>)' : ''}, sign in in the browser, then press <b>Check again</b>.</div>` : ''}</div>
           ${st && !st.ok && a.custom_dir ? `<button class="btn sm" type="button" data-signin="${a.id}">Sign in</button>` : ''}
+          ${a.auth === 'subscription' ? `<button class="btn sm ${st && !st.ok ? '' : 'icon ghost'}" type="button" data-act="acct-recheck" data-acct="${a.id}" aria-label="Check the sign-in again" data-tip="Check the sign-in again">${icon('refresh', 'sm')}${st && !st.ok ? 'Check again' : ''}</button>` : ''}
           ${!a.is_default ? `<button class="btn sm icon ghost" type="button" data-delacct="${a.id}" aria-label="Remove ${esc(a.label)}" title="Remove">${icon('x', 'sm')}</button>` : ''}
           <label class="toggle" title="Enabled"><input type="checkbox" data-acct-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label)} enabled"><i></i></label>
         </div>`;
@@ -4662,6 +4692,7 @@ const GUIDE_HOW = [
   { q: 'Leave work for later', a: 'Agents keep a “Later” list in each project; you find it in <b>Plan → Later</b> and on Home under <b>For agents</b>, and start any item with <b>Start</b>.', go: 'plan', k: 'later todo for agents backlog' },
   { q: 'Add my team’s own tools', a: '<b>Add-ons</b>: add your team’s git repository (or a folder), turn on what you need and pin it to the menu.', go: 'addons', k: 'add-ons addons plugin extension team tools dashboard repository' },
   { q: 'Find a page a session made', a: '<b>Artifacts</b> lists pages published to claude.ai and HTML pages your sessions wrote, with their project and session.', go: 'artifacts', k: 'artifact page html publish claude.ai' },
+  { q: 'Fix “signed out” or “Please run /login”', a: 'Claude sign-ins expire now and then. In Terminal run <code>claude auth login</code> (or open <code>claude</code> and type <code>/login</code>), sign in in the browser, then press <b>Check again</b> in <b>Settings → Accounts</b> and send your message again. Nothing is lost.', act: 'acct-settings', btn: 'Settings → Accounts', k: 'signed out sign in login logged expired token 401 auth authentication account claude codex refresh' },
   { q: 'Use a Claude skill in ChatGPT too', a: 'In <b>Skills</b>, turn the skill on for the other tool. It is linked, or that tool gets its own version when it needs one.', go: 'skills', k: 'skills codex chatgpt gemini kimi share link' },
   { q: 'Preview a page or dev server on my phone', a: 'A session that writes a page shows <b>Preview</b>; a running dev server shows <b>Share preview</b> for your devices.', act: 'guide-chat', k: 'preview dev server vite share phone' },
 ];
@@ -5967,6 +5998,19 @@ document.addEventListener('click', async (e) => {
     case 'logout': closeSheet(); logout({ manual: true }); break;
     case 'clear-workdir': saveWorkDir(''); break;
     case 'welcome-privacy': closeSheet(); state.connTab = 'security'; go('connections'); break;
+    case 'acct-settings': closeSheet(); state.connTab = 'accounts'; go('connections'); break;
+    case 'acct-recheck': { // girişi yeniden yokla (sunucunun 60 sn'lik önbelleğini atlar)
+      const a = acct(d.acct); if (!a) break;
+      t.disabled = true;
+      const st = await api(`/api/accounts/${a.id}/status?fresh=1`).catch(() => null);
+      t.disabled = false;
+      if (st) state.acctStatus[a.id] = st;
+      if (st?.ok) toast(`${a.label} is signed in${state.route === 'session' ? '. Send your message again.' : ''}`);
+      else toast(st ? `${a.label}: ${st.detail}. Sign in again in Terminal, then check again.` : 'Could not check the account', false);
+      if (state.route === 'connections') render();
+      if (state.route === 'home') paintOvLimits();
+      break;
+    }
     case 'welcome-again': sheetWelcome(); break;
     case 'art-refresh': state.artifactsAt = 0; loadArtifacts(true); break;
     case 'art-import': $('#art-upload')?.click(); break;
