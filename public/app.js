@@ -97,23 +97,43 @@ async function api(path, opts = {}) {
   return data;
 }
 
-/** fetch ile SSE (EventSource başlık gönderemiyor). */
+/**
+ * fetch ile SSE (EventSource başlık gönderemiyor).
+ * Sunucu 20 sn'de bir canlılık satırı yollar; 60 sn hiçbir şey gelmezse bağlantı ölü sayılır (Mac uykusu, telefon arka planı, ağ değişimi:
+ * okuma hata vermeden sonsuza kadar bekliyordu) ve hata atılır, çağıran yeniden bağlanır.
+ */
+const SSE_STALL_MS = 60_000;
 async function sse(path, onEvent, signal) {
-  const res = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` }, signal });
-  if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n\n')) >= 0) {
-      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
-      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-      if (line) onEvent(JSON.parse(line.slice(6)));
+  const ctrl = new AbortController();
+  const stop = () => ctrl.abort();
+  signal?.addEventListener('abort', stop, { once: true });
+  let stalled = false, timer;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ctrl.abort(); }, SSE_STALL_MS); };
+  try {
+    arm();
+    const res = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` }, signal: ctrl.signal });
+    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      arm();
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+        if (line) onEvent(JSON.parse(line.slice(6)));
+      }
     }
+  } catch (e) {
+    if (stalled && !signal?.aborted) throw Object.assign(new Error('Stream stalled'), { stalled: true });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
 }
 
@@ -1111,6 +1131,11 @@ function railTabs() {
   const tab = (k, label, extra = '') => `<button class="${state.railTab === k ? 'on' : ''}" type="button" role="tab" aria-selected="${state.railTab === k}" data-act="rail-tab" data-id="${k}">${label}${extra}</button>`;
   return tab('recent', 'Recent') + tab('projects', 'Projects', n ? ` <span class="n">${n}</span>` : '');
 }
+/** Projeye yeni oturum: New session penceresi o proje (ya da projesiz) seçili açılır */
+function railNewBtn(k) {
+  const tip = k === '__none' ? 'New session without a project' : `New session in ${project(k)?.name || 'this project'}`;
+  return `<button class="btn icon sm ghost rail-pjnew" type="button" data-act="new-in-project" data-id="${k === '__none' ? '' : esc(k)}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon('plus', 'sm')}</button>`;
+}
 /** Projects sekmesi: önce projeler (sayı, son hareket, bekleyen/çalışan rozeti); tıklayınca o projenin oturumları, geri ile projelere */
 function railProjects() {
   const q = railFold((state.railQ || '').trim());
@@ -1121,7 +1146,7 @@ function railProjects() {
   const k = state.railProj;
   if (k != null && (k === '__none' || project(k))) {
     const list = wrInProject(ss, k).filter((s) => !q || railFold(`${s.title} ${originName(s)}`).includes(q)).sort(byTime);
-    const head = `<div class="rail-crumb"><button class="btn icon sm" type="button" data-act="rail-out" title="All projects" aria-label="All projects">${icon('back', 'sm')}</button>${logo(k)}<b title="${esc(pname(k))}">${esc(pname(k))}</b>${k !== '__none' ? `<button class="btn icon sm" type="button" data-openproject="${esc(k)}" title="Open the project page" aria-label="Open the project page">${icon('ext', 'sm')}</button>` : ''}</div>`;
+    const head = `<div class="rail-crumb"><button class="btn icon sm" type="button" data-act="rail-out" title="All projects" aria-label="All projects">${icon('back', 'sm')}</button>${logo(k)}<b title="${esc(pname(k))}">${esc(pname(k))}</b>${railNewBtn(k)}${k !== '__none' ? `<button class="btn icon sm" type="button" data-openproject="${esc(k)}" title="Open the project page" aria-label="Open the project page">${icon('ext', 'sm')}</button>` : ''}</div>`;
     const empty = q ? '<p class="rail-empty">No session matches.</p>'
       : `<p class="rail-empty">No sessions yet.</p>${k !== '__none' ? `<button class="btn sm" type="button" data-act="new-in-project" data-id="${esc(k)}">${icon('plus', 'sm')}New session here</button>` : ''}`;
     return head + (list.length ? list.map((s) => railRow(s, true)).join('') : empty);
@@ -1132,7 +1157,8 @@ function railProjects() {
     const w = list.filter(isWaiting).length, r = list.filter((s) => s.live === 'running').length, u = list.filter(isUnread).length;
     const pill = w ? `<span class="rail-pill w">${w} needs you</span>` : r ? `<span class="rail-pill r">${r} working</span>` : u ? `<span class="rail-pill u">${u} new</span>` : '';
     const sub = list.length ? `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${ago(list[0].updated_at)}` : 'No sessions yet';
-    return `<button class="rail-item rail-proj" type="button" data-act="rail-in" data-id="${esc(key)}" title="${esc(pname(key))}">${logo(key)}<span class="rail-text"><b>${esc(pname(key))}</b><small>${sub}</small></span>${pill}<span class="rail-chev">›</span></button>`;
+    // Satırın sağında doğrudan yeni oturum (satır düğme olduğu için + yanında, kapsayıcıda)
+    return `<div class="rail-pjrow"><button class="rail-item rail-proj" type="button" data-act="rail-in" data-id="${esc(key)}" title="${esc(pname(key))}">${logo(key)}<span class="rail-text"><b>${esc(pname(key))}</b><small>${sub}</small></span>${pill}<span class="rail-chev">›</span></button>${railNewBtn(key)}</div>`;
   }).join('');
   return rows || `<p class="rail-empty">${q ? 'No project matches.' : 'No projects yet.'}</p>`;
 }
@@ -3764,18 +3790,30 @@ async function startStream(id, after) {
   state.stream = ctrl;
   state.lastSeq = after;
   let delay = 1000;
-  while (!ctrl.signal.aborted && state.sessionId === id && state.route === 'session') {
-    try {
-      await sse(`/api/sessions/${id}/stream?after=${state.lastSeq}`, (ev) => onStreamEvent(id, ev), ctrl.signal);
-      delay = 1000;
-    } catch (e) {
-      if (ctrl.signal.aborted) return;
-      if (e.status === 404) { setStatus('closed'); return; }
+  try {
+    while (!ctrl.signal.aborted && state.sessionId === id && state.route === 'session') {
+      try {
+        await sse(`/api/sessions/${id}/stream?after=${state.lastSeq}`, (ev) => onStreamEvent(id, ev), ctrl.signal);
+        delay = 1000;
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        if (e.status === 404) { setStatus('closed'); return; }
+        if (e.stalled) delay = 0; // ölü bağlantı: beklemeden yeniden
+      }
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(Math.max(delay, 500) * 2, 15000);
     }
-    await new Promise((r) => setTimeout(r, delay));
-    delay = Math.min(delay * 2, 15000);
+  } finally {
+    // Akış bittiyse (oturum kapandı: 30 dk boşta, yeniden başlatma) iz kalmasın: sonraki mesaj `!state.stream` ile yeniden bağlanır.
+    // Önceden 404'te state.stream dolu kalıyordu; yeni turun onayı ve cevapları sayfa yenilenene kadar gelmiyordu.
+    if (state.stream === ctrl) state.stream = null;
   }
 }
+// Sekme / telefon uygulaması öne gelince açık oturumun akışı yenilenir (arka planda kopan bağlantı 60 sn beklemesin); kaçanlar lastSeq'ten gelir
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || EMBED || !state.stream || state.route !== 'session' || !state.sessionId) return;
+  startStream(state.sessionId, state.lastSeq);
+});
 
 // ---------- Ekler (resim, PDF) ----------
 // Mesaj kutusunda ataç, yapıştırma (ekran görüntüsü) ve sürükle-bırak. Dosya eklenir eklenmez yüklenir (POST /api/uploads),
@@ -4393,17 +4431,13 @@ function wzSteps() {
   return ['accounts', 'folder', ...(unfiled ? ['past'] : []), 'memory', 'ready'];
 }
 const WZ_NAMES = { accounts: 'Accounts', folder: 'Home folder', past: 'Past sessions', memory: 'Memory', ready: 'Ready' };
-/** Home folder önerisi: ayar yoksa oturumların en çok açıldığı klasörlerin üst klasörü (ev klasörü değilse) */
-function wzSuggestFolder() {
-  if (workDir()) return workDir();
-  const h = state.data?.home || '', count = new Map();
-  for (const s of state.data?.sessions || []) {
-    if (!s.cwd || s.mode !== 'agent') continue;
-    const up = s.cwd.slice(0, lastSep(s.cwd));
-    if (!up || up === h || up.length <= 1 || /^\/(private\/)?(tmp|var)\b/.test(up)) continue;
-    count.set(up, (count.get(up) || 0) + 1);
-  }
-  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+/** Home folder önerisi: ayar yoksa sunucunun tahmini (oturum klasörleri ya da diskteki bilinen klasör; bkz. organize.js suggestHomeFolder) */
+const wzSuggestFolder = () => workDir() || state.data?.settings?.work_dir_suggest?.path || '';
+function wzFolderNote() {
+  if (workDir()) return 'This is your current home folder.';
+  const g = state.data?.settings?.work_dir_suggest;
+  if (!g || g.path !== wz.wd) return 'Your choice.';
+  return g.why === 'known' ? 'We found this folder on this computer.' : `Your past sessions ran in ${g.count} folders inside it.`;
 }
 async function sheetWelcome() {
   if (!state.memSearch) await loadMemSearch();
@@ -4444,7 +4478,7 @@ function paintWelcome() {
         ${kids.map(([n, pr]) => `<div class="r sub">${icon('folder', 'sm')}<span>${esc(n)}</span>${pr ? `<span class="tg">→ project <em style="color:${pr.color}">${esc(pr.name)}</em></span>` : ''}</div>`).join('')}
         <div class="r sub dim">${icon('folder', 'sm')}<span>&lt;new project&gt;</span><span class="tg">→ a new project gets its own folder here</span></div></div>
         <ul class="wz-points"><li>A new project's folder is made with its first session</li><li>Sessions started in a project's folder, from any app, land in that project</li><li>A project can point to any other folder too</li></ul>
-        <p class="wz-tiny">${workDir() ? 'This is your current home folder.' : 'We picked the folder you work in most on this Mac.'} Nothing is created until you start a session.</p>`
+        <p class="wz-tiny">${wzFolderNote()} Nothing is created until you start a session.</p>`
       : `<div class="wz-tree"><div class="r">${icon('folder', 'sm')}<span class="dim">No home folder yet</span><button class="btn sm primary" type="button" data-browse="wz-wd">Choose…</button><input type="hidden" id="wz-wd" value=""></div></div>
         <ul class="wz-points"><li>For example <code>~/projects</code>: the folder you keep your work in</li><li>A new project gets its own folder inside it, made with its first session</li><li>Without one, new sessions start in your user folder (~)</li></ul>`;
   } else if (k === 'past') {
@@ -5026,6 +5060,7 @@ async function sheetNew() {
   const [pjSkills, genSkills] = p && agent && !draft.compare ? nsSkills(p) : [[], []];
   const skillSel = pjSkills.length || genSkills.length ? `<label class="ns-sel" title="Start with a skill: its call goes at the start of the message"><small>Skill</small><span class="pill-text"></span><select id="new-skill" aria-label="Skill"><option value="">No skill</option>${[[project(draft.project)?.name, pjSkills], ['General', genSkills]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((it) => `<option value="${it.id}" ${draft.skill === it.id ? 'selected' : ''}>${esc(it.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>` : '';
   const nSel = 1 + (perm && !draft.compare ? 1 : 0) + (skillSel ? 1 : 0);
+  // Sıra: kim · mesaj · proje (skill, izin) · klasör; proje seçilince klasör ona göre önerilir
   openSheet(`${sheetHead('New session')}
     <form class="sheet-body ns-body" id="new-form">
       <div class="ns-who">
@@ -5041,6 +5076,12 @@ async function sheetNew() {
         <textarea id="new-text" placeholder="Ask anything, or describe a task…" aria-label="What should be done?">${esc(draft.text)}</textarea>
         <div class="ns-bar">${uplButton('new', 'btn sm ghost ns-attach').replace('</button>', 'Attach</button>')}${uplList('new')}<span class="ns-kb hide-mobile"><kbd>⌘</kbd><kbd>↵</kbd> to start</span></div>
       </div>
+      <div class="ns-two ${nSel === 1 ? 'one' : nSel === 3 ? 'three' : ''}">
+        ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><span class="pill-text"></span><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
+          : `<button class="ns-sel ns-newproj" type="button" data-act="ns-new-project" title="Group this session with related ones"><small>Project</small><span>${icon('plus', 'sm')}New project</span></button>`}
+        ${skillSel}
+        ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><span class="pill-text"></span><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+      </div>
       ${agent ? `<div class="ns-where">
         <span class="path-row"><button type="button" class="ns-cwd-pill" id="new-cwd-pill" data-browse="new-cwd" title="Choose a folder">${nsCwdPill(draft.cwd)}</button><input class="input ns-path" id="new-cwd" list="folder-list" placeholder="${esc(workDir() ? `${home(workDir())}/…` : '~/code/…')}" value="${esc(draft.cwd)}" autocomplete="off" spellcheck="false" required aria-label="Folder on this Mac" title="${esc(draft.cwdTouched ? '' : `${sug.why}${insideWorkDir(sug.path) ? ' (created if missing)' : ''}`)}">${browseBtn('new-cwd')}</span>
         <datalist id="folder-list">${folders.map((f) => `<option value="${esc(home(f))}"></option>`).join('')}</datalist>
@@ -5049,12 +5090,6 @@ async function sheetNew() {
       </div>` : ''}
       <div id="new-memnote">${newMemNote()}</div>
       ${cmpPermNote()}
-      <div class="ns-two ${nSel === 1 ? 'one' : nSel === 3 ? 'three' : ''}">
-        ${(state.data?.projects || []).length ? `<label class="ns-sel">${project(draft.project) ? `<span class="pc-dot" style="background:${project(draft.project).color}"></span>` : ''}<small>Project</small><span class="pill-text"></span><select id="new-project" aria-label="Project"><option value="">No project</option>${state.data.projects.map((x) => `<option value="${x.id}" ${draft.project === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__new">+ New project…</option></select></label>`
-          : `<button class="ns-sel ns-newproj" type="button" data-act="ns-new-project" title="Group this session with related ones"><small>Project</small><span>${icon('plus', 'sm')}New project</span></button>`}
-        ${skillSel}
-        ${perm && !draft.compare ? `<label class="ns-sel" title="${esc(perm.hint)}"><small>${perm.label}</small><span class="pill-text"></span><select id="${perm.id}" aria-label="${esc(perm.hint)}">${Object.entries(perm.opts()).map(([k, l]) => `<option value="${k}" ${draft[perm.key] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
-      </div>
       <p class="error" id="new-error" hidden style="color:var(--bad);margin:0"></p>
     </form>
     <div class="sheet-foot ns-foot"><span class="ns-sum" id="new-sum">${nsSummary()}</span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="new-form" id="new-go">${icon('play', 'sm')}Start</button></div>`);

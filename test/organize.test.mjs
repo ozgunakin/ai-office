@@ -93,3 +93,32 @@ test('a folder that holds other candidate folders is not ticked by default', () 
   assert.equal(ws.suggested, false); assert.equal(ws.parent, true);
   assert.equal(r.folders.find((f) => f.name === 'alpha').suggested, true);
 });
+
+// Hoş geldin → Home folder önerisi: /Users, uygulama klasörleri ve tek bir proje önerilmez
+const { suggestHomeFolder } = await import('../server/organize.js');
+const none = () => false;
+test('suggestHomeFolder picks the folder holding the most project folders', () => {
+  const cwds = [J('work', 'alpha'), J('work', 'alpha'), J('work', 'beta', 'src'), J('work', 'gamma'), J('other', 'x')];
+  assert.deepEqual(suggestHomeFolder(cwds, none), { path: J('work'), why: 'sessions', count: 3 });
+});
+test('suggestHomeFolder never suggests the parent of the home folder, app or hidden folders', () => {
+  // Oturumlar doğrudan ~'de: eskiden /Users önerilirdi
+  assert.equal(suggestHomeFolder([H, H, H, path.dirname(H)], none), null);
+  // Codex uygulamasının günlük klasörleri, Conductor, gizli ve sistem klasörleri
+  assert.equal(suggestHomeFolder([J('Documents', 'Codex', '2026-12-01', 'a'), J('Documents', 'Codex', '2026-12-02', 'b'), J('conductor', 'workspaces', 'r', 'x'), J('conductor', 'workspaces', 'r', 'y'),
+    J('.claude', 'a', 'b'), J('.claude', 'c', 'd'), J('Library', 'App', 'a'), J('Library', 'App', 'b')], none), null);
+  // Masaüstü kökü ev klasörü olmaz; altındaki bir klasör olabilir
+  assert.equal(suggestHomeFolder([J('Desktop', 'a'), J('Desktop', 'b')], none), null);
+  assert.equal(suggestHomeFolder([J('Desktop', 'projects', 'a'), J('Desktop', 'projects', 'b')], none).path, J('Desktop', 'projects'));
+});
+test('suggestHomeFolder skips a git repo (it is a project) and a lone folder with a plain name', () => {
+  const git = (p) => p === J('app', '.git');
+  assert.equal(suggestHomeFolder([J('app', 'src'), J('app', 'test')], git), null);
+  assert.equal(suggestHomeFolder([J('stuff', 'one'), J('stuff', 'one')], none), null);
+  assert.equal(suggestHomeFolder([J('code', 'one')], none).path, J('code')); // bilinen ad: tek projeyle de olur
+});
+test('suggestHomeFolder falls back to a known folder that exists', () => {
+  const has = (p) => p === J('Developer');
+  assert.deepEqual(suggestHomeFolder([H], has), { path: J('Developer'), why: 'known' });
+  assert.equal(suggestHomeFolder([], none), null);
+});

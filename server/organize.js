@@ -56,6 +56,45 @@ export function guessFolder(cwds) {
 }
 
 /**
+ * Hoş geldin → Home folder önerisi (ayar yokken). Eskiden "oturumların en çok açıldığı üst klasör"dü: `~`'de açılan oturumlar /Users'ı,
+ * Codex uygulamasının günlük klasörleri ~/Documents/Codex/<tarih>'i öneriyordu. Şimdi:
+ * - sayılmayanlar: ev klasörünün kendisi ve dışı, gizli klasörler, sistem klasörleri, uygulamaların kendi açtığı çalışma klasörleri;
+ * - aday: oturum klasörlerinin üst klasörleri (git reposu olan proje sayılır, aday olmaz; Desktop / Downloads gibi kökler olmaz);
+ *   kazanan içinde en çok farklı alt klasörde oturum açılan (en az 2, ya da adı bilinen bir proje klasörü adı);
+ * - yoksa diskte bulunan bilinen bir klasör (~/projects, ~/code, ~/source/repos…); o da yoksa öneri yok (kullanıcı seçer).
+ * Dönen: { path, why: 'sessions' | 'known', count? } ya da null.
+ */
+const SYSTEM_DIRS = new Set(['Library', 'AppData', 'Applications', 'Application Data']);
+const APP_WORK = [['Documents', 'Codex'], ['conductor'], ['Documents', 'Claude']]; // uygulamaların oturum başına açtığı klasörler
+const NOT_HOME = new Set(['Desktop', 'Downloads', 'Pictures', 'Movies', 'Music', 'Videos', 'Public', 'OneDrive', 'Dropbox', 'iCloud Drive']);
+const KNOWN = ['projects', 'Projects', 'code', 'Code', 'dev', 'Dev', 'Developer', 'src', 'repos', 'workspace', 'Workspace', 'git', 'GitHub', 'work', 'Work',
+  path.join('Documents', 'GitHub'), path.join('Documents', 'projects'), path.join('Documents', 'Projects'), path.join('source', 'repos')];
+const KNOWN_NAMES = new Set(KNOWN.map((k) => path.basename(k).toLowerCase()));
+export function suggestHomeFolder(cwds, exists = fs.existsSync) {
+  const h = os.homedir();
+  const cand = new Map(); // aday -> { kids: Set, n }
+  for (const c of cwds) {
+    if (!c || !path.isAbsolute(c)) continue;
+    const d = path.resolve(c);
+    if (!d.startsWith(`${h}${path.sep}`)) continue;
+    const parts = path.relative(h, d).split(path.sep);
+    if (parts.some((p) => p.startsWith('.')) || SYSTEM_DIRS.has(parts[0])) continue;
+    if (APP_WORK.some((pre) => pre.every((p, i) => parts[i] === p))) continue;
+    for (let i = 1; i < parts.length; i++) {
+      const k = path.join(h, ...parts.slice(0, i));
+      const e = cand.get(k) || { kids: new Set(), n: 0, top: i === 1 && NOT_HOME.has(parts[0]) };
+      e.kids.add(parts[i]); e.n++;
+      cand.set(k, e);
+    }
+  }
+  const ok = [...cand].filter(([k, e]) => !e.top && (e.kids.size >= 2 || KNOWN_NAMES.has(path.basename(k).toLowerCase())) && !exists(path.join(k, '.git')));
+  ok.sort((a, b) => b[1].kids.size - a[1].kids.size || b[1].n - a[1].n || a[0].length - b[0].length);
+  if (ok.length) return { path: ok[0][0], why: 'sessions', count: ok[0][1].kids.size };
+  const known = KNOWN.map((k) => path.join(h, k)).find((p) => exists(p));
+  return known ? { path: known, why: 'known' } : null;
+}
+
+/**
  * By folder (modelsiz): projesiz oturumlar açıldıkları klasöre göre. Her klasör bir proje adayı; çok oturumlu ya da git reposu olanlar önerilen (baştan işaretli).
  * Ev klasörü ve geçici klasörler proje olamaz: ayrı satırda sayıları (With Claude onları da gruplar).
  */

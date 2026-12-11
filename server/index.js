@@ -32,7 +32,7 @@ import { callTool, clientOf, findMemory, handleRpc, mcpGuard, mcpStats, memoryOn
 import { GRAPH_SYSTEM, cleanGraph, convParts, extractJson, graphInput } from './memory-graph.js';
 import { collectChatArtifacts, collectClaudeArtifacts, htmlTitle, mergeArtifacts } from './artifacts.js';
 import { memoryConnectionState, setMemoryConnection, setMemoryOptions, staleConnection } from './memory-connect.js';
-import { applyProjects, folderGroups, suggestProjects, undoProjects } from './organize.js';
+import { applyProjects, folderGroups, suggestHomeFolder, suggestProjects, undoProjects } from './organize.js';
 import { detectSetup, setupPrompt } from './setup.js';
 import { ASK_PROVIDERS, KEYWORDS_SYSTEM, SHARED_SYSTEM, askMemory, askPrompt, notesText, parseSearches, sharedPrompt } from './ask-memory.js';
 import { annotateRunning, assignProjects, canAutoPlace, dismissPlace, instructionHealth, placeOf, placesRepo, matchPath, ruleSuggestion, rulesContext, scanSessions, scanState, slug, unsortedPlaces, folderSuggestions } from './places.js';
@@ -483,10 +483,17 @@ app.get('/api/accounts/:id/login', wrap(async (req, res) => {
 }));
 
 // Ayarlar
+// Home folder önerisi (hoş geldin sihirbazı; ayar yokken): oturum klasörlerinden ya da bilinen klasörlerden, bkz. organize.js. 60 sn önbellekli
+let homeGuess = { at: 0, value: null };
+function workDirSuggest() {
+  if (Date.now() - homeGuess.at > 60_000) homeGuess = { at: Date.now(), value: suggestHomeFolder(sessionsRepo.list(5000).filter((s) => s.mode !== 'chat').map((s) => s.cwd)) };
+  return homeGuess.value;
+}
 function publicSettings() {
   const st = settingsRepo.all();
   return {
     work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null, telemetry: telemetryState(),
+    work_dir_suggest: st.work_dir ? null : workDirSuggest(),
     // Hoş geldin penceresi bir kez (telemetri notlu eski pencereyi görenler de görmüş sayılır)
     // Daha önce AI Office'te oturum açılmışsa (ADIN sürümünden geçiş, eski kurulum) pencere çıkmaz; dışarıdan bulunan oturumlar sayılmaz
     welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1' || !!db.prepare("SELECT 1 FROM sessions WHERE origin = 'office' LIMIT 1").get(),

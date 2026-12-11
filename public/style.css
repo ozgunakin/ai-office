@@ -4227,6 +4227,12 @@ html[data-theme="dark"] .ask-how-h { color: #67e8f9; }
 .rail-tabs button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
 .rail-tabs .n { font-size: 10.5px; font-weight: 700; color: var(--dim); }
 .rail-proj .war-logo { width: 22px; height: 22px; border-radius: 7px; font-size: 9px; }
+.rail-pjrow { position: relative; }
+.rail-pjrow .rail-proj { padding-right: 52px; }
+.rail-pjrow .rail-chev { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); }
+.rail-pjnew { width: 26px; height: 26px; min-height: 0; padding: 0; flex: none; color: var(--muted); }
+.rail-pjnew:hover { color: var(--text); background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
+.rail-pjrow .rail-pjnew { position: absolute; right: 22px; top: 50%; transform: translateY(-50%); }
 .rail-chev { flex: none; color: var(--dim); font-size: 15px; line-height: 1; }
 .rail-pill { flex: none; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
 .rail-pill.w { color: #b45309; background: rgba(217, 119, 6, 0.14); }
