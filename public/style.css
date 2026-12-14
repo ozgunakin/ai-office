@@ -1521,21 +1521,28 @@ details.arch .results { padding: 0 10px 10px; }
 .rail-item.on { background: var(--surface); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--line-soft); }
 .rail-item.on::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--text); }
 .rail-item.on .rail-text b { font-weight: 700; }
-.rail-new { width: 100%; justify-content: center; gap: 6px; margin-bottom: 14px; }
+.rail-new { width: 100%; justify-content: center; gap: 6px; margin: 10px 0 0; }
+.rail-new[hidden] { display: none; }
 .rail-item .prov-mark { flex: none; }
 .rail-text { display: grid; min-width: 0; flex: 1; gap: 1px; }
 .rail-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-text small { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Satırın projesi: projenin renginde etiket (nokta + ad); ad uzunsa kısalır, zaman hep tam görünür */
-.rail-pj { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 26px; height: 18px; padding: 0 8px 0 6px; border-radius: 999px;
-  background: color-mix(in srgb, var(--pc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--pc) 38%, transparent);
-  color: color-mix(in srgb, var(--pc) 78%, var(--text)); font-size: 11px; font-weight: 650; }
-.rail-pj i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pc); }
-.rail-pj > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rail-pj.none { flex: none; height: auto; padding: 0; border: 0; background: none; color: var(--dim); font-weight: 500; }
-/* Koyu temada koyu renkli projeler (lacivert vb.) zeminde kayboluyordu: yazı ve nokta açık tona çekilir */
-[data-theme="dark"] .rail-pj:not(.none) { background: color-mix(in srgb, var(--pc) 30%, transparent); border-color: color-mix(in srgb, var(--pc) 55%, rgba(255, 255, 255, 0.25)); color: color-mix(in srgb, var(--pc) 35%, var(--text)); }
-[data-theme="dark"] .rail-pj i { background: color-mix(in srgb, var(--pc) 60%, #fff); }
+/* Satırın projesi (C1): solda projenin baş harfli gradyan logosu, aracın logosu köşesinde; altta sade ad (üstüne gelince projenin
+   renginde). İkisi de tıklanınca sağ listede o proje açılır. Ad uzunsa kısalır, zaman hep tam görünür */
+.rail-plogo { position: relative; flex: none; width: 30px; height: 30px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff;
+  font: 800 11px/1 var(--font-ui); letter-spacing: -0.01em; background: linear-gradient(140deg, var(--pc), color-mix(in srgb, var(--pc) 58%, #000)); cursor: pointer; transition: transform 0.12s, box-shadow 0.12s; }
+.rail-plogo > span { transform: translate(-1px, -1px); } /* köşedeki araç logosu harfleri örtmesin */
+.rail-plogo:hover { transform: scale(1.06); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc) 30%, transparent); }
+.rail-plogo.none { background: var(--surface-2); color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); }
+.rail-plogo.none:hover { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 3px var(--line-soft); }
+.rail-item .rail-plogo .prov-mark { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; border-radius: 5px; font-size: 8px; box-shadow: 0 0 0 2px var(--bg); }
+.rail-item:hover .rail-plogo .prov-mark { box-shadow: 0 0 0 2px var(--surface-2); }
+.rail-item.on .rail-plogo .prov-mark { box-shadow: 0 0 0 2px var(--surface); }
+.rail-pj { flex: 0 1 auto; min-width: 22px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); cursor: pointer; }
+.rail-pj:hover { color: color-mix(in srgb, var(--pc), var(--text) 25%); text-decoration: underline; text-underline-offset: 2px; }
+.rail-pj.none { flex: none; color: var(--dim); }
+.rail-pj.none:hover { color: var(--text); }
+.rail-text small .rail-pj + * { margin-left: auto; } /* durum ve zaman sağa yaslı: her satırda aynı hizada */
 .rail-text small > * { flex-shrink: 0; }
 .rail-text small > .rail-pj:not(.none) { flex-shrink: 1; }
 .rail-item kbd { flex: none; font: 600 10.5px var(--font-mono); color: var(--dim); border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 4px; }

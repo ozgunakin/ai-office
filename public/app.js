@@ -389,6 +389,7 @@ function backToMockup() {
 const NAV = [
   { id: 'home', label: 'Home', icon: 'home' }, // Office kaldırıldı (2026-10-25); Home = eski Overview
   { id: 'war', label: 'War Room', icon: 'radar' }, // Slack gibi: solda kanallar (Live, All sessions, projeler), sağda bizim sayfalarımız (2026-12-02)
+  { id: 'session', label: 'Session', icon: 'session' }, // en son açılan oturumun sayfası (lastSessionId; yoksa New session) (2026-12-14)
   { id: 'plan', label: 'Plan', icon: 'todo' }, // To-do · Later · Scheduled tek sayfada (2026-12-01)
   { id: 'grid', label: 'Grid', icon: 'panes' },
   { id: 'memory', label: 'Memory', icon: 'layers' },
@@ -406,7 +407,7 @@ function renderNav() {
   document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
   syncBarColor();
   syncNavRail();
-  const cur = state.war ? 'war' : state.route === 'project' ? 'projects' : state.route === 'session' ? 'warroom' : state.route; // Chat menüden kalktı (2026-12-01): oturumdayken My Sessions seçili
+  const cur = state.route === 'session' ? 'session' : state.war ? 'war' : state.route === 'project' ? 'projects' : state.route; // oturumdayken menüde Session seçili (2026-12-14)
   const w = waitingCount();
   // Açık eklentiler Add-ons'un hemen altında (kişi kartından menüden kaldırabilir)
   const addons = addonList().filter((a) => addonInMenu(a.id)).map((a, i, all) => ({ id: a.id, label: a.name, addon: a, last: i === all.length - 1 }));
@@ -1112,22 +1113,28 @@ function railState(s) {
   if (isUnread(s)) return ['unread', 'New reply'];
   return ['', ago(s.updated_at)];
 }
-/** Listenin üstü (bir kez çizilir; yazarken liste yenilense de kutu kaybolmaz): New session ve arama (oturum ya da proje adı) */
+/** Listenin üstü (bir kez çizilir; yazarken liste yenilense de kutu kaybolmaz): sekmeler, New session (sadece Recent'te; Projects'te
+ *  her projenin + düğmesi var), arama (oturum ya da proje adı) */
 function railTop() {
-  return `<button class="btn sm rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
-    <div class="rail-tabs" id="rail-tabs" role="tablist"></div>
+  return `<div class="rail-tabs" id="rail-tabs" role="tablist"></div>
+    <button class="btn sm rail-new" id="rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
     <label class="rail-find">${icon('search', 'sm')}<input id="rail-q" type="search" placeholder="Search sessions or projects" value="${esc(state.railQ || '')}" aria-label="Search sessions or projects" autocomplete="off"></label>
     <div id="rail-list"></div>`;
 }
-/** Sağ listedeki oturum satırı; altta proje (projenin renginde etiket; projesizse soluk "No project"), sonra durum ve zaman.
+/** Sağ listedeki oturum satırı (taslak aioffice-rail-tags3 → C1, 2026-12-14): solda projenin baş harfli logosu, aracın logosu köşesinde;
+ *  altta sade proje adı, sağda durum ve zaman. Logoya ya da ada tıklayınca oturum açılmaz, liste Projects sekmesinde o projeye geçer
+ *  (railpj dinleyicisi); projesizde kesikli kutu ve "No project". Aynı projedeki paralel oturumlar toplanmaz, her satırda logo.
  *  Açıldığı uygulama yazılmaz (proje adı sanılıyordu; kullanıcı istemedi), Details'ta "Started in" var.
- *  noProj: projenin içindeki listede proje tekrar yazılmaz. Dikkat: .map((x) => railRow(x)) sıra numarasını noProj diye geçirir, hep (s) => railRow(s) */
+ *  noProj: projenin içindeki listede proje tekrar yazılmaz, solda sadece aracın logosu. Dikkat: .map((x) => railRow(x)) sıra numarasını noProj diye geçirir, hep (s) => railRow(s) */
 function railRow(s, noProj = false) {
   const [cls, label] = railState(s);
   const p = noProj ? null : project(s.project_id);
-  const pj = noProj ? '' : p ? `<span class="rail-pj" style="--pc:${p.color}"><i></i><span>${esc(p.name)}</span></span>` : '<span class="rail-pj none">No project</span>';
+  const key = p ? esc(p.id) : '__none', tip = p ? `Show ${esc(p.name)}` : 'Show sessions without a project', pc = p ? ` style="--pc:${p.color}"` : '';
+  const lead = noProj ? provMark(s.provider)
+    : `<span class="rail-plogo${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}><span>${p ? esc(pjIni(p)) : '—'}</span>${provMark(s.provider)}</span>`;
+  const pj = noProj ? '' : `<span class="rail-pj${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}>${p ? esc(p.name) : 'No project'}</span>`;
   return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}${p ? ` · ${esc(p.name)}` : ''}" style="--pc:${p ? p.color : 'var(--dim)'}">
-      ${provMark(s.provider)}<span class="rail-text"><b>${esc(s.title)}</b><small>${pj}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}<span class="rail-when">${esc(label)}</span></small></span></button>`;
+      ${lead}<span class="rail-text"><b>${esc(s.title)}</b><small>${pj}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}<span class="rail-when">${esc(label)}</span></small></span></button>`;
 }
 const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
 function railTabs() {
@@ -1188,9 +1195,18 @@ function stripBody() {
 }
 function paintRail() {
   if (state.route !== 'session') return;
-  const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-tabs').innerHTML = railTabs(); $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
+  const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-tabs').innerHTML = railTabs(); $('#rail-new').hidden = state.railTab !== 'recent'; $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
   const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
 }
+/** Satırdaki proje etiketi: oturum açılmaz, sağ liste Projects sekmesinde o projenin oturumlarına geçer (arama temizlenir) */
+document.addEventListener('click', (e) => {
+  const tag = e.target.closest?.('#rail [data-railpj]'); if (!tag) return;
+  e.preventDefault(); e.stopPropagation();
+  state.railTab = 'projects'; store.set('aio-rail-tab', 'projects');
+  state.railProj = tag.dataset.railpj; state.railQ = '';
+  const q = $('#rail-q'); if (q) q.value = '';
+  paintRail(); $('#rail').scrollTop = 0;
+}, true);
 function switchSession(id) {
   if (!id || id === state.sessionId) return;
   const ta = $('#composer-text');
