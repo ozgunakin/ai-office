@@ -4049,25 +4049,20 @@ html[data-theme="dark"] .hm-aurora { opacity: 0.8; }
 @media (max-width: 1100px) { .wb-cols { grid-template-columns: repeat(4, minmax(240px, 1fr)); overflow-x: auto; padding-bottom: 6px; } }
 @media (max-width: 860px) { .wr-warboard { padding: 8px; border-radius: 14px; } .wb-cols { grid-template-columns: repeat(4, 82%); scroll-snap-type: x mandatory; } .wb-col { scroll-snap-align: start; } }
 .wr-boardmode .wr-groupbtn { display: none; } /* panoda sütunlar durum; projeye göre gruplama yok */
-/* ---------- War Room kabuğu (Slack gibi): solda kanallar, sağda My Sessions ya da proje sayfası ---------- */
+/* ---------- Workspace (eski War Room, 2026-12-14): sol sütun yok; sekmeler sayfanın başlığında, araç satırının üstünde ---------- */
 .war-shell { min-height: 100%; }
 .war-shell .war-main > .wr { border-left: 0; min-height: 100%; background: transparent; }
-.war-shell .wr-side .wr-pj-nav { gap: 1px; }
 .war-logo { width: 20px; height: 20px; border-radius: 6px; font-size: 8px; box-shadow: none; flex: none; }
-.war-shell .wr-pj-item .ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.war-shell .wr-pj-item > .svg { width: 16px; height: 16px; margin: 0 2px; }
-html[data-theme="light"] .war-shell .wr-side { background: var(--surface); }
-.war-shell .wr-projpage .wr-head > .btn:first-child { display: none; } /* War Room içinde geri düğmesi yok: projeler soldaki kanallarda */
+.wr-head > .ws-tabs { order: 2; flex: 1 1 100%; margin: -4px -20px 0; padding: 0 20px; }
+.wr-head > .ws-tabs ~ .wr-tools { order: 3; }
+.ws-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+.ws-tabs em { font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--dim); }
+.ws-tabs .needs-badge { margin: 0; }
 @media (max-width: 860px) {
-  /* Telefonda kanal şeridi yok: başlıktaki ada (▾) ya da War Room sekmesine yeniden dokununca kanallar alttan açılır (sheetWarChannels) */
-  .war-shell #wr-nav { display: none; }
-  .war-shell .war-main .wr-head .wr-brand { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  .war-shell .war-main .wr-head .wr-brand h1::after { content: ""; display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-3px) rotate(45deg); opacity: 0.55; }
+  .wr-head > .ws-tabs { margin: -2px -12px 0; padding: 0 12px; }
   .war-shell .pj-ren-btn { display: none; }
   .war-shell .wr-projpage .pj-tabs { order: 2; } /* sekmeler başlığın altında (başlık order: 1 alıyor, sekmeler üste çıkıyordu) */
 }
-/* Kanal penceresi (telefon): solda sütundaki liste, dikey ve parmağa göre */
-.war-ch-sheet .wr-pj-nav { position: static; max-height: none; overflow: visible; flex-direction: column; gap: 2px; padding: 0; border: 0; border-radius: 0; background: none; }
 .war-ch-sheet .wr-pj-title { display: flex; align-items: center; gap: 2px; margin: 14px 4px 4px; }
 .war-ch-sheet .wr-newproj { margin-left: auto; }
 .war-ch-sheet .ch-edit-btn { display: none; }
@@ -4686,6 +4681,13 @@ html:not(.nav-rail) .nav-btn.nav-addon.nav-addon-last::before { bottom: 50%; }
 html:not(.nav-rail) .nav-btn.nav-addon::after { content: ""; position: absolute; left: -9px; top: 50%; width: 7px; height: 1.5px; background: var(--line); border-radius: 1px; }
 html:not(.nav-rail) .nav-btn.nav-addon > .svg { width: 16px; height: 16px; }
 html.nav-rail .nav-btn.nav-addon::before { content: ""; position: absolute; left: -9px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: color-mix(in srgb, #14b8a6 55%, transparent); }
+/* Add-ons'un yanında aç/kapa işareti (2026-12-14): kapalıyken altındaki eklentiler gizli, açık olan sayfa yine görünür; dar menüde işaret yok, eklentiler hep görünür */
+.nav-fold { margin-left: auto; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; flex: none; color: var(--dim); cursor: pointer; }
+.nav-fold:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+.nav-fold::before { content: ""; width: 6px; height: 6px; margin-top: -3px; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: rotate(45deg); transition: transform 0.15s, margin 0.15s; }
+.nav-addons-closed .nav-fold::before { margin: 0 0 0 -3px; transform: rotate(-45deg); }
+html.nav-rail .nav-fold { display: none; }
+html:not(.nav-rail) #nav-items.nav-addons-closed .nav-btn.nav-addon:not(.active) { display: none; }
 .addon-src-hint code { white-space: nowrap; }
 /* Add another source penceresi */
 .ao-sheet .ao-add:not(.big) { border-top: 0; margin-top: 0; padding-top: 0; max-width: none; }

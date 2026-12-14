@@ -388,10 +388,9 @@ function backToMockup() {
 // ---------- Menü ----------
 const NAV = [
   { id: 'home', label: 'Home', icon: 'home' }, // Office kaldırıldı (2026-10-25); Home = eski Overview
-  { id: 'war', label: 'War Room', icon: 'radar' }, // Slack gibi: solda kanallar (Live, All sessions, projeler), sağda bizim sayfalarımız (2026-12-02)
+  { id: 'war', label: 'Workspace', icon: 'panes' }, // eski War Room (2026-12-14): sekmeler Projects · Sessions · Archived, sol kanal sütunu ve Live yok
   { id: 'session', label: 'Session', icon: 'session' }, // en son açılan oturumun sayfası (lastSessionId; yoksa New session) (2026-12-14)
   { id: 'plan', label: 'Plan', icon: 'todo' }, // To-do · Later · Scheduled tek sayfada (2026-12-01)
-  { id: 'grid', label: 'Grid', icon: 'panes' },
   { id: 'memory', label: 'Memory', icon: 'layers' },
   { id: 'artifacts', label: 'Artifacts', icon: 'artifact' }, // oturumların ürettiği sayfalar: claude.ai'de yayınlananlar ve yerel HTML (2026-12-01)
   { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
@@ -400,6 +399,13 @@ const NAV = [
   { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
   { id: 'guide', label: 'Guide', icon: 'book' }, // nasıl kullanılır (2026-11-29: menüye geldi, eskiden sadece Get started'dan açılıyordu)
 ]; // Rules (henüz yok) menüde değil (kullanıcı kararı 2026-10-27). To-do artık Plan'ın bir sütunu; Home'daki To-do düğmesi ve T ile ekleme duruyor.
+state.navAddons = store.get('aio-nav-addons') !== '0';
+document.addEventListener('click', (e) => {
+  const f = e.target.closest?.('[data-navfold]'); if (!f) return;
+  e.preventDefault(); e.stopPropagation();
+  state.navAddons = !state.navAddons; store.set('aio-nav-addons', state.navAddons ? '1' : '0'); renderNav();
+}, true);
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-navfold]')) { e.preventDefault(); e.stopPropagation(); e.target.click(); } }, true);
 function waitingCount() {
   return (state.data?.sessions || []).filter(isWaiting).length;
 }
@@ -412,13 +418,16 @@ function renderNav() {
   // Açık eklentiler Add-ons'un hemen altında (kişi kartından menüden kaldırabilir)
   const addons = addonList().filter((a) => addonInMenu(a.id)).map((a, i, all) => ({ id: a.id, label: a.name, addon: a, last: i === all.length - 1 }));
   const items = NAV.flatMap((n) => (n.id === 'addons' ? [n, ...addons] : [n]));
+  // Add-ons'un altındaki eklentiler açılır kapanır (cihazda aio-nav-addons); kapalıyken sadece açık olan sayfa görünür. Dar menüde hep görünür (CSS).
+  const fold = addons.length ? `<span class="nav-fold" role="button" tabindex="0" data-navfold aria-expanded="${state.navAddons}" aria-label="${state.navAddons ? 'Hide' : 'Show'} add-ons" data-tip="${state.navAddons ? 'Hide' : 'Show'} add-ons"></span>` : '';
+  $('#nav-items').classList.toggle('nav-addons-closed', !state.navAddons);
   $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
-    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}</span>${n.id === 'warroom' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}</a>`).join('');
-  // Telefon: Home · War Room · + · Plan · More (Search, Settings More'da). Bekleyen sayısı War Room'da.
+    : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}</span>${n.id === 'war' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}${n.id === 'addons' ? fold : ''}</a>`).join('');
+  // Telefon: Home · Workspace · + · Plan · More (Search, Settings More'da). Bekleyen sayısı War Room'da.
   const tabs = [
     { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
-    { id: 'war', label: 'War Room', icon: 'radar', badge: w, on: cur === 'war', act: cur === 'war' ? 'war-ch' : '' }, // War Room'dayken yeniden dokununca kanallar
+    { id: 'war', label: 'Workspace', icon: 'panes', badge: w, on: cur === 'war' },
     { fab: true },
     { id: 'plan', label: 'Plan', icon: 'todo', on: cur === 'plan' },
     { act: 'more', label: 'More', icon: 'menu', on: ['projects', 'memory', 'skills', 'addons', 'guide', 'connections'].includes(cur) || isAddon(cur) },
@@ -437,9 +446,9 @@ function go(route, opts = {}) {
   if (route === 'sessions') { state.wrProj = 'list'; store.set('aio-wr-sel', 'list'); route = 'warroom'; } // eski adres: War Room → All sessions
   // War Room: My Sessions ve proje sayfası soldaki kanal listesiyle (state.war). #war → Live panosu. Başka sayfaya geçince çıkılır;
   // oturum ve karşılaştırma sayfası War Room'dan açılınca geri dönüş yine War Room'a. My Sessions'a menüden gelince pano görünümü List'e döner.
-  if (route === 'war') { state.war = true; state.wrProj = 'board'; route = 'warroom'; }
+  if (route === 'war') { state.war = true; route = 'projects'; } // Workspace menüden: Projects sekmesi (Live kalktı, 2026-12-14)
   else if (route === 'war-archived') { state.war = true; state.wrProj = 'archived'; route = 'warroom'; }
-  else if (route === 'war-all') { state.war = true; if (state.wrProj === 'board') state.wrProj = 'list'; route = 'warroom'; } // War Room → All sessions (geri tuşu için ayrı adres)
+  else if (route === 'war-all') { state.war = true; if (['board', 'archived'].includes(state.wrProj)) state.wrProj = 'list'; route = 'warroom'; } // War Room → All sessions (geri tuşu için ayrı adres)
   // My Sessions ve My Projects menüde yok (2026-12-02): oturum listesi, proje kartları ve proje sayfası hep War Room'un içinde
   else if (opts.war || ['warroom', 'projects', 'project'].includes(route)) state.war = true;
   else if (route === 'war-projects') { state.war = true; route = 'projects'; } // War Room → Projects: My Projects kartları kanal listesiyle
@@ -461,7 +470,7 @@ function go(route, opts = {}) {
   state.route = route;
   if (opts.session) state.sessionId = opts.session;
   if (opts.compare) state.compareId = opts.compare;
-  const hash = route === 'session' ? `#session-${state.sessionId}` : route === 'project' ? `#project-${state.projectId}` : route === 'compare' ? `#compare-${state.compareId}` : route === 'projects' && state.war ? '#war-projects' : route === 'warroom' && state.war ? (state.wrProj === 'board' ? '#war' : state.wrProj === 'archived' ? '#war-archived' : '#war-all') : `#${route}`;
+  const hash = route === 'session' ? `#session-${state.sessionId}` : route === 'project' ? `#project-${state.projectId}` : route === 'compare' ? `#compare-${state.compareId}` : route === 'projects' && state.war ? '#war-projects' : route === 'warroom' && state.war ? (state.wrProj === 'archived' ? '#war-archived' : '#war-all') : `#${route}`;
   // Sayfa değişimi tarayıcı geçmişine eklenir: telefonda kenardan kaydırarak (ve tarayıcının geri düğmesiyle) geri gidilir.
   // İlk açılış ve geri/ileri hareketinin kendisi geçmişe yazmaz; gömülü bölme hiç yazmaz.
   if (location.hash !== hash) {
@@ -1604,7 +1613,7 @@ function wrHeadBtns() {
   const org = (state.data?.sessions || []).filter((s) => !s.project_id && !s.archived).length;
   const arch = state.wrProj === 'archived';
   return `${org ? `<button class="btn sm org-btn hide-mobile" type="button" data-act="organize" title="Claude suggests projects for sessions that are not in one; nothing changes until you apply">${icon('spark', 'sm')}Organize ${org} unfiled</button>` : ''}
-    <button class="btn sm icon ghost wr-hb${arch ? ' on' : ''}" type="button" data-wrproj="${arch ? 'list' : 'archived'}" aria-pressed="${arch}" title="${arch ? 'Back to sessions' : `Archived sessions (${n}); still in search`}" aria-label="Archived sessions">${icon('archive', 'sm')}</button>
+    ${state.war ? '' : `<button class="btn sm icon ghost wr-hb${arch ? ' on' : ''}" type="button" data-wrproj="${arch ? 'list' : 'archived'}" aria-pressed="${arch}" title="${arch ? 'Back to sessions' : `Archived sessions (${n}); still in search`}" aria-label="Archived sessions">${icon('archive', 'sm')}</button>`}
     <button class="btn sm icon ghost wr-hb wr-fsb hide-mobile" type="button" data-wrfull title="Full screen" aria-label="Full screen"><span class="wr-fs-on">${icon('expand', 'sm')}</span><span class="wr-fs-off">${icon('minimize', 'sm')}</span></button>`;
 }
 /** Group by project: her proje ayrı bölüm (List'te de, Cards'ta da) */
@@ -1738,11 +1747,12 @@ function viewProjects() {
   const n = (state.data?.projects || []).length, aps = state.data?.archivedProjects || [];
   return `<div class="wr navy wr-projects">
     <header class="wr-head">
-      <div class="wr-brand"><span class="wr-mark">${icon('folder')}</span><div><h1>Projects</h1><small>${n} ${n === 1 ? 'project' : 'projects'}</small></div></div>
+      ${state.war ? wsBrand() : `<div class="wr-brand"><span class="wr-mark">${icon('folder')}</span><div><h1>Projects</h1><small>${n} ${n === 1 ? 'project' : 'projects'}</small></div></div>`}
       <span class="wr-acts">
         ${(() => { const org = (state.data?.sessions || []).filter((s) => !s.project_id && !s.archived).length; return org ? `<button class="btn sm org-btn hide-mobile" type="button" data-act="organize" title="Claude suggests projects for sessions that are not in one; nothing changes until you apply">${icon('spark', 'sm')}Organize ${org} unfiled</button>` : ''; })()}
         <button class="btn sm wr-new wr-new-s" type="button" data-act="new-project" title="New project">${icon('plus', 'sm')}<span>New project</span></button>
       </span>
+      ${state.war ? wsTabs() : ''}
       <div class="wr-tools"><input class="input wr-search" id="pj-q" type="search" placeholder="Find a project…" value="${esc(state.pjQ)}" autocomplete="off" aria-label="Find a project"><span class="wr-count">Drag a card to reorder</span></div>
     </header>
     <div class="wr-board">
@@ -1832,7 +1842,7 @@ function viewProject() {
       <button class="btn sm icon ghost" type="button" data-act="delete-project-ask" data-id="${p.id}" data-tip="Delete project: its sessions, folders and files stay" aria-label="Delete project">${icon('trash', 'sm')}</button>` : '';
   return `<div class="wr navy wr-projpage" style="--pc:${pp ? pp.color : 'var(--dim)'}">
     <header class="wr-head">
-      <button class="btn sm icon ghost" type="button" data-go="projects" aria-label="My Projects" title="My Projects">${icon('back')}</button>
+      <button class="btn sm icon ghost" type="button" data-go="projects" aria-label="All projects" data-tip="All projects">${icon('back')}</button>
       <div class="wr-brand"><span class="pjb-logo pj-hlogo">${esc(pp ? pp.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toLocaleUpperCase('tr') : '—')}</span><div><h1>${p ? `<span class="pj-name" data-pjren="${p.id}" data-tip="Click to rename">${esc(p.name)}</span><button class="btn sm icon ghost pj-ren-btn" type="button" data-pjren="${p.id}" aria-label="Rename" data-tip="Rename">${icon('pencil', 'sm')}</button>` : pp ? esc(pp.name) : 'No project'}</h1>
         <small>${dir ? `<span class="mono" title="${esc(dir)}">${esc(home(dir))}</span>` : none ? 'Sessions without a project' : 'No folder yet'} · ${wrSummary(active)}</small></div></div>
       <span class="wr-acts">${openIn}${p && dir ? runMenuBtn(p.id) : ''}${more}
@@ -2305,11 +2315,12 @@ function viewWarRoom() {
   const board = wrBoard(); // önce pano: seçili görünümü doğrular
   return `<div class="wr navy wr-sessions${state.wrProj === 'list' ? ' wr-listmode' : ''}${state.wrProj === 'board' ? ' wr-boardmode' : ''}">
     <header class="wr-head">
-      <div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>${state.war ? ({ board: 'Live', archived: 'Archived' }[state.wrProj] || 'All sessions') : 'My Sessions'}</h1><small id="wr-sum">${wrSummary(all)}</small></div></div>
+      ${state.war ? wsBrand() : `<div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>My Sessions</h1><small id="wr-sum">${wrSummary(all)}</small></div></div>`}
       <span class="wr-acts">
         ${wrHeadBtns()}
         <button class="btn sm wr-new wr-new-s" type="button" data-act="new-task" title="New session">${icon('plus', 'sm')}<span>New session</span></button>
       </span>
+      ${state.war ? wsTabs() : ''}
       <div class="wr-tools">
         <input class="input wr-search" id="wr-q" type="search" placeholder="Search sessions…" title="Searches titles, messages and commands" value="${esc(state.wrQ)}" autocomplete="off" aria-label="Search sessions">
         ${wrPfSelect()}${wrStatusSelect()}${wrProvSelect()}${wrFromSelect()}
@@ -2572,7 +2583,7 @@ state.planSchAll = false;
 /** Coming up: bugünden 7 gün; bugün çalışmış olan ✓ (ya da hata), sıradakiler saatiyle. Görevlerin tam listesi (düzenle, durdur, sil) "Manage" altında. */
 function planUp() {
   const head = `<div class="plan-ch"><span class="hm-ico" style="--c:#0284c7">${icon('timer', 'sm')}</span><h2>Coming up</h2><span class="n" id="plan-n-sched">${planN('sched')}</span><small class="hide-mobile">· scheduled tasks · runs by itself on this Mac</small><span class="spacer"></span>${state.schedules?.length ? `<button class="btn sm ghost" type="button" data-planschall>${state.planSchAll ? 'Show the week' : `Manage ${state.schedules.length} ${state.schedules.length === 1 ? 'task' : 'tasks'}`}</button>` : ''}<button class="btn sm primary" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>
-    <p class="plan-sub">A scheduled task opens a normal session at the time you pick, with the same account, model and permissions every time. Each run shows up in War Room marked ${icon('timer', 'sm')}.</p>`;
+    <p class="plan-sub">A scheduled task opens a normal session at the time you pick, with the same account, model and permissions every time. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p>`;
   if (!state.schedules) return `${head}<div class="plan-body"><div class="dim">${state.schErr ? esc(state.schErr) : 'Loading…'}</div></div>`;
   if (!state.schedules.length) return `${head}<div class="plan-tpl">${SCH_TEMPLATES.map((t, i) => `<div class="plan-tp"><b>${esc(t.when)}</b><span>“${esc(t.prompt)}”</span><button class="btn sm" type="button" data-schtpl="${i}">Use this</button></div>`).join('')}</div>`;
   if (state.planSchAll) return `${head}<div class="plan-body" id="sch-list">${schList()}</div>`;
@@ -4341,7 +4352,7 @@ function sheetEditSession(sid) {
     <div class="sheet-foot"><button class="btn ghost" type="button" data-act="edit-pin" data-sid="${sid}">${icon(s.pinned ? 'star-fill' : 'star', 'sm')}${s.pinned ? 'Unpin' : 'Pin'}</button><button class="btn ghost" type="button" data-act="edit-archive" data-sid="${sid}">${icon('archive', 'sm')}${s.projArchived ? 'Unarchive project' : s.archived ? 'Unarchive' : 'Archive'}</button><span class="spacer"></span><button class="btn" type="button" data-close>Done</button></div>`);
 }
 
-const ARCHIVED_MSG = 'Archived. Find it in War Room → Archived.';
+const ARCHIVED_MSG = 'Archived. Find it in Workspace → Archived.';
 /** Sabitleme/arşiv/proje değişince: sunucudan tazele, kaydırma yerini koru. */
 async function afterFlagChange() {
   const y = $('#view')?.scrollTop || 0;
@@ -4734,7 +4745,7 @@ async function saveWorkDir(value) {
 // ---------- Guide (2026-11-30): canlı başlangıç adımları, "How do I…?" (Show me ile ilgili ekrana), çizimli ekran kartları, What's new, kısayollar; arama hepsini süzer ----------
 const GUIDE_HOW = [
   { q: 'Start something without opening a window', a: 'Type the task in the box on <b>Home</b>, pick the model and folder, press <kbd>⌘</kbd><kbd>↵</kbd>.', go: 'home', k: 'new task home start composer' },
-  { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Devices → Connect a device</b>). <b>War Room</b> shows Allow / Deny on every session that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
+  { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Devices → Connect a device</b>). <b>Home</b> and <b>Workspace → Sessions</b> show Allow / Deny on every session that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
   { q: 'Find something I worked on before', a: 'Press <b>Shared memory</b>: ask in plain words, or switch to <b>Search conversations</b>. <kbd>⌘K</kbd> searches session titles.', askmem: 'all', k: 'find search past earlier memory ask conversation' },
   { q: 'Let Claude Code and Codex remember my past work', a: 'Turn on <b>Shared memory</b>. Sessions anywhere on this Mac can then search your notes and past conversations.', act: 'mem-search', btn: 'Shared memory', k: 'shared memory mcp remember codex claude code' },
   { q: 'See what I have been working on', a: '<b>Memory → Memory Graph</b> maps your work into areas, systems, decisions and open work, each with its source.', act: 'guide-graph', k: 'graph map knowledge memory overview' },
@@ -4752,17 +4763,18 @@ const GUIDE_HOW = [
 ];
 const GUIDE_SCREENS = [
   { icon: 'home', t: 'Home', go: 'home', art: 'home', d: 'What needs you, what is running, your projects and to-dos, and a box to start the next task.' },
-  { icon: 'radar', t: 'War Room', go: 'war', art: 'warroom', d: 'Live: what needs you next, with its buttons; what is running and what just replied. On the left, all sessions, archived ones and every project. <kbd>N</kbd> brings the next one waiting.' },
-  { icon: 'folder', t: 'Projects', go: 'projects', art: 'projects', d: 'In War Room: every project as a card, and each project on its own page with its sessions, folder, memory, Later list, scheduled tasks and artifacts.' },
+  { icon: 'panes', t: 'Workspace', go: 'war-all', art: 'warroom', d: 'Every session in one list, the ones that need you on top with their buttons. Tabs for Projects, Sessions and Archived. <kbd>N</kbd> opens the next one waiting.' },
+  { icon: 'folder', t: 'Projects', go: 'projects', art: 'projects', d: 'In Workspace: every project as a card, and each project on its own page with its sessions, folder, memory, Later list, scheduled tasks and artifacts.' },
   { icon: 'todo', t: 'Plan', go: 'plan', art: 'plan', d: 'What comes next, before it becomes a session: your to-dos, what agents left for later, and tasks that run on a schedule.' },
   { icon: 'session', t: 'Chat', go: 'session', art: 'chat', d: 'One session: messages, approvals, changes, previews and the tools around it.' },
-  { icon: 'panes', t: 'Grid', go: 'grid', art: 'grid', d: 'Watch and drive up to four sessions side by side.' },
+  { icon: 'panes', t: 'Grid', go: 'grid', art: 'grid', d: 'Watch and drive up to four sessions side by side. Open it from the Grid button in a session’s header.' },
   { icon: 'layers', t: 'Memory', go: 'memory', art: 'memory', d: 'Your assistants’ notes per project (Memory Files) and a map of your work (Memory Graph).' },
   { icon: 'bolt', t: 'Skills', go: 'skills', art: 'skills', d: 'The skills your AI tools can use, read from their own folders; turn one on for another tool.' },
   { icon: 'artifact', t: 'Artifacts', go: 'artifacts', art: 'artifacts', d: 'Pages your sessions made: published to claude.ai, or written as HTML in your folders.' },
   { icon: 'puzzle', t: 'Add-ons', go: 'addons', art: 'addons', d: 'Pages your team writes, from your own repository; pin them to the menu.' },
 ];
 const GUIDE_NEW = [
+  ['Workspace', 'War Room is now Workspace: Projects, Sessions and Archived as tabs, the sessions that need you on top. Session in the menu opens your last session; Grid opens from a session’s header.'],
   ['Add-ons', 'Your team’s own pages, loaded from your repository; pin the ones you use to the menu.'],
   ['Skills', 'Turn a skill on for every AI tool you use, not just the one it was written for.'],
   ['Artifacts', 'Every page your sessions published or wrote, in one place.'],
@@ -6013,7 +6025,6 @@ document.addEventListener('click', async (e) => {
     case 'search': closeSheet(); openAllSessions({ focus: true }); break;
     case 'filter-proj': state.projFilter = d.id; openAllSessions(); $('#view').scrollTop = 0; break;
     case 'more': sheetMore(); break;
-    case 'war-ch': sheetWarChannels(); break;
     case 'todo-quick': sheetTodo(); break;
     case 'todo-all': openTodoAll(); break;
     case 'todo-list': if (matchMedia('(max-width: 860px)').matches) openTodoAll(); else sheetTodoList(); break;
@@ -8997,7 +9008,7 @@ function schView() {
 }
 function schList() {
   if (!state.schedules) return state.schErr ? `<p class="wr-empty">${esc(state.schErr)}</p>` : '<div class="dim">Loading…</div>';
-  if (!state.schedules.length) return `<div class="sch-empty"><p>Nothing scheduled yet.</p><p class="dim">A scheduled task opens a normal session at the time you pick, with the account, model and permissions you choose: a morning summary of failed pipelines, a weekly cost check. Each run shows up in War Room marked ${icon('timer', 'sm')}.</p><button class="btn sm" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
+  if (!state.schedules.length) return `<div class="sch-empty"><p>Nothing scheduled yet.</p><p class="dim">A scheduled task opens a normal session at the time you pick, with the account, model and permissions you choose: a morning summary of failed pipelines, a weekly cost check. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p><button class="btn sm" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
   // Model adları hesabın model listesinden; yüklenmemişse bir kez yüklenip liste yeniden çizilir
   for (const id of new Set(state.schedules.map((x) => x.account_id))) if (acct(id) && !state.models?.[id]) getModels(id).then(() => paintSchedules());
   return `<div class="sch-rows">${state.schedules.map(schRow).join('')}</div><p class="sch-foot dim">Each run is a normal session in War Room, marked ${icon('timer', 'sm')}. If the Mac is asleep or AI Office is off at that time, the task follows its own rule when it comes back.</p>`;
@@ -9373,7 +9384,7 @@ function viewCompare() {
   const g = state.cmp?.id === state.compareId ? state.cmp.group : null;
   if (!ms.length) {
     if (g?.chosen) return shell('Compare', `<div class="cmp-empty">You continued with one of the answers.<button class="btn sm" type="button" data-cmpfull="${g.chosen}">Open it</button></div>`);
-    return shell('Compare', `<div class="cmp-empty">${state.cmp ? 'All answers are archived. Find them in War Room → Archived.' : 'Loading…'}</div>`);
+    return shell('Compare', `<div class="cmp-empty">${state.cmp ? 'All answers are archived. Find them in Workspace → Archived.' : 'Loading…'}</div>`);
   }
   state.cmpTab = Math.min(state.cmpTab, ms.length - 1);
   return `<div class="grid-page wr navy wr-gridpage cmp-page">
@@ -9594,67 +9605,34 @@ function pjRename(pid) {
 
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-pjsesview]'); if (!b) return; state.pjSesView = b.dataset.pjsesview; store.set('aio-pj-ses-view', state.pjSesView); render(); });
 
-// ---------- War Room (#war): Slack gibi solda kanallar, sağda My Sessions (Live panosu ya da liste/kartlar) ya da proje sayfası ----------
-/** War Room kanalları (Live, All sessions, Archived, Projects): solda sütunda; telefonda başlığa dokununca alttan açılan pencerede (sheetWarChannels) */
-function warNavHTML() {
-  const all = wrSessions(), keys = wrProjectKeys();
-  const sel = state.route === 'project' ? state.projectId : state.route === 'projects' ? 'projects' : state.wrProj === 'board' ? 'live' : state.wrProj === 'archived' ? 'archived' : 'all';
-  const nArch = (state.data?.sessions || []).filter((s) => s.archived).length + (state.data?.archivedProjects || []).length;
-  // Projects başlığındaki kalem: sürükle-bırak ya da oklarla sıra, yerinde ad, arşiv, silme (sıra My Projects ve Home ile ortak)
-  const real = keys.filter((k) => k !== '__none');
-  const editRows = real.map((k, i) => { const p = project(k); return `<div class="ch-edit wr-pj-edit" draggable="true" data-wrdrag="${k}">
-      <span class="ch-grip" aria-hidden="true">⋮⋮</span>${pjLogo(p, 'war-logo')}
-      <input class="input ch-rename" value="${esc(p.name)}" data-rename="${k}" maxlength="60" aria-label="Project name">
-      <button class="btn sm icon ghost" type="button" data-wrpmove="-1" data-pid="${k}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
-      <button class="btn sm icon ghost" type="button" data-wrpmove="1" data-pid="${k}" ${i === real.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
-      <button class="btn sm icon ghost" type="button" data-wrparch="${k}" aria-label="Archive ${esc(p.name)}" data-tip="Archive (comes back when a new session starts there)">${icon('archive', 'sm')}</button>
-      <button class="btn sm icon ghost wr-pdel" type="button" data-wrpdel="${k}" aria-label="Delete ${esc(p.name)}" data-tip="Delete (its sessions and files stay)">${icon('trash', 'sm')}</button></div>`; }).join('');
-  const badges = (ss, plain) => {
-    if (plain) return `<em>${ss.length}</em>`;
-    const n = ss.filter((s) => ['need', 'error'].includes(wrState(s))).length, r = ss.filter((s) => wrState(s) === 'working').length, u = ss.filter((s) => wrState(s) === 'unread').length;
-    return `${n ? `<span class="needs-badge" title="${n} need you">${n}</span>` : ''}${r ? `<span class="run-badge" title="${r} working">${r}</span>` : ''}${u && !n ? '<span class="rail-dot unread" title="New reply"></span>' : ''}<em>${ss.length}</em>`;
-  };
-  const item = (k, label, lead, ss, plain) => `<button type="button" class="wr-pj-item ${sel === k ? 'on' : ''}" data-war="${esc(k)}" aria-pressed="${sel === k}">${lead}<span class="ch-name">${esc(label)}</span>${plain ? '' : gitDot(k)}<span class="ch-n">${badges(ss, plain)}</span></button>`;
-  const needAll = all.filter((s) => ['need', 'error'].includes(wrState(s)));
-  return `<nav class="wr-pj-nav" aria-label="Channels">
-        <button type="button" class="wr-pj-item ${sel === 'live' ? 'on' : ''}" data-war="live">${icon('radar', 'sm')}<span class="ch-name">Live</span><span class="ch-n">${needAll.length ? `<span class="needs-badge">${needAll.length}</span>` : ''}</span></button>
-        ${item('all', 'All sessions', icon('sessions', 'sm'), all, true)}
-        <button type="button" class="wr-pj-item ${sel === 'archived' ? 'on' : ''}" data-war="archived">${icon('archive', 'sm')}<span class="ch-name">Archived</span><span class="ch-n"><em>${nArch}</em></span></button>
-        <div class="wr-pj-title ch-title-row"><button type="button" class="war-ptitle ${sel === 'projects' ? 'on' : ''}" data-war="projects" data-tip="Open all projects as cards"><span>Projects</span><span class="war-pgo" aria-hidden="true">›</span></button><button class="btn sm icon ghost wr-newproj" type="button" data-act="new-project" aria-label="New project" data-tip="New project">${icon('plus', 'sm')}</button><button class="btn sm icon ghost ch-edit-btn ${state.wrEdit ? 'on' : ''}" type="button" data-wredit aria-label="${state.wrEdit ? 'Done' : 'Reorder, rename, archive or delete projects'}" data-tip="${state.wrEdit ? 'Done' : 'Reorder, rename, archive or delete projects'}">${icon(state.wrEdit ? 'check' : 'pencil', 'sm')}</button></div>
-        ${state.wrEdit ? editRows : keys.map((k) => { const p = project(k); return item(k, p ? p.name : 'No project', p ? pjLogo(p, 'war-logo') : '<span class="pjb-logo war-logo" style="--pc:#7c839a">—</span>', wrInProject(all, k)); }).join('')}
-      </nav>`;
-}
+// ---------- Workspace (#war-projects, #war-all, #war-archived; eski War Room) ----------
+// 2026-12-14 (taslak aioffice-workspace.html, kullanıcı kararı): sol kanal sütunu ve Live kalktı; başlıkta sekmeler
+// Projects (açılış) · Sessions (bekleyenler en üstteki Needs you kutusunda) · Archived. Proje sayfası tam genişlik, geri düğmesi Projects'e.
 function warShell(inner) {
+  return `<div class="war-shell"><div class="war-main">${inner}</div></div>`;
+}
+/** Workspace başlığının sol yanı (Projects ve Sessions sekmelerinde aynı): ad ve kısa özet */
+function wsBrand() {
   const all = wrSessions(), np = wrProjectKeys().filter((k) => k !== '__none').length;
-  return `<div class="wr navy wr-cols war-shell">
-    <aside class="wr-side">
-      <div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>War Room</h1><small>${all.length} sessions · ${np} projects</small></div></div>
-      <div id="wr-nav">${warNavHTML()}</div>
-    </aside>
-    <div class="wr-body war-main">${inner}</div>
-  </div>`;
+  const need = all.filter((s) => ['need', 'error'].includes(wrState(s))).length;
+  return `<div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1>Workspace</h1><small id="wr-sum">${all.length} ${all.length === 1 ? 'session' : 'sessions'} · ${np} ${np === 1 ? 'project' : 'projects'}${need ? ` · ${need} need${need === 1 ? 's' : ''} you` : ''}</small></div></div>`;
 }
-/** Telefon: kanal şeridi yerine başlıktaki ada (ya da War Room sekmesine yeniden) dokununca alttan açılan kanal listesi */
-const warMobile = () => matchMedia('(max-width: 860px)').matches;
-function sheetWarChannels() {
-  state.wrEdit = false;
-  openSheet(`${sheetHead('War Room')}<div class="sheet-body war-ch-sheet">${warNavHTML()}</div>`);
+/** Workspace sekmeleri: başlığın içinde, araç satırının üstünde */
+function wsTabs() {
+  const sel = state.route === 'projects' ? 'projects' : state.wrProj === 'archived' ? 'archived' : 'all';
+  const all = wrSessions(), np = wrProjectKeys().filter((k) => k !== '__none').length;
+  const need = all.filter((s) => ['need', 'error'].includes(wrState(s))).length;
+  const nArch = (state.data?.sessions || []).filter((s) => s.archived).length + (state.data?.archivedProjects || []).length;
+  const tab = (k, label, extra) => `<button type="button" role="tab" class="${sel === k ? 'on' : ''}" aria-selected="${sel === k}" data-war="${k}">${label}${extra}</button>`;
+  return `<nav class="pj-tabs ws-tabs" role="tablist" aria-label="Workspace">${tab('projects', 'Projects', np ? `<em>${np}</em>` : '')}${tab('all', 'Sessions', `<em>${all.length}</em>${need ? `<span class="needs-badge" title="${need} need you">${need}</span>` : ''}`)}${tab('archived', 'Archived', nArch ? `<em>${nArch}</em>` : '')}</nav>`;
 }
-document.addEventListener('click', (e) => {
-  if (!warMobile()) return;
-  const b = e.target.closest?.('.war-shell .war-main .wr-head .wr-brand');
-  if (!b || e.target.closest('[data-pjren], button:not(.wr-chsw), input')) return;
-  e.preventDefault(); sheetWarChannels();
-});
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-war]'); if (!b) return;
   const k = b.dataset.war;
-  if (k === 'live') { state.wrProj = 'board'; go('warroom', { war: true }); }
-  else if (k === 'archived') { state.wrProj = 'archived'; go('warroom', { war: true }); }
+  if (k === 'archived') { state.wrProj = 'archived'; go('warroom', { war: true }); }
   else if (k === 'projects') go('war-projects');
   else if (k === 'all') go('war-all');
   else go('project', { project: k, war: true });
-  if (b.closest('.war-ch-sheet')) closeSheet();
   $('#view').scrollTop = 0;
 });
 
