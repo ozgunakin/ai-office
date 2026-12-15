@@ -2,7 +2,7 @@
 
 **One control surface for your AI work.** AI Office runs Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, from your Mac or your phone. Projects, memory, previews and background jobs live in one place, on your own machine.
 
-<a href="https://github.com/ozgunakin/ai-office#what-you-get"><img src="https://raw.githubusercontent.com/ozgunakin/ai-office/main/docs/images/hero.jpg" alt="AI Office on a Mac and a phone" width="900"></a>
+<a href="https://github.com/ozgunakin/ai-office#what-you-get"><img src="https://raw.githubusercontent.com/ozgunakin/ai-office/main/docs/images/demo.gif" alt="A short tour of AI Office" width="900"></a>
 
 More screenshots and features: [ozgunakin/ai-office](https://github.com/ozgunakin/ai-office#what-you-get).
 

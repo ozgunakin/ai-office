@@ -12,7 +12,7 @@ Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several a
   <a href="https://github.com/ozgunakin/ai-office/releases">Releases</a>
 </p>
 
-<p align="center"><img src="docs/images/hero.jpg" alt="AI Office on a Mac and a phone: sessions that need you, sessions running now and your projects" width="900"></p>
+<p align="center"><img src="docs/images/demo.gif" alt="A short tour of AI Office: Home, projects, a project page, every session, sessions sorted by project, Memory Graph and an add-on" width="900"></p>
 
 ## Why AI Office
 
