@@ -37,7 +37,7 @@ node tools/mobile-overflow.mjs       # after UI changes: every screen at phone w
 - The tests pass. Add a test when you fix a bug or add server logic.
 - The app's text is in English. Keep form fields at 16px or larger on phones (iOS zooms otherwise).
 - No keys, tokens, personal data or paths from your own computer in code, tests or screenshots.
-- Contributions are accepted under the repository's license (see [LICENSE](LICENSE)).
+- By opening a pull request you agree that your contribution is licensed under the [Apache License 2.0](LICENSE), like the rest of the code.
 
 ## Environment variables
 

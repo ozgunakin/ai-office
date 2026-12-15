@@ -1,0 +1,14 @@
+AI Office
+Copyright 2026 Özgün Akın
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+"AI Office" and the AI Office logo are not licensed under the Apache License.
+You may say that your work is based on AI Office, but please don't use the
+name or logo for your own product or in a way that suggests it is the
+official AI Office.
+
+AI Office uses third-party packages that are installed from npm when it is
+set up; they are not part of this repository and keep their own licenses.
+Among them, @anthropic-ai/claude-agent-sdk is used under Anthropic's own
+terms (see its README).

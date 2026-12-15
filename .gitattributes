@@ -3,6 +3,7 @@
 .gitignore export-ignore
 .github export-ignore
 AGENTS.md export-ignore
+CONTRIBUTING.md export-ignore
 README.md export-ignore
 packaging export-ignore
 scripts export-ignore

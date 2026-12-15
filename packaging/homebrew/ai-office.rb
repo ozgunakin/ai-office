@@ -5,7 +5,7 @@ class AiOffice < Formula
   homepage "https://github.com/ozgunakin/ai-office-releases"
   url "https://github.com/ozgunakin/ai-office-releases/releases/download/v@VERSION@/ai-office-@VERSION@.tar.gz"
   sha256 "@SHA256@"
-  license :cannot_represent
+  license "Apache-2.0"
 
   depends_on :macos
   depends_on "node@22"

@@ -200,4 +200,8 @@ AI Office sends simple anonymous usage numbers so we can see what is useful and 
 
 Plain Node.js and a web app in plain HTML, CSS and JavaScript, no build step. To run it from a git checkout and work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## License
+
+AI Office is open source under the [Apache License 2.0](LICENSE). The name "AI Office" and its logo are not covered by the license; see [NOTICE](NOTICE).
+
 <sub>Screenshots show sample data.</sub>
