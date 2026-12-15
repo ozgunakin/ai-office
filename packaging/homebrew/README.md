@@ -23,7 +23,7 @@ This repository only holds the Homebrew formula and is updated automatically on 
 
 - **All your AI sessions in one app.** Claude (subscription through Claude Code, or an API key), ChatGPT (subscription through Codex), Gemini and Kimi. Several accounts per provider, with usage limits on one screen.
 - **Home:** the sessions that need you (approve or deny right on the card), the ones running now, new replies and your projects.
-- **War Room:** a live queue of what waits for you, every session with search and filters, and a page for each project with its sessions, plan, skills, files and artifacts.
+- **Workspace:** your projects, every session with search and filters (what needs you on top) and the archive, with a page for each project: its sessions, plan, skills, files and artifacts.
 - **From your phone:** approve Claude Code actions, read replies and start sessions from your phone over [Tailscale](https://tailscale.com). Nothing is opened to the internet.
 - **Sessions from anywhere:** Claude Code and Codex sessions you started in Terminal, VS Code or the desktop apps show up too, sorted into projects. Continue any session in Terminal and back.
 - **Memory:** see what your assistants keep in their own files (`CLAUDE.md`, `AGENTS.md`, Claude Code's memory) per project. *Shared memory* lets Claude Code and Codex search your earlier work from any folder. *Memory Graph* maps your work into areas, systems, decisions and open items.

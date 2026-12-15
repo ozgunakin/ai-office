@@ -1,5 +1,7 @@
 <h1 align="center">AI Office</h1>
 
+<p align="center"><a href="https://github.com/ozgunakin/ai-office-releases/releases/latest"><img src="https://img.shields.io/github/v/release/ozgunakin/ai-office-releases?label=latest&color=1d4ed8" alt="Latest release"></a></p>
+
 <p align="center"><b>One control surface for your AI work.</b><br>
 Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, on your Mac and your phone.</p>
 
@@ -32,21 +34,21 @@ Approve a command without opening the session, see what each agent is doing righ
 
 <img src="images/home.jpg" alt="Home with sessions that need you, running sessions and projects" width="900">
 
-### War Room: a live queue
+### Workspace: every project and session
 
-The next thing that needs you, big and clear, with **Allow / Always / Deny** (or just press **A** and **D**). Below it, what is running and what just finished. Every session, searchable and filtered by project, model or where it started.
+**Projects**, **Sessions** and **Archived** in one place. What needs you sits on top with **Allow / Always / Deny** (press **N** for the next one). Below it, every session, searchable and filtered by project, status, model or where it started.
 
-<img src="images/war-room.jpg" alt="War Room Live: a session waiting for approval, sessions working now and new replies" width="900">
+<img src="images/workspace.jpg" alt="Workspace: two sessions waiting for approval on top, then every session with its project" width="900">
 
 ### From your phone
 
 Your Mac does the work; your phone keeps up. Approve actions, read replies and start new sessions from anywhere over [Tailscale](https://tailscale.com). Nothing is opened to the internet.
 
-<img src="images/phone.jpg" alt="AI Office on a phone: Home and the live queue" width="900">
+<img src="images/phone.jpg" alt="AI Office on a phone: Home and Workspace with sessions that need you" width="900">
 
 ### Projects
 
-A page for each project: its sessions, its Later list and scheduled tasks, skills, files and memory. Sessions you started in Terminal or VS Code are sorted in by the folder they ran in.
+A page for each project: its sessions, its Later list and scheduled tasks, skills, files, memory and artifacts. Sessions you started in Terminal or VS Code are sorted in by the folder they ran in.
 
 <img src="images/project.jpg" alt="A project page with sessions, Later items and scheduled tasks" width="900">
 
@@ -72,7 +74,8 @@ See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Clau
 
 - **Several accounts per provider**, with 5-hour and weekly limits on one screen.
 - **Skills** in one list: use the same skill in Claude, ChatGPT, Gemini and Kimi.
-- **Previews:** open a local dev server or a page a session wrote, also on your phone.
+- **Previews and artifacts:** pages and mockups a session wrote open next to the chat; local dev servers open on your phone. Artifacts collects what you published from Claude.
+- **Grid:** watch up to four sessions side by side (the Grid button in a session).
 - **Background:** see and stop what runs on your Mac (tasks agents left running, other Claude Code / Codex windows).
 - **Add-ons:** your own pages (a dashboard, a cost report) from your team's git repository.
 

@@ -1,237 +1,111 @@
-# AI Office
+<h1 align="center">AI Office</h1>
 
-**One control surface for your AI work.** Run Claude, Claude Code, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, from your Mac or your phone. Projects, memory, previews and background jobs live in one place, on your own machine.
+<p align="center"><a href="https://github.com/ozgunakin/ai-office-releases/releases/latest"><img src="https://img.shields.io/github/v/release/ozgunakin/ai-office-releases?label=latest&color=1d4ed8" alt="Latest release"></a></p>
 
-Requirements: a Mac (Apple Silicon or Intel) with Node.js 22.13 or newer. Tailscale is optional (phone access).
+<p align="center"><b>One control surface for your AI work.</b><br>
+Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, on your Mac and your phone.</p>
 
-- Claude with a **subscription** (chat and Claude Code) or with an **API key**
-- ChatGPT with a **subscription** (Codex, chat and agent)
-- Gemini and Kimi with an API key (Kimi also with a Kimi Code plan)
-- Several accounts per provider, with usage limits on one screen
-- Projects, pins, archive and full-text search across every session
-- Move a session's context to another model or account
-- Approve Claude Code actions from your phone; continue any session in Terminal and back
-- **Memory:** shows what the assistants keep in their own files (Claude Code's per-folder memory, `CLAUDE.md`, `AGENTS.md`), per project and searchable. AI Office keeps no memory of its own and adds nothing to sessions. Memory's *What memory does* button (next to Shared memory) explains its three tools: *Shared memory* (one memory for all your AI tools: Claude Code and Codex search your earlier work from any folder; the welcome window turns it on unless you untick it, and `ai-office uninstall` removes it), *Merge project memory* (a project's folders' notes come together in its main folder, in a session you watch) and *Create shared rules* (rules for all your work in one file every session reads). *Memory Graph* (next to Memory Files) maps your work into areas, systems, decisions and open work with their sources; a model builds it only when you press Build, from your notes and, with shared memory on, recent conversations (secrets masked), and the result stays on this Mac until you refresh or clear it. Conversation search is a separate, opt-in view.
-- **Previews:** open a local dev server (Vite, Next…) on your phone, or stop it
-- **Background:** see what runs on your Mac (tasks Claude Code left running, other Claude Code / Codex windows, scheduled jobs, services) and stop it
-- Open files a session wrote (HTML, images, PDF) and open a project folder in VS Code or Terminal
+<p align="center">
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://github.com/ozgunakin/ai-office-releases/releases">Releases</a>
+</p>
 
-Everything runs on your own Mac. Sessions, settings and the sign-in key live in `~/.ai-office`. API keys go to the macOS Keychain. Nothing is sent anywhere except to the model providers you sign in to.
+<p align="center"><img src="packaging/releases/images/hero.jpg" alt="AI Office on a Mac and a phone: sessions that need you, sessions running now and your projects" width="900"></p>
 
-> **Setting up with an AI assistant?** Open this folder in Claude Code, Codex or a similar tool and say:
-> *"Set up AI Office on this Mac by following the Setup guide in README.md."*
-> The guide below is written so an assistant can follow it step by step.
+## Why AI Office
 
----
+- **Stop switching windows.** Every Claude Code, Codex, Gemini and Kimi session in one place, wherever you started it: AI Office, Terminal, VS Code or the desktop apps.
+- **Never miss "waiting for you".** Sessions that need an approval come to the top. Allow or deny from the card, on your Mac or on your phone.
+- **Your work, organized.** Projects, plans, memory and usage limits next to the sessions that use them. Everything stays on your computer.
 
-## Two ways to run it
+## What you get
 
-- **Users:** install with Homebrew, `brew install ozgunakin/ai-office/ai-office`, then `ai-office start`. Releases, the public README and issues live in [ozgunakin/ai-office-releases](https://github.com/ozgunakin/ai-office-releases); the formula in [ozgunakin/homebrew-ai-office](https://github.com/ozgunakin/homebrew-ai-office). `ai-office update` runs `brew upgrade`.
-- **Mac without Homebrew:** `curl -fsSL https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh | sh` (`packaging/macos/install.sh`): its own Node.js and the app under `~/.local/share/ai-office` (`app/current` symlink), a small `~/.local/bin/ai-office` that runs `bin/ai-office` with `AI_OFFICE_INSTALL=script`; the same launchd service as Homebrew. It refuses to install next to a Homebrew install (same service, port and data). `ai-office update` runs the latest installer again.
-- **Windows (beta):** `irm https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.ps1 | iex` in PowerShell (`packaging/windows/install.ps1`): its own Node.js and the app under `%LOCALAPPDATA%\ai-office`, a hidden startup task (Task Scheduler), the `ai-office` command from `bin/ai-office.mjs`. `ai-office update` runs the latest installer again.
-- **Working on the code:** run it from a git checkout with the Setup guide below. `ai-office update` then pulls from git.
+### Home: what needs you, what is running, what is new
 
-## Releasing a version
+Approve a command without opening the session, see what each agent is doing right now, and pick up new replies. Your projects show what is happening in each one.
 
-1. Set the version in `package.json` and `package-lock.json` (both `version` fields at the top), commit and push.
-2. Optional: release notes in `packaging/release-notes/v<version>.md` (public: write them for users, no internal names).
-3. Tag and push: `git tag v<version> && git push origin v<version>`.
+<img src="packaging/releases/images/home.jpg" alt="Home with sessions that need you, running sessions and projects" width="900">
 
-The **Release** workflow (`.github/workflows/release.yml`) builds `ai-office-<version>.tar.gz` with `scripts/package.sh` (committed files only; `test/`, `tools/`, notes and packaging are left out by `.gitattributes`; packages are installed by `npm ci` on the user's Mac), publishes it as a release in `ai-office-releases`, copies `packaging/releases/README.md` and `LICENSE` there, and writes the formula from `packaging/homebrew/ai-office.rb` into `homebrew-ai-office`. It also uploads `SHA256SUMS`, `packaging/macos/install.sh` and `packaging/windows/install.ps1` to the release; the one-line installers find the latest package through them. The **macOS install** workflow (`.github/workflows/macos.yml`) installs, starts, updates and removes AI Office on a clean Mac with `install.sh` (no tests there; Mac minutes count ten times). The **Windows** workflow (`.github/workflows/windows.yml`, run by hand or by pushing a `FEATURE-windows-*` branch) runs the tests on Windows and installs, starts, checks and removes AI Office there. It needs the repository secret `PUBLISH_TOKEN`: a fine-grained token with *Contents: Read and write* on those two repositories.
+### Workspace: every project and session
 
-## Setup guide
+**Projects**, **Sessions** and **Archived** in one place. What needs you sits on top with **Allow / Always / Deny** (press **N** for the next one). Below it, every session, searchable and filtered by project, status, model or where it started.
 
-Clone the repository and run the steps inside it:
+<img src="packaging/releases/images/workspace.jpg" alt="Workspace: two sessions waiting for approval on top, then every session with its project" width="900">
 
-```bash
-git clone git@github.com:ozgunakin/ai-office.git
-cd ai-office
-```
+### From your phone
 
-The repository is private: ask the maintainer to give your GitHub account access. git reaches GitHub over SSH (`ssh -T git@github.com` should greet you by name; if not, `gh auth login` sets up a key).
-**Two GitHub accounts on one Mac:** git uses your default SSH key for `github.com`. If that key belongs to the account without access, add a host alias for the other key in `~/.ssh/config` (for example `Host github-work` with `HostName github.com` and that account's `IdentityFile`) and clone with `git@github-work:<owner>/ai-office.git` instead.
+Your Mac does the work; your phone keeps up. Approve actions, read replies and start new sessions from anywhere over [Tailscale](https://tailscale.com). Nothing is opened to the internet.
 
-Each step has a command, a check, and what to do if the check fails. Do the steps in order. Steps 5 and 6 are optional.
+<img src="packaging/releases/images/phone.jpg" alt="AI Office on a phone: Home and Workspace with sessions that need you" width="900">
 
-### 1. Check the Mac and Node.js
+### Projects
 
-```bash
-uname                 # must print: Darwin
-node -v               # must be v22.13.0 or newer
-```
+A page for each project: its sessions, its Later list and scheduled tasks, skills, files, memory and artifacts. Sessions you started in Terminal or VS Code are sorted in by the folder they ran in.
 
-- Not `Darwin`: AI Office runs on macOS only. Stop here.
-- `node` missing or older than 22.13: install a current Node.js, then open a new terminal and check again. With Homebrew: `brew install node`. With nvm: `nvm install 22 && nvm use 22`. Ask the user before installing anything.
+<img src="packaging/releases/images/project.jpg" alt="A project page with sessions, Later items and artifacts" width="900">
 
-### 2. Install
+### Sessions with every model
 
-From the repository folder:
+Chat with Claude, ChatGPT, Gemini or Kimi, switch account or model, see each step the agent takes, and open the pages and files it wrote right next to the chat. Move a session's context to another model when one hits its limit.
 
-```bash
-npm install
-```
+<img src="packaging/releases/images/session.jpg" alt="A session: the request, the steps the agent took and the result" width="900">
 
-Check: the command ends without `ERR!` lines and a `node_modules` folder exists.
+### Plan
 
-### 3. Start it and sign in
+Your to-dos, the **Later** list your agents keep for you in each project, and scheduled sessions on a 7-day calendar ("every Monday at 08:30, prepare the sales report").
 
-```bash
-./bin/ai-office start
-./bin/ai-office link        # once: lets you type `ai-office` from any folder (~/.local/bin)
-```
+<img src="packaging/releases/images/plan.jpg" alt="Plan: scheduled tasks for the week, Later items by project and personal to-dos" width="900">
 
-Check: it prints `AI Office is running at http://localhost:4320`. It installs a login service that starts AI Office when the Mac starts and restarts it if it stops. Logs go to `~/.ai-office/server.log` (`ai-office logs`).
-`ai-office` finds a suitable Node.js on its own (nvm's newest or Homebrew's node@22), so it works even if your terminal's default `node` is older.
+### Memory
 
-Open **http://localhost:4320**. On this Mac it opens without a key. Other devices connect with a code (step 6); the sign-in key is for recovery and scripts:
+See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Claude Code's memory). **Shared memory** lets Claude Code and Codex search your earlier work from any folder. **Memory Graph** maps your work into areas, systems, decisions and open items, each with its source. AI Office keeps no memory of its own and adds nothing to sessions.
+
+<img src="packaging/releases/images/memory-graph.jpg" alt="Memory Graph: work areas with their systems, decisions and open items" width="900">
+
+### And more
+
+- **Several accounts per provider**, with 5-hour and weekly limits on one screen.
+- **Skills** in one list: use the same skill in Claude, ChatGPT, Gemini and Kimi.
+- **Previews and artifacts:** pages and mockups a session wrote open next to the chat; local dev servers open on your phone. Artifacts collects what you published from Claude.
+- **Grid:** watch up to four sessions side by side (the Grid button in a session).
+- **Background:** see and stop what runs on your Mac (tasks agents left running, other Claude Code / Codex windows).
+- **Continue anywhere:** continue any session in Terminal and come back.
+- **Add-ons:** your own pages (a dashboard, a cost report) from your team's git repository. See [Add-ons](#add-ons).
+
+## Install
+
+**Mac** (Apple Silicon or Intel): open **Terminal**, paste this line and press Enter. No Homebrew, password or developer tools needed; it brings its own Node.js.
 
 ```bash
-ai-office token
+curl -fsSL https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh | sh
 ```
 
-On first start AI Office creates `~/.ai-office/` (database and sign-in key) and adds the accounts it finds already signed in on this Mac:
-
-- **Claude** if Claude Code is installed and signed in (step 4)
-- **ChatGPT** from `~/.codex`, if Codex is signed in (step 5)
-
-With no account yet, Home shows **Get started**: add an account, then start your first session.
+Or with [Homebrew](https://brew.sh) (use one of the two, not both):
 
 ```bash
-ai-office status            # running? if it is down, shows why (the last lines of the log)
-ai-office restart           # bring it back after it went down
-ai-office update            # get the latest version (see Updating)
-ai-office doctor            # check what is missing
-ai-office uninstall         # remove the service and shared memory from Claude Code / Codex (data is kept)
+brew install ozgunakin/ai-office/ai-office
+ai-office start
 ```
 
-If port 4320 is taken: `PORT=4330 ai-office start`. The next port (4321, or `PORT` + 1; `PAGES_PORT` to change it) serves pages for the Preview panel. Restarting ends the sessions that are running at that moment; they can be continued afterwards.
+**Windows 10 / 11 (beta):** open **PowerShell**, paste this line and press Enter. No admin rights needed.
 
-### 4. Claude (subscription or API key)
-
-**Subscription (Pro / Max / Team):** AI Office uses Claude Code for this.
-
-```bash
-claude --version      # Claude Code is installed
-claude auth status    # shows "loggedIn": true
+```powershell
+irm https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.ps1 | iex
 ```
 
-- Not installed: install Claude Code from [claude.com/claude-code](https://claude.com/claude-code).
-- Not signed in: run `claude` once and sign in in the browser.
-- Then `ai-office restart` so it picks up the account.
+Then open [http://localhost:4320](http://localhost:4320); on your own computer no key is needed. A short welcome guide walks you through accounts, your home folder, past sessions and memory. Update with `ai-office update`, check with `ai-office doctor`. More (phone, accounts, uninstall, what is not on Windows yet): [ai-office-releases](https://github.com/ozgunakin/ai-office-releases#install-macos).
 
-**API key:** in the app, **Settings → Accounts → Add account → Claude → API key**. The key is stored in the macOS Keychain (service `ai-office`), never in the database or in this folder.
+**Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office sends anonymous usage numbers (never your messages, files or names); see [Usage statistics](#usage-statistics) for what is sent and how to turn it off.
 
-### 5. ChatGPT, Gemini, Kimi (optional)
+## Commands
 
-AI Office uses the Codex CLI that comes with `npm install`. Sign in once:
-
-```bash
-npx codex login
+```
+ai-office start | stop | restart | status | open | token | logs | update | doctor | uninstall | telemetry | version
 ```
 
-Check: `npx codex login status` says you are logged in. Restart AI Office so it adds the ChatGPT account.
-
-**Gemini / Kimi:** in the app, **Settings → Accounts → Set up** next to the model shows what you need (an API key from Google AI Studio or the Kimi Platform, or a Kimi Code plan). Both are built in; nothing to install.
-
-More accounts (a second Claude or ChatGPT subscription) can be added any time in **Settings → Accounts → Add account**; AI Office opens the browser sign-in for you.
-
-### 6. Use it from your phone with Tailscale
-
-Tailscale puts your Mac and phone on a private network. AI Office only listens on `localhost` and on the Mac's Tailscale address, so the phone can reach it but the internet and your Wi-Fi cannot.
-
-1. **Mac:** install Tailscale from the Mac App Store or [tailscale.com/download](https://tailscale.com/download) (`brew install --cask tailscale` also works). Open it and sign in.
-2. **Phone:** install the Tailscale app (App Store or Google Play) and sign in **with the same account**. Turn the VPN switch on.
-3. **Check on the Mac:**
-   ```bash
-   /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4      # e.g. 100.x.y.z
-   /Applications/Tailscale.app/Contents/MacOS/Tailscale status      # the phone appears in the list
-   ```
-4. **Restart AI Office** (`ai-office restart`). The log now also shows `ai-office: http://100.x.y.z:4320`. (If Tailscale started after AI Office, it is picked up within 30 seconds anyway.)
-5. **In AI Office,** open **Settings → Devices → Connect a device**. On the phone, scan the QR code with the camera and tap the link. On a tablet or another computer, open `http://100.x.y.z:4320` (your Mac's Tailscale address; with MagicDNS on, `http://<mac-name>:4320` works too) and type the 8-character code.
-6. **iPhone:** Share → **Add to Home Screen** to use it like an app. Android: browser menu → **Add to Home screen**.
-
-If the phone cannot connect:
-
-- The Tailscale VPN switch on the phone is on, and both devices show as connected in `tailscale status`.
-- Use the IP address, not the name, unless MagicDNS is on (Tailscale admin → DNS) and "Use Tailscale DNS" is on in the phone app.
-- "via DERP" in `tailscale status` is fine; it is a relay and only a little slower.
-
-**When the Mac is not with you:** a device that is already connected can connect another one: open **Connect a device** on your phone and type its code on the new computer. With no connected device at hand, sign in with the key (*Sign in with the key instead*); keep a copy in a password manager. Settings shows which device added which.
-
-**Do not** expose AI Office to the internet (no Tailscale Funnel, no public tunnel, no port forwarding). Anyone with the sign-in key could run commands on the Mac through Claude Code.
-
-**Shared tailnet (a team):** everyone on the same tailnet can reach your Mac's address; only device keys and the sign-in key keep them out. Ask your Tailscale admin to limit port 4320 to each person's own devices, for example with an ACL rule using `autogroup:self`.
-
-### 7. Done
-
-Open the app, check **Settings → Accounts** (each account shows a green status) and start a session with **New session**.
-
----
-
-## Updating
-
-```bash
-ai-office update
-```
-
-It does, in order:
-
-1. Checks the copy for local edits. If there are any, it stops and changes nothing.
-2. Pulls the latest version from GitHub (`git pull`, fast-forward only).
-3. If something new came in: installs exactly the packages in `package-lock.json` (`npm ci`), backs up the database to `~/.ai-office/backups/office.before-update.db`, then restarts the service. If not: `Already up to date`.
-   If installing the packages fails, the copy goes back to the previous version and the running service is left alone.
-
-Restarting ends the sessions that are running at that moment; they can be continued afterwards. Better to update when nothing is working.
-Without `ai-office link`, run it from the repository folder as `./bin/ai-office update`.
-
-If it stops:
-
-- **`There are local changes…`**: files in the copy were edited. Throw the edits away with `git checkout .` in the repository folder, or keep them and ask the maintainer.
-- **`git pull did not fast-forward`**: the copy has its own commits. Sort it out by hand with git, or clone again (your data in `~/.ai-office` is not in the repository and stays).
-- **`Installing packages failed`**: the copy went back to the previous version and the service was not restarted. Run `ai-office doctor` and fix what it lists, then update again.
-
-## When it is down
-
-```bash
-ai-office status     # running? if not, shows why: the last lines of the log
-ai-office restart    # bring it back
-ai-office doctor     # lists what is missing: Node.js, packages, service, port, Tailscale, GitHub access
-ai-office logs 200   # more of the log
-```
-
-The service restarts on its own after a crash. It stays down when it cannot start at all, for example:
-
-- **The Node.js it uses was removed** (an nvm version was deleted): `doctor` shows it; `ai-office start` sets the service up again with a current Node.js.
-- **Port 4320 is taken** by another program: stop that program, or `PORT=4330 ai-office start`.
-- **It was stopped** with `ai-office stop`: `ai-office start`.
-
-`status` only checks that something answers on the port; if another program sits on 4320, it can look "running".
-
----
-
-## For AI assistants setting this up
-
-- Follow the Setup guide in order and run each check before moving on. Report what failed instead of guessing.
-- Ask the user before installing software (Node.js, Tailscale, Claude Code) and before running `ai-office start`.
-- Never print the sign-in key into files, commits, issues or chat logs that others can read. Tell the user to read it with `ai-office token`.
-- Never expose port 4320 to the internet (Funnel, tunnels, port forwarding) and never change the server to listen on `0.0.0.0`.
-- Never commit `~/.ai-office`, API keys or tokens to this repository.
-- To change the code, see **Project layout** below; there is no build step. Restart the service after server changes; browser changes only need a page reload.
-
----
-
-## Settings
-
-| Variable | Default | What it does |
-|---|---|---|
-| `PORT` | `4320` | Port for the web app |
-| `AI_OFFICE_HOME` | `~/.ai-office` | Database, sign-in key, logs and extra account folders |
-| `TAILSCALE_IP` | detected | Set it if the Tailscale address is not found automatically |
-| `AI_OFFICE_TELEMETRY` | on | `0` turns off anonymous usage stats (`DO_NOT_TRACK=1` does too); see *Usage statistics* |
-
-In the app, **Settings** can set an optional home folder (where your projects live; the first-run welcome suggests one): new projects get a folder inside it, and sessions started there are sorted into the matching project. Each project can also have its own folder and more places (folders or repositories, optionally a branch prefix).
-
-AI Office also lists Claude Code and Codex sessions you started elsewhere (Terminal, VS Code, the desktop apps, and other apps such as Conductor or Cowork), labelled with the app they came from. It reads their own history files on this Mac, never writes to them, and sorts each session into a project by the folder it ran in, or for sessions started in your home folder, by the files it edited. Sessions you move by hand stay where you put them.
+`ai-office status` says whether it is running and, if not, why; `ai-office doctor` checks what AI Office needs and tells you what to fix; `ai-office update` installs the latest version (the database is backed up first).
 
 ## Add-ons
 
@@ -260,20 +134,56 @@ Code: `server/addons.js`, the Add-ons part of `public/app.js`, `test/addons.test
 
 ## Security notes
 
-- Every API call needs the sign-in key or a device key. Keep `~/.ai-office/token` private. **Settings → Privacy & security** shows it on this Mac (hidden until *Show*; *Copy*); connected devices cannot see it (`GET /api/token` refuses device keys). **Change sign-in key** makes a new one: connected devices and open file links stop working, this browser stays signed in. A connected device not used for 30 days is signed out.
-- **On this Mac** the browser gets the sign-in key by itself (`POST /api/local-key`), only when the request comes from this Mac (localhost or the Mac's own address), from AI Office's own page (`Origin`), without proxy headers (a local tunnel or Tailscale Serve would be refused), and from a program owned by the macOS user running AI Office (checked with `lsof`; other users on a shared Mac get the sign-in screen). **Sign out** stops it in that tab.
-- **Device codes** are 8 characters (no 0/O or 1/I), work once and expire after 2 minutes; wrong codes are limited to 20 a minute per address.
-- Your conversations are stored in plain text in `~/.ai-office` (database and backups). The folder is only readable by you, but it is included in Time Machine and cloud backups of your home folder.
-- Claude Code sessions ask before risky actions unless you pick a more permissive mode. ChatGPT (Codex) Code sessions use the selected sandbox and show Approve / Deny cards for requested exceptions. Approvals apply only to the displayed request (additional permission grants last for the current turn); unknown request types are rejected. Chat sessions remain read-only without approvals.
-- **Places** and **Memory** on a project page only read instruction and memory files. AI Office never writes them; *Merge* opens a visible session in the project's main folder where the assistant merges the notes (sources are only read, nothing is committed). *Move context* can add the old model's notes for that folder to the handover message; no file changes.
-- **Preview panel pages** (mockups under `~/.ai-office/mockups` and pages a session wrote) open from the next port (4321) on the same addresses, so the page runs normally (its own storage, reading its own files) but cannot reach AI Office's data or sign-in key. Only those two kinds of pages are served there, with the same rules as on 4320. If the port is taken, the panel opens them the old, restricted way.
-- **Previews** open a small proxy on your Tailscale address only, protected by a secret in the link, for 4 hours or until the dev server stops. Anyone with the link can use the whole dev server during that time; share it only with your own devices.
-- **Memory → Rescan files** discovers Markdown memory files in known project folders, both Claude configuration directories, Codex memory folders and custom account folders. It reads external session metadata only to find working directories; it does not analyze conversations and uses no model. Add a folder or individual Markdown file under *Sources*. Files are canonicalized so symlinked account directories do not duplicate the same file. Open a file to read its last-scan snapshot, view raw Markdown or download it; missing sources keep a labeled cached copy.
-- **Search conversations** is separate. Choose *Refresh conversations* explicitly to index local transcripts; no background conversation scan or analysis runs. Cloud-only Claude chats require importing `conversations.json`.
-- **Background** can stop only tasks Claude Code started and the app's own `com.ocsbase.*` services; it never touches the Claude apps or system processes.
-- **Open** links for session files are signed and expire after 2 hours. They reach the session's folder, or for a file elsewhere its own folder (a file directly in your home folder opens alone); never hidden files or `~/Library`. Everything except images and PDFs opens in a sandbox, so a file cannot reach the app or its sign-in key.
-- **Add-ons** run their own code on this Mac with your access. AI Office loads only sources you add on this Mac with the sign-in key, never updates them on its own, and serves an add-on's page and API only while it is on. Git addresses that run commands (`ext::`) or read local paths (`file://`) are refused.
-- Sessions continued in Terminal, VS Code or the desktop app are read back from the provider's own history files; AI Office never writes to them.
+**What can be reached**
+
+- AI Office listens only on `localhost` and your Tailscale address (followed while it runs); never on your Wi-Fi or the internet. Don't expose it with Tailscale Funnel, tunnels or port forwarding: anyone signed in can run commands on the computer through the agents.
+- Every `/api` call needs the sign-in key or a device key. The exceptions are the sign-in steps themselves (below), `/hello.json` (the computer's name only), `/mcp` (Shared memory, programs on this computer only, below), the app's own static files and signed file links.
+
+**Sign-in key and devices**
+
+- The sign-in key is in `~/.ai-office/token` (readable only by you). **Settings → Privacy & security** shows it to a browser that holds it (hidden until *Show*, hidden again after 30 seconds); connected devices never see it (`GET /api/token` refuses device keys). **Change sign-in key** removes every connected device and stops open file links; this browser stays signed in.
+- **On this Mac** the browser gets the key by itself (`POST /api/local-key`), only when the request comes from this Mac, from AI Office's own page (`Origin`), without proxy headers (a local tunnel or Tailscale Serve is refused), and from a program owned by the macOS user running AI Office (checked with `lsof`; other users on a shared Mac get the sign-in screen). **Sign out** stops it in that tab. **On Windows** `ai-office open` signs the browser in with a one-time code that expires after 2 minutes.
+- **Device codes** are 8 characters (no 0/O or 1/I), work once and expire after 2 minutes; after 20 wrong codes in a minute from one address, pairing is refused for a while. Pairing needs Tailscale.
+- **A connected device can do almost everything you can on the Mac:** start and approve sessions, open Terminal or apps on the Mac, edit memory files, stop tasks, connect or remove devices. It cannot see or change the sign-in key or manage add-ons. Treat a connected phone like the Mac itself, and remove devices you no longer use (unused for 30 days, a device is signed out on its own).
+
+**Your data**
+
+- Conversations are stored in plain text in `~/.ai-office`. On macOS the folder is readable only by you; on Windows it relies on your user profile's permissions. It is included in Time Machine and cloud backups of your home folder.
+- API keys are kept in the macOS Keychain (on Windows encrypted for your user with DPAPI) and handed to the provider's program directly, never written into the database or the sessions.
+
+**What agents may do**
+
+- Claude Code sessions ask before risky actions unless you pick a more permissive mode; **Always** allows that tool for the rest of the session. ChatGPT (Codex) sessions run in the sandbox you pick and show Approve / Deny cards for exceptions (extra permissions last for the current turn). Gemini and Kimi have an *allow always* choice and a mode that approves everything. Unknown request types are refused. Chat sessions are read-only, with no approvals.
+- Scheduled tasks start sessions on their own, with the permission you picked for the task.
+
+**Files AI Office writes**
+
+AI Office reads your assistants' files and only writes them when you do something that says so:
+
+- editing or saving a memory or instruction file in Memory or on a project page (a backup is kept; Undo restores it);
+- adding or finishing Later items in a project's `CLAUDE.md` / `AGENTS.md`, and the Later list rule in your general rule files;
+- **Shared memory** (when you turn it on): the tools' own MCP settings (`claude mcp add`, `codex mcp add`), and, if you tick them, a rule so Claude Code doesn't ask before searching and a short reminder in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. If the port changes, the address is updated at start. Turning it off (or `ai-office uninstall`) removes all of it;
+- **Create shared rules** (into `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`) and **Merge project memory** (into the project's main folder) run in a session you watch; the sources are only read and nothing is committed.
+- **New version / Copy** can add the old model's notes to the handover message; no file is changed. Moving a session to another Claude account copies its transcript into that account's folder. A new Claude account links your shared Claude settings (`settings.json`, `CLAUDE.md`, skills, agents, commands) from `~/.claude`.
+- Otherwise the tools' history files are only read, including sessions you continue in Terminal, VS Code or the desktop apps.
+
+**Shared memory and the model**
+
+- `/mcp` needs no key but answers only programs on this computer: requests from `127.0.0.1` / `::1`, with Host exactly `127.0.0.1:<port>` or `localhost:<port>`, no `Origin` header (so web pages are refused) and a JSON body. Any program on this computer can search your conversation archive through it, as it could read the files directly. Secrets are masked in its answers.
+- While Shared memory is on, changed transcripts are copied into the archive every hour and before each search (no model is used). Memory files are rescanned every 10 minutes and when Memory opens (no model, nothing analysed).
+- **Ask** and **Memory Graph** send your notes and conversation excerpts to the model account you use, with secrets masked, only when you press the button.
+
+**Pages, previews and links**
+
+- **Preview panel pages** (mockups under `~/.ai-office/mockups` and pages a session wrote) open from the next port (4321) on the same addresses, so a page runs normally but cannot reach AI Office's data or sign-in key. Only those two kinds of pages are served there. If the port is taken, the panel opens them the old, restricted way.
+- **Dev server previews** (Mac only) open a small proxy on your Tailscale address only, protected by a secret in the link, for 4 hours (opening it again starts a new 4 hours) or until the dev server stops. Anyone with the link can use the whole dev server meanwhile. A dev server that already listens on all addresses is linked directly (it is already reachable on its own). **Stop** on a preview stops that dev server, even one you started in Terminal.
+- **Background** (Mac only) stops only tasks Claude Code started and AI Office's own `com.ocsbase.*` services; never the Claude apps or system processes.
+- **Open** links for session files are signed and expire after 2 hours. They reach the session's folder, or for a file elsewhere its own folder (a file directly in your home folder opens alone), and temporary folders; never hidden files or `~/Library`. Everything except images and PDFs opens in a sandbox, so a file cannot reach the app or its sign-in key.
+
+**Add-ons**
+
+- Add-ons run their own code on your computer with your access, and their page runs inside AI Office's page, where it can act as you. Add only sources you trust.
+- Only a browser with the sign-in key can add sources or turn add-ons on (not connected devices). A git source is updated only after you review and press **Update**; a folder source is read as it is, so its changes apply on the next load. An add-on's page and API are served only while it is on. Git addresses that run commands (`ext::`) or read local paths (`file://`) are refused.
 
 ## Usage statistics
 
@@ -286,38 +196,8 @@ AI Office sends simple anonymous usage numbers so we can see what is useful and 
 - Off while running from a git checkout, so development use is not counted. `AI_OFFICE_TELEMETRY=1` turns it on there; those events carry `internal: true` so they can be filtered out.
 - Code: `server/telemetry.js` (only listed page, feature, provider and model names are counted).
 
-## Project layout
+## Contributing
 
-```
-server/
-  index.js        HTTP API, sign-in, sessions, settings
-  db.js           SQLite tables (accounts, sessions, events, projects, settings) and search
-  accounts.js     accounts, Keychain, sign-in flows, usage limits
-  live.js         live session events (server-sent events)
-  runners/        Claude (Agent SDK) and Codex (local App Server) sessions
-  external.js     messages written outside the app (Terminal, VS Code, desktop) shown in place
-  previews.js     dev server previews over Tailscale
-  files.js        signed links to files a session wrote
-  places.js       sessions found in other apps, project places, instruction files (read only)
-  project-memory.js  a project's memory files per folder, sync prompt, notes carried on Move context (read only)
-  library.js      memory file list and search (read only, no model)
-  library-sources.js  bounded memory-file discovery via project/session metadata
-  archive.js      opt-in conversation archive and search
-  archive-sources.js  read-only Claude/Codex/Desktop transcript adapters
-  background.js   what runs on this Mac: tasks, Claude Code / Codex, schedules, services
-public/           the web app (plain HTML, CSS and JavaScript, no build step)
-bin/ai-office     start, stop, update and check AI Office (the launchd login service; Homebrew mode when AI_OFFICE_BREW=1)
-scripts/package.sh       the release package (dist/ai-office-<version>.tar.gz)
-packaging/        Homebrew formula template, public README of ai-office-releases, release notes
-.github/workflows/release.yml   on a v* tag: package, release, formula
-tools/
-  install-service.sh     same as bin/ai-office start
-  uninstall-service.sh   same as bin/ai-office uninstall
-  mobile-overflow.mjs    checks every screen at phone width in headless Chrome
-```
+Plain Node.js and a web app in plain HTML, CSS and JavaScript, no build step. To run it from a git checkout and work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-### Memory checks
-
-Run `node --test test/*.test.mjs` with Node 22.13+ for transcript parsing, deduplication, full-text search, source citations and archive persistence. After UI changes, run `node tools/mobile-overflow.mjs` against the running server.
-
-Codex approval integration uses the [official App Server protocol](https://learn.chatgpt.com/docs/app-server) over local stdio. Existing saved threads resume through the interactive connection after the service restarts.
+<sub>Screenshots show sample data.</sub>

@@ -222,7 +222,7 @@ cmd_doctor() {
   optional "Claude Code (for Claude subscriptions)" 'command -v claude' "Install Claude Code to sign in with a Claude subscription."
   if [ -d "$APP_DIR/.git" ]; then
     check "GitHub reachable for updates" 'git -C "$APP_DIR" ls-remote --exit-code origin HEAD' \
-      "git cannot reach the repository; check your SSH key and access (see the README)."
+      "git cannot reach the repository; check your network and git access."
   fi
   [ "$ok" = 1 ] && echo "All good." || return 1
 }
