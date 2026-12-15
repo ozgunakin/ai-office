@@ -18,7 +18,7 @@ APP_DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
 BREW="${AI_OFFICE_BREW:-0}" # 1: Homebrew ile kuruldu (güncelleme brew upgrade ile)
 # script: tek satırlık kurulumla (~/.local/share/ai-office); güncelleme kurulum betiğini yeniden çalıştırır
 INSTALL="${AI_OFFICE_INSTALL:-}"
-INSTALLER="${AI_OFFICE_INSTALLER:-https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh}"
+INSTALLER="${AI_OFFICE_INSTALLER:-https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh}"
 REINSTALL="curl -fsSL $INSTALLER | sh" # kurulum eksikse ne yapılır
 
 die() { echo "$*" >&2; exit 1; }

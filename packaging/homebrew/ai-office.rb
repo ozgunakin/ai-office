@@ -2,8 +2,8 @@
 # @VERSION@ and @SHA256@ on every v* tag and pushes the result to ozgunakin/homebrew-ai-office.
 class AiOffice < Formula
   desc "One control surface for your AI work: Claude, ChatGPT, Gemini and Kimi sessions in one place"
-  homepage "https://github.com/ozgunakin/ai-office-releases"
-  url "https://github.com/ozgunakin/ai-office-releases/releases/download/v@VERSION@/ai-office-@VERSION@.tar.gz"
+  homepage "https://github.com/ozgunakin/ai-office"
+  url "https://github.com/ozgunakin/ai-office/releases/download/v@VERSION@/ai-office-@VERSION@.tar.gz"
   sha256 "@SHA256@"
   license "Apache-2.0"
 

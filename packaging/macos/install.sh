@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates AI Office on a Mac, without Homebrew. No password, no developer tools.
 #
-#   curl -fsSL https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh | sh
 #
 # What it does:
 #   1. Downloads the official Node.js 22 (nodejs.org) into AI Office's own folder and checks its SHA-256.
@@ -18,7 +18,7 @@
 #   AI_OFFICE_NO_START  set to 1 to install without starting
 set -eu
 
-RELEASES="https://github.com/ozgunakin/ai-office-releases/releases"
+RELEASES="https://github.com/ozgunakin/ai-office/releases"
 ROOT="${AI_OFFICE_ROOT:-$HOME/.local/share/ai-office}"
 DATA_DIR="${AI_OFFICE_HOME:-$HOME/.ai-office}"
 BIN_DIR="$HOME/.local/bin"

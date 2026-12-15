@@ -24,7 +24,7 @@ const SERVICE_FILE = path.join(DATA_DIR, 'service.json'); // port ve servisin ku
 const PID_FILE = path.join(DATA_DIR, 'service.pid'); // servisi tutan sürecin pid'i (durdururken ağacıyla kapanır)
 const STOP_FILE = path.join(DATA_DIR, 'service.stop'); // varsa servis sunucuyu yeniden başlatmaz
 const LOG = path.join(DATA_DIR, 'server.log');
-const RELEASES = 'https://github.com/ozgunakin/ai-office-releases/releases';
+const RELEASES = 'https://github.com/ozgunakin/ai-office/releases';
 const SYS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 
 const die = (msg) => { console.error(msg); process.exit(1); };

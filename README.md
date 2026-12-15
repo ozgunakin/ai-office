@@ -1,6 +1,6 @@
 <h1 align="center">AI Office</h1>
 
-<p align="center"><a href="https://github.com/ozgunakin/ai-office-releases/releases/latest"><img src="https://img.shields.io/github/v/release/ozgunakin/ai-office-releases?label=latest&color=1d4ed8" alt="Latest release"></a></p>
+<p align="center"><a href="https://github.com/ozgunakin/ai-office/releases/latest"><img src="https://img.shields.io/github/v/release/ozgunakin/ai-office?label=latest&color=1d4ed8" alt="Latest release"></a></p>
 
 <p align="center"><b>One control surface for your AI work.</b><br>
 Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several accounts, on your Mac and your phone.</p>
@@ -9,10 +9,10 @@ Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several a
   <a href="#install"><b>Install</b></a> ·
   <a href="#what-you-get">What you get</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="https://github.com/ozgunakin/ai-office-releases/releases">Releases</a>
+  <a href="https://github.com/ozgunakin/ai-office/releases">Releases</a>
 </p>
 
-<p align="center"><img src="packaging/releases/images/hero.jpg" alt="AI Office on a Mac and a phone: sessions that need you, sessions running now and your projects" width="900"></p>
+<p align="center"><img src="docs/images/hero.jpg" alt="AI Office on a Mac and a phone: sessions that need you, sessions running now and your projects" width="900"></p>
 
 ## Why AI Office
 
@@ -26,43 +26,43 @@ Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several a
 
 Approve a command without opening the session, see what each agent is doing right now, and pick up new replies. Your projects show what is happening in each one.
 
-<img src="packaging/releases/images/home.jpg" alt="Home with sessions that need you, running sessions and projects" width="900">
+<img src="docs/images/home.jpg" alt="Home with sessions that need you, running sessions and projects" width="900">
 
 ### Workspace: every project and session
 
 **Projects**, **Sessions** and **Archived** in one place. What needs you sits on top with **Allow / Always / Deny** (press **N** for the next one). Below it, every session, searchable and filtered by project, status, model or where it started.
 
-<img src="packaging/releases/images/workspace.jpg" alt="Workspace: two sessions waiting for approval on top, then every session with its project" width="900">
+<img src="docs/images/workspace.jpg" alt="Workspace: two sessions waiting for approval on top, then every session with its project" width="900">
 
 ### From your phone
 
 Your Mac does the work; your phone keeps up. Approve actions, read replies and start new sessions from anywhere over [Tailscale](https://tailscale.com). Nothing is opened to the internet.
 
-<img src="packaging/releases/images/phone.jpg" alt="AI Office on a phone: Home and Workspace with sessions that need you" width="900">
+<img src="docs/images/phone.jpg" alt="AI Office on a phone: Home and Workspace with sessions that need you" width="900">
 
 ### Projects
 
 A page for each project: its sessions, its Later list and scheduled tasks, skills, files, memory and artifacts. Sessions you started in Terminal or VS Code are sorted in by the folder they ran in.
 
-<img src="packaging/releases/images/project.jpg" alt="A project page with sessions, Later items and artifacts" width="900">
+<img src="docs/images/project.jpg" alt="A project page with sessions, Later items and artifacts" width="900">
 
 ### Sessions with every model
 
 Chat with Claude, ChatGPT, Gemini or Kimi, switch account or model, see each step the agent takes, and open the pages and files it wrote right next to the chat. Move a session's context to another model when one hits its limit.
 
-<img src="packaging/releases/images/session.jpg" alt="A session: the request, the steps the agent took and the result" width="900">
+<img src="docs/images/session.jpg" alt="A session: the request, the steps the agent took and the result" width="900">
 
 ### Plan
 
 Your to-dos, the **Later** list your agents keep for you in each project, and scheduled sessions on a 7-day calendar ("every Monday at 08:30, prepare the sales report").
 
-<img src="packaging/releases/images/plan.jpg" alt="Plan: scheduled tasks for the week, Later items by project and personal to-dos" width="900">
+<img src="docs/images/plan.jpg" alt="Plan: scheduled tasks for the week, Later items by project and personal to-dos" width="900">
 
 ### Memory
 
 See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Claude Code's memory). **Shared memory** lets Claude Code and Codex search your earlier work from any folder. **Memory Graph** maps your work into areas, systems, decisions and open items, each with its source. AI Office keeps no memory of its own and adds nothing to sessions.
 
-<img src="packaging/releases/images/memory-graph.jpg" alt="Memory Graph: work areas with their systems, decisions and open items" width="900">
+<img src="docs/images/memory-graph.jpg" alt="Memory Graph: work areas with their systems, decisions and open items" width="900">
 
 ### And more
 
@@ -79,7 +79,7 @@ See what your assistants keep in their own notes (`CLAUDE.md`, `AGENTS.md`, Clau
 **Mac** (Apple Silicon or Intel): open **Terminal**, paste this line and press Enter. No Homebrew, password or developer tools needed; it brings its own Node.js.
 
 ```bash
-curl -fsSL https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh | sh
 ```
 
 Or with [Homebrew](https://brew.sh) (use one of the two, not both):
@@ -92,10 +92,17 @@ ai-office start
 **Windows 10 / 11 (beta):** open **PowerShell**, paste this line and press Enter. No admin rights needed.
 
 ```powershell
-irm https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.ps1 | iex
+irm https://github.com/ozgunakin/ai-office/releases/latest/download/install.ps1 | iex
 ```
 
-Then open [http://localhost:4320](http://localhost:4320); on your own computer no key is needed. A short welcome guide walks you through accounts, your home folder, past sessions and memory. Update with `ai-office update`, check with `ai-office doctor`. More (phone, accounts, uninstall, what is not on Windows yet): [ai-office-releases](https://github.com/ozgunakin/ai-office-releases#install-macos).
+Then open [http://localhost:4320](http://localhost:4320); on your own computer no key is needed. AI Office starts with your computer from then on, and a short welcome guide walks you through accounts, your home folder, past sessions and memory.
+
+- **Accounts** AI Office finds signed in on your computer (Claude Code, Codex) are added on their own. More under **Settings → Accounts**: Claude (a subscription through Claude Code, or an Anthropic API key), ChatGPT (a subscription through Codex), Gemini and Kimi (an API key; Kimi also with a Kimi Code plan).
+- **Phone, tablet or another computer:** install [Tailscale](https://tailscale.com) on both, then **Settings → Devices → Connect a device** and scan the QR code or type the short code.
+- **Update** with `ai-office update`: it backs up the database, installs the new version and restarts AI Office.
+- **Uninstall** with `ai-office uninstall` (with Homebrew, then `brew uninstall ai-office`). Your data stays in `~/.ai-office`; delete that folder to remove it too.
+- **Windows (beta):** Claude Code also needs [Git for Windows](https://git-scm.com/download/win). Not on Windows yet: finding sessions that run in other terminals or VS Code, the list of dev servers, PDF text for models other than Claude, and the system folder window.
+- **Setting up with an AI assistant?** The [step-by-step setup guide](https://github.com/ozgunakin/homebrew-ai-office#setup-guide-for-people-and-ai-assistants) has a command, a check and a fix for every step.
 
 **Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office sends anonymous usage numbers (never your messages, files or names); see [Usage statistics](#usage-statistics) for what is sent and how to turn it off.
 
@@ -199,6 +206,10 @@ AI Office sends simple anonymous usage numbers so we can see what is useful and 
 ## Contributing
 
 Plain Node.js and a web app in plain HTML, CSS and JavaScript, no build step. To run it from a git checkout and work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Questions and bugs
+
+Open an [issue](https://github.com/ozgunakin/ai-office/issues). Please don't paste sign-in keys, API keys or private conversation text.
 
 ## License
 

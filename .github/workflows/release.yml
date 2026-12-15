@@ -1,7 +1,6 @@
-# Bir sürüm tag'i (v1.2.3) gelince: paketi hazırla, ai-office-releases'te Release olarak yayınla (tek satırlık kurulum için SHA256SUMS,
-# Mac'in install.sh'ı ve Windows'un install.ps1'i da),
-# homebrew-ai-office'teki tarifi güncelle. İki açık repodaki README ve LICENSE buradaki packaging/ klasöründen gelir.
-# Gerekli repo secret'ı: PUBLISH_TOKEN (fine-grained token; ai-office-releases ve homebrew-ai-office üzerinde Contents: Read and write).
+# Bir sürüm tag'i (v1.2.3) gelince: paketi hazırla, bu repoda Release olarak yayınla (tek satırlık kurulum için SHA256SUMS,
+# Mac'in install.sh'ı ve Windows'un install.ps1'i da), homebrew-ai-office'teki tarifi ve README'yi güncelle.
+# Release bu reponun kendi token'ıyla açılır. Gerekli repo secret'ı: PUBLISH_TOKEN (fine-grained token; homebrew-ai-office üzerinde Contents: Read and write).
 name: Release
 
 on:
@@ -9,14 +8,12 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
-      RELEASES: ozgunakin/ai-office-releases
       TAP: ozgunakin/homebrew-ai-office
     steps:
       - uses: actions/checkout@v4
@@ -38,27 +35,20 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      # Önce README ve LICENSE: boş repoda Release açılamıyor (ilk commit gerekiyor)
-      - name: README and LICENSE in the releases repository
-        run: |
-          git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${RELEASES}.git" releases
-          cp packaging/releases/README.md LICENSE releases/
-          # README'deki görseller (Homebrew reposunun README'si de buradan gösterir)
-          rm -rf releases/images && cp -R packaging/releases/images releases/images
-          cd releases
-          git add -A README.md LICENSE images
-          git diff --cached --quiet || { git commit -qm "AI Office $VERSION"; git push -q origin HEAD:main; }
-
       - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           notes="packaging/release-notes/$GITHUB_REF_NAME.md"
           [ -f "$notes" ] || { echo "AI Office $VERSION" > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"; }
           # Tek satırlık kurulum (Mac install.sh, Windows install.ps1) en son sürümün SHA256SUMS'ından paketi bulur ve doğrular (latest/download/… sabit adresler)
           (cd dist && sha256sum "ai-office-$VERSION.tar.gz" > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" "dist/ai-office-$VERSION.tar.gz" dist/SHA256SUMS packaging/macos/install.sh packaging/windows/install.ps1 \
-            --repo "$RELEASES" --target main --title "AI Office $VERSION" --notes-file "$notes"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "AI Office $VERSION" --notes-file "$notes"
 
       - name: Update the Homebrew formula
+        env:
+          GH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
         run: |
           git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${TAP}.git" tap
           mkdir -p tap/Formula

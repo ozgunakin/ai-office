@@ -73,7 +73,8 @@ public/           the web app (plain HTML, CSS and JavaScript, no build step)
 bin/ai-office     the `ai-office` command on macOS (launchd login service; Homebrew mode when AI_OFFICE_BREW=1)
 bin/ai-office.mjs the `ai-office` command on Windows
 scripts/package.sh       the release package
-packaging/        Homebrew formula template, installers, public README, release notes
+packaging/        Homebrew formula and its README, installers, release notes
+docs/images/      README screenshots
 test/             node:test tests
 tools/            mobile-overflow.mjs (phone-width check) and service scripts
 ```

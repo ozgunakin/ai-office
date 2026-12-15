@@ -1,6 +1,6 @@
 # Installs or updates AI Office on Windows. Needs only PowerShell 5.1 (built into Windows 10 and 11); no admin rights.
 #
-#   irm https://github.com/ozgunakin/ai-office-releases/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/ozgunakin/ai-office/releases/latest/download/install.ps1 | iex
 #
 # What it does:
 #   1. Downloads the official Node.js 22 (nodejs.org) into AI Office's own folder and checks its SHA-256.
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is much slower with the progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$Releases = 'https://github.com/ozgunakin/ai-office-releases/releases'
+$Releases = 'https://github.com/ozgunakin/ai-office/releases'
 $Root = if ($env:AI_OFFICE_ROOT) { $env:AI_OFFICE_ROOT } else { Join-Path $env:LOCALAPPDATA 'ai-office' }
 $DataDir = if ($env:AI_OFFICE_HOME) { $env:AI_OFFICE_HOME } else { Join-Path $HOME '.ai-office' }
 $Updating = $env:AI_OFFICE_UPDATE -eq '1'
