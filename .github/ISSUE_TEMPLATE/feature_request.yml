@@ -1,0 +1,33 @@
+name: Feature request
+description: An idea for something AI Office could do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AI Office is a shell around your AI tools: it keeps no memory of its own, calls no model in the background and only reads the tools' own files. Ideas that fit this are the easiest to take on.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem or the situation, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it working in AI Office.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: A workaround, another tool, or not at all.
+  - type: checkboxes
+    id: pr
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to send a pull request for this.

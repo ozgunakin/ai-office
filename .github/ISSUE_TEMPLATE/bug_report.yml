@@ -1,0 +1,79 @@
+name: Bug report
+description: Something in AI Office does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please don't paste sign-in keys, API keys or private conversation text anywhere in this form.
+        Found a security problem? Don't open an issue; see [SECURITY.md](https://github.com/ozgunakin/ai-office/blob/main/SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AI Office version
+      description: The output of `ai-office version`.
+      placeholder: "0.6.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Homebrew
+        - One-line installer
+        - From a git checkout
+    validations:
+      required: true
+  - type: checkboxes
+    id: tools
+    attributes:
+      label: Which AI tools are involved?
+      options:
+        - label: Claude (Claude Code or API key)
+        - label: ChatGPT (Codex)
+        - label: Gemini
+        - label: Kimi
+        - label: None / not related to a session
+  - type: dropdown
+    id: device
+    attributes:
+      label: Where did it happen?
+      options:
+        - On the computer running AI Office
+        - On a connected phone or tablet
+        - On another connected computer
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: "`ai-office logs 100` shows the last lines of the log. Check that nothing private is in it before pasting."
+      render: text
