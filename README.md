@@ -104,7 +104,7 @@ Then open [http://localhost:4320](http://localhost:4320); on your own computer n
 - **Windows (beta):** Claude Code also needs [Git for Windows](https://git-scm.com/download/win). Not on Windows yet: finding sessions that run in other terminals or VS Code, the list of dev servers, PDF text for models other than Claude, and the system folder window.
 - **Setting up with an AI assistant?** The [step-by-step setup guide](https://github.com/ozgunakin/homebrew-ai-office#setup-guide-for-people-and-ai-assistants) has a command, a check and a fix for every step.
 
-**Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office sends anonymous usage numbers (never your messages, files or names); see [Usage statistics](#usage-statistics) for what is sent and how to turn it off.
+**Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office sends anonymous usage numbers, **on by default** (never your messages, files or names). [Usage statistics](#usage-statistics) explains why, what is sent, and how to turn it off: **Settings → Privacy & security** or `ai-office telemetry off`.
 
 ## Commands
 
@@ -194,14 +194,32 @@ AI Office reads your assistants' files and only writes them when you do somethin
 
 ## Usage statistics
 
-AI Office sends simple anonymous usage numbers so we can see what is useful and what to improve. It counts what is done, never what is written.
+AI Office sends anonymous usage counts, and they are **on by default**. Below: how to turn them off, why they are on, and exactly what is sent.
 
-- **Sent:** app version, macOS version and chip; that the app was used that day; which pages and features are used, how often and for how many minutes (an add-on page by its id, like `addon:costs`); which kinds of AI accounts are connected (for example a Claude subscription) and how many; provider, mode and model name of new sessions (unknown model names become `other`); error codes; whether a phone is connected.
+### Turn it off
+
+- **In the app:** **Settings → Privacy & security → Usage statistics**, switch it off.
+- **In Terminal:** `ai-office telemetry off` (also `on`, `status`, and `show` to see what was sent).
+- **So nothing is ever sent, from the first start:** set `AI_OFFICE_TELEMETRY=0` (or `DO_NOT_TRACK=1`) when you install or start AI Office:
+  ```bash
+  curl -fsSL https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh | AI_OFFICE_TELEMETRY=0 sh
+  AI_OFFICE_TELEMETRY=0 ai-office start      # Homebrew
+  ```
+  While it is set, the switch in Settings stays off and cannot be turned on.
+
+Turning it off stops sending right away and deletes counts not sent yet. It stays off after updates. The welcome guide on first start says that statistics are on and where to turn them off.
+
+### Why it is on by default
+
+AI Office is a small project. Without these numbers there is no way to know which features people use, which ones nobody finds, or which errors happen on other people's computers. Opt-in statistics are turned on by very few people, so they would not answer these questions. Instead, what is sent is kept small and anonymous, you can see every number before and after it goes out, and turning it off takes one click.
+
+### What is sent
+
+- **Sent:** app version, operating system version and chip; that the app was used that day; which pages and features are used, how often and for how many minutes (an add-on page by its id, like `addon:costs`); which kinds of AI accounts are connected (for example a Claude subscription) and how many; provider, mode and model name of new sessions (unknown model names become `other`); error codes; whether a phone is connected.
 - **Never sent:** messages and replies, file and folder paths, project and repository names, email addresses, account names, API keys, device names.
-- Counts are kept on this Mac (`usage_counts` in the database) and sent about once an hour to PostHog (EU cloud), tied only to a random ID for this install. IP addresses are not used for location.
-- The welcome window (first start) says so. Turn it off in **Settings → Privacy & security**, with `ai-office telemetry off`, or with `AI_OFFICE_TELEMETRY=0` / `DO_NOT_TRACK=1`. Turning it off deletes counts not sent yet. **Show data sent** (or `ai-office telemetry show`) shows exactly what went out; **New ID** starts a new random ID.
-- Off while running from a git checkout, so development use is not counted. `AI_OFFICE_TELEMETRY=1` turns it on there; those events carry `internal: true` so they can be filtered out.
-- Code: `server/telemetry.js` (only listed page, feature, provider and model names are counted).
+- **How:** counts are kept on your computer (`usage_counts` in the database) and sent about once an hour to PostHog (EU cloud), tied only to a random ID for this install. IP addresses are not used for location. **Show data sent** (in Settings) or `ai-office telemetry show` shows exactly what went out; **New ID** starts a new random ID.
+- Off when running from a git checkout, so development is not counted (`AI_OFFICE_TELEMETRY=1` turns it on there; those events are marked `internal`).
+- Code: [`server/telemetry.js`](server/telemetry.js); only names on its lists of pages, features, providers and models are counted.
 
 ## Contributing
 

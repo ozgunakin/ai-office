@@ -141,4 +141,7 @@ Run `ai-office uninstall` first: it also removes shared memory from Claude Code 
 
 ## Usage statistics
 
-AI Office sends simple anonymous usage numbers about once an hour (which pages and features are used, app and macOS version, kinds of accounts connected, model names, error codes). Messages, replies, files, folder and project names, email addresses and keys are never sent. Turn it off in **Settings → Privacy & security** or with `ai-office telemetry off` (`DO_NOT_TRACK=1` also works); `ai-office telemetry show` shows exactly what was sent. Details: [Usage statistics](https://github.com/ozgunakin/ai-office#usage-statistics).
+AI Office sends anonymous usage counts, **on by default**: which pages and features are used, app and macOS version, kinds of accounts connected, model names and error codes. Messages, replies, files, folder and project names, email addresses and keys are never sent.
+
+**Turn it off:** **Settings → Privacy & security → Usage statistics**, or `ai-office telemetry off`. To make sure nothing is ever sent, start it with `AI_OFFICE_TELEMETRY=0 ai-office start` (or set `DO_NOT_TRACK=1`). `ai-office telemetry show` shows exactly what was sent. Why it is on by default and the full list: [Usage statistics](https://github.com/ozgunakin/ai-office#usage-statistics).
+
