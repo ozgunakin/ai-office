@@ -23,7 +23,7 @@ jobs:
       # Deneme kurulumu kullanım istatistiği göndermesin (ai-office start bunu servise de geçirir)
       AI_OFFICE_TELEMETRY: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build the package (as the release does)
         timeout-minutes: 3
@@ -79,7 +79,7 @@ jobs:
         if: always()
         run: tail -n 80 "$HOME/.ai-office/server.log" 2>/dev/null || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ai-office-macos-test
           path: dist/

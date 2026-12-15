@@ -16,7 +16,7 @@ jobs:
     env:
       TAP: ozgunakin/homebrew-ai-office
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tag matches package.json
         run: |

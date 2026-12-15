@@ -27,9 +27,9 @@ jobs:
       # Deneme kurulumu kullanım istatistiği göndermesin (ai-office start bunu servise de geçirir)
       AI_OFFICE_TELEMETRY: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -52,7 +52,7 @@ jobs:
           Copy-Item packaging/windows/install.ps1 dist/
 
       # Sürüm çıkmadan gerçek bir Windows'ta denemek için: paket + install.ps1 (çalıştırma sayfasından indirilir, 14 gün durur)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ai-office-windows-test
           path: dist/
