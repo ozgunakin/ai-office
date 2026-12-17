@@ -51,7 +51,7 @@ Greeting, Shared Memory and ⌘K session search, then a task box that starts a s
 - A Claude sign-in error shows how to sign in again (`authHelp`). An error stops counting as "needs you" once the session was opened after it (`errSeen`).
 
 ### Plan (`#plan`)
-Coming up (the next 7 days of scheduled tasks, `planUp`, templates when there are none), Later (`laterList`, items split by `laterSplit`) and My to-dos (only the user; Today = starred; optional project, `todos.project_id`). One search box; three tabs on phones, To-do first.
+Coming up (the next 7 days of scheduled tasks, `planUp`; one line with a Templates button when there are none), For you (the user's own to-dos; Today = starred; optional project, `todos.project_id`) and For agents (the Later list, `laterList`, items split by `laterSplit`). On wide screens For you and For agents fill the window and scroll inside. One search box; three tabs on phones, For you first.
 
 ### Memory (`#memory`)
 Tabs Memory Files | Memory Graph (`state.memMode`, `aio-mem-mode`, `data-memtab`). Memory Files lists the tools' own notes per project; its sticky parts sit below the header (`--memhead-h`). **Memory Graph** (`server/memory-graph.js`) is built by one model call when the user presses Build / Refresh, over notes and, with Shared memory on, the newest conversations (secrets masked with `redact`); `cleanGraph` drops unknown sources, kinds and links; building runs as a server job. Its bar (`mmBarHTML`) stays in the sticky header; full screen is a CSS overlay (`mmFull`). **Ask** (the Shared memory button, `POST /api/memory/ask`): with Shared memory off the scope's notes go to the model; with it on, a small call picks search words, the shared memory search finds excerpts and the answer cites them.

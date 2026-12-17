@@ -2163,7 +2163,12 @@ function paintTodos() {
   for (const l of document.querySelectorAll('.todo-listbox')) l.innerHTML = todoList({ groups: l.dataset.groups === '1', pid: l.dataset.pid || '' });
   planCounts();
   if (state.route === 'guide') paintGuide(); // kurulum adımlarındaki "Add a to-do"
-  const ot = $('#ov-todos'); if (ot) { const f = document.activeElement?.id === 'ov-todo-new'; ot.innerHTML = ovTodos(); if (f) $('#ov-todo-new')?.focus(); }
+  const ot = $('#ov-todos'); if (ot) {
+    const f = document.activeElement?.id === 'ov-todo-new', top = ot.querySelector('.hm-todo-scroll')?.scrollTop || 0;
+    ot.innerHTML = ovTodos(); if (f) $('#ov-todo-new')?.focus();
+    const sc = ot.querySelector('.hm-todo-scroll'); if (sc) sc.scrollTop = top; // işaretleyince liste başa atlamasın
+    const n = $('#hm-todo-n'); if (n) n.textContent = hmTodoN();
+  }
   const b = $('.ov-todo-btn'); if (b) b.innerHTML = ovTodoBtn();
 }
 /** "today 14:05", "yesterday", "2 Nov" (başka yılsa "2 Nov 2025"); tam tarih üstüne gelince */
@@ -2549,11 +2554,12 @@ function wrFocus(on) {
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.documentElement.classList.remove('wr-focus'); });
 
 // ---------- Plan (#plan): henüz oturum olmamış işler ----------
-// Üstte Coming up (zamanlı görevlerin bu haftası; hiç yoksa örnek şablonlar), solda Later (ajanların bıraktıkları, projeye göre, kısaltılmış),
-// sağda My to-dos (kişisel). Telefonda üçü sekme (seçili sekme cihazda). Başlıktaki arama Later ve to-do'yu süzer.
+// Üstte Coming up (zamanlı görevlerin bu haftası; hiç yoksa tek satır, şablonlar Templates ile), solda For you (kişisel to-do'lar),
+// sağda For agents (Later: ajanların bıraktıkları, projeye göre, kısaltılmış). Telefonda üçü sekme (seçili sekme cihazda). Başlıktaki arama Later ve to-do'yu süzer.
 // Telefonda sekmeler: To-do ilk ve varsayılan (kullanıcı isteği 2026-12-03; anahtar değişti ki herkes To-do ile başlasın)
 state.planCol = store.get('aio-plan-tab') || 'todo';
-const PLAN_COLS = [['todo', 'To-do'], ['sched', 'Coming up'], ['later', 'Later']];
+// Home'daki gibi For you (kendi to-do'ların) / For agents (Later: ajanların bıraktığı işler); Later'ın ajanlara ait olduğu adından anlaşılsın
+const PLAN_COLS = [['todo', 'For you'], ['sched', 'Coming up'], ['later', 'For agents']];
 const planN = (k) => (k === 'todo' ? (state.todos ? todoOpen().length : '') : k === 'later' ? (state.later ? laterItems().length : '') : (state.schedules ? state.schedules.length : ''));
 function planCounts() { if (state.route === 'plan') for (const [k] of PLAN_COLS) { const el = $(`#plan-n-${k}`); if (el) el.textContent = planN(k); } }
 function planGo(col) {
@@ -2579,14 +2585,15 @@ function schTemplate(i) {
     kind: t.kind, time: t.time, days: t.days || [1], every: 6, cron: '0 9 * * 1-5', missed: 'run', notify: 'needs', enabled: true, prev: null };
   sheetSchedule();
 }
-state.planSchAll = false;
+state.planSchAll = false; state.planTpl = false;
 /** Coming up: bugünden 7 gün; bugün çalışmış olan ✓ (ya da hata), sıradakiler saatiyle. Görevlerin tam listesi (düzenle, durdur, sil) "Manage" altında. */
 function planUp() {
-  const head = `<div class="plan-ch"><span class="hm-ico" style="--c:#0284c7">${icon('timer', 'sm')}</span><h2>Coming up</h2><span class="n" id="plan-n-sched">${planN('sched')}</span><small class="hide-mobile">· scheduled tasks · runs by itself on this Mac</small><span class="spacer"></span>${state.schedules?.length ? `<button class="btn sm ghost" type="button" data-planschall>${state.planSchAll ? 'Show the week' : `Manage ${state.schedules.length} ${state.schedules.length === 1 ? 'task' : 'tasks'}`}</button>` : ''}<button class="btn sm primary" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>
-    <p class="plan-sub">A scheduled task opens a normal session at the time you pick, with the same account, model and permissions every time. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p>`;
+  const head = `<div class="plan-ch"><span class="hm-ico" style="--c:#0284c7">${icon('timer', 'sm')}</span><h2>Coming up</h2><span class="n" id="plan-n-sched">${planN('sched')}</span><small class="hide-mobile">· ${state.schedules && !state.schedules.length ? 'no scheduled tasks yet' : 'scheduled tasks'} · runs by itself on this Mac</small><span class="spacer"></span>${state.schedules?.length ? `<button class="btn sm ghost" type="button" data-planschall>${state.planSchAll ? 'Show the week' : `Manage ${state.schedules.length} ${state.schedules.length === 1 ? 'task' : 'tasks'}`}</button>` : state.schedules ? `<button class="btn sm ghost" type="button" data-plantpl aria-expanded="${state.planTpl}">Templates ${icon('down', 'sm')}</button>` : ''}<button class="btn sm primary" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
+  const sub = `<p class="plan-sub">A scheduled task opens a normal session at the time you pick, with the same account, model and permissions every time. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p>`;
   if (!state.schedules) return `${head}<div class="plan-body"><div class="dim">${state.schErr ? esc(state.schErr) : 'Loading…'}</div></div>`;
-  if (!state.schedules.length) return `${head}<div class="plan-tpl">${SCH_TEMPLATES.map((t, i) => `<div class="plan-tp"><b>${esc(t.when)}</b><span>“${esc(t.prompt)}”</span><button class="btn sm" type="button" data-schtpl="${i}">Use this</button></div>`).join('')}</div>`;
-  if (state.planSchAll) return `${head}<div class="plan-body" id="sch-list">${schList()}</div>`;
+  // Hiç görev yokken tek satır (to-do'lar üste çıksın); şablonlar Templates ile açılır
+  if (!state.schedules.length) return state.planTpl ? `${head}${sub}<div class="plan-tpl">${SCH_TEMPLATES.map((t, i) => `<div class="plan-tp"><b>${esc(t.when)}</b><span>“${esc(t.prompt)}”</span><button class="btn sm" type="button" data-schtpl="${i}">Use this</button></div>`).join('')}</div>` : head;
+  if (state.planSchAll) return `${head}${sub}<div class="plan-body" id="sch-list">${schList()}</div>`;
   const day0 = new Date(); day0.setHours(0, 0, 0, 0);
   const days = [...Array(7)].map((_, i) => { const d = new Date(day0); d.setDate(d.getDate() + i); return { start: d.getTime(), end: d.getTime() + 864e5, d, jobs: [] }; });
   for (const x of state.schedules) {
@@ -2598,27 +2605,29 @@ function planUp() {
   const MAX = 4;
   return `${head}<div class="plan-days">${days.map((d, i) => { const l = d.jobs.sort((a, b) => a.t - b.t); return `<div class="plan-day${i === 0 ? ' today' : ''}"><h4>${i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : d.d.toLocaleDateString('en-GB', { weekday: 'short' })}<span>${d.d.getDate()}</span></h4>${l.slice(0, MAX).map(job).join('')}${l.length > MAX ? `<button class="plan-jmore" type="button" data-planschall>+${l.length - MAX} more</button>` : ''}${l.length ? '' : '<span class="plan-none">—</span>'}</div>`; }).join('')}</div>`;
 }
-function paintPlanUp() { const el = $('#plan-up'); if (el) el.innerHTML = planUp(); }
+function paintPlanUp() { const el = $('#plan-up'); if (el) { el.innerHTML = planUp(); el.classList.toggle('plan-up-min', !!state.schedules && !state.schedules.length && !state.planTpl); } }
 function viewPlan() {
   loadTodos(); loadLater(); loadSchedules();
   if (!PLAN_COLS.some(([k]) => k === state.planCol)) state.planCol = 'todo';
   const on = (k) => (state.planCol === k ? ' m-on' : '');
   const initials = (state.data?.owner || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  // To-do önde ve geniş (her gün elle kullanılan liste), Later yanında; masaüstünde ikisi de kendi içinde kayar
   return `<div class="wr navy wr-plan">
     <header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('todo')}</span><div><h1>Plan</h1><small>What comes next, before it becomes a session</small></div></div>
       <div class="wr-tools"><input class="input wr-search" id="plan-q" type="search" placeholder="Search to-dos and later…" value="${esc(state.laterQ)}" autocomplete="off" aria-label="Search to-dos and later"></div></header>
     <div class="wr-board">
       <div class="seg plan-seg" role="tablist" aria-label="Plan">${PLAN_COLS.map(([k, l]) => `<button type="button" role="tab" class="${state.planCol === k ? 'on' : ''}" aria-selected="${state.planCol === k}" data-plancol="${k}">${l}</button>`).join('')}</div>
-      <section class="panel plan-up plan-col${on('sched')}" data-pc="sched" id="plan-up">${planUp()}</section>
+      <section class="panel plan-up plan-col${on('sched')}${state.schedules && !state.schedules.length && !state.planTpl ? ' plan-up-min' : ''}" data-pc="sched" id="plan-up">${planUp()}</section>
       <div class="plan-grid">
-        <section class="panel plan-later plan-col${on('later')}" data-pc="later">
-          <div class="plan-ch"><span class="hm-ico" style="--c:#0ea5e9">${icon('pin', 'sm')}</span><h2>Later</h2><span class="n" id="plan-n-later">${planN('later')}</span><span class="spacer"></span><small>left by your agents · they remove it when done</small></div>
-          <div class="plan-body" id="later-list">${laterList()}</div>
-        </section>
         <section class="panel plan-todo plan-col${on('todo')}" data-pc="todo">
-          <div class="plan-ch"><span class="hm-ico" style="--c:#14b8a6">${icon('todo', 'sm')}</span><h2>My to-dos</h2><span class="n" id="plan-n-todo">${planN('todo')}</span><span class="spacer"></span><span class="plan-me">${initials ? `<i>${esc(initials)}</i>` : ''}only you</span></div>
-          <p class="plan-sub">Small things you do yourself. Agents don’t touch this list.</p>
+          <div class="plan-ch"><span class="hm-ico" style="--c:#14b8a6">${icon('check', 'sm')}</span><h2>For you</h2><span class="n" id="plan-n-todo">${planN('todo')}</span><span class="spacer"></span><span class="plan-me">${initials ? `<i>${esc(initials)}</i>` : ''}only you</span></div>
+          <p class="plan-sub">Your own to-dos: small things you do yourself. Agents don’t touch this list.</p>
           <div class="plan-body">${todoAddForm('todo-new', 'Add a to-do…', true)}<div id="todo-list" class="todo-listbox" data-groups="1">${todoList({ groups: true })}</div></div>
+        </section>
+        <section class="panel plan-later plan-col${on('later')}" data-pc="later">
+          <div class="plan-ch"><span class="hm-ico" style="--c:#0ea5e9">${icon('pin', 'sm')}</span><h2>For agents</h2><span class="n" id="plan-n-later">${planN('later')}</span><span class="spacer"></span><span class="plan-me">${icon('spark', 'sm')}Later list</span></div>
+          <p class="plan-sub">What your sessions left for later. Start hands one to a new session.</p>
+          <div class="plan-body" id="later-list">${laterList()}</div>
         </section>
       </div>
     </div>
@@ -2631,9 +2640,10 @@ document.addEventListener('input', (e) => {
   for (const b of document.querySelectorAll('.todo-listbox[data-groups="1"]')) b.innerHTML = todoList({ groups: true });
 });
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-schtpl], [data-planschall]');
+  const t = e.target.closest('[data-schtpl], [data-planschall], [data-plantpl]');
   if (!t) return;
   if (t.dataset.schtpl) { schTemplate(Number(t.dataset.schtpl)); return; }
+  if (t.hasAttribute('data-plantpl')) { state.planTpl = !state.planTpl; paintPlanUp(); return; }
   state.planSchAll = !state.planSchAll; paintPlanUp();
 });
 document.addEventListener('click', (e) => {
@@ -2742,7 +2752,7 @@ function viewOverview() {
         <div class="hm-empty"><div class="hm-ghosts pj" aria-hidden="true"><span><i></i><i></i></span><span><i></i><i></i></span><span><i></i><i></i></span></div><b>Your projects will show up here</b>
           <span>A project is a folder plus its sessions, plans and memory. New ones get a folder in ${workDir() ? `your home folder <code>${esc(home(workDir()))}</code>` : 'your home folder'}; you can also point one at a folder you already have.</span></div></section>`}
       <div class="hm-two">
-        <section class="panel hm-sec"><div class="hm-sh">${ico('check', '#14b8a6')}<h2>For you</h2><span class="hm-cnt" id="hm-todo-n"></span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="todo">All ›</button></div><small class="hm-sub">Your own to-dos</small>
+        <section class="panel hm-sec"><div class="hm-sh">${ico('check', '#14b8a6')}<h2>For you</h2><span class="hm-cnt" id="hm-todo-n">${hmTodoN()}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-go="todo">All ›</button></div><small class="hm-sub">Your own to-dos</small>
           <div id="ov-todos">${ovTodos()}</div></section>
         <section class="panel hm-sec"><div class="hm-sh">${ico('pin', '#0ea5e9')}<h2>For agents</h2><span class="hm-cnt">${laterItems().length ? `· ${laterItems().length}` : ''}</span><span class="spacer"></span><button class="linkish hm-more" type="button" data-act="open-later">All ›</button></div><small class="hm-sub">Later items in your projects. Start hands one to a new session.</small>
           <div id="ov-later">${hmLaterHTML()}</div></section>
@@ -2985,8 +2995,10 @@ function ovTodos() {
   loadTodos();
   if (!state.todos) return '<div class="dim">Loading…</div>';
   const open = todoOpen();
-  return `${todoAddForm('ov-todo-new', 'Add a to-do… (T)')}${open.length ? `<div class="later-list">${open.slice(0, 4).map(todoRow).join('')}</div>` : '<p class="ov2-empty">Nothing to do.</p>'}${open.length > 4 ? `<button class="linkish ov2-also" type="button" data-go="todo">${open.length - 4} more</button>` : ''}`;
+  // Hepsi kutunun içinde kayar (ilk 4 + "N more" yerine; kullanıcı listeyi her gün kullanıyor)
+  return `${todoAddForm('ov-todo-new', 'Add a to-do… (T)')}${open.length ? `<div class="later-list hm-todo-scroll">${open.map(todoRow).join('')}</div>` : '<p class="ov2-empty">Nothing to do.</p>'}`;
 }
+const hmTodoN = () => (state.todos && todoOpen().length ? `· ${todoOpen().length}` : '');
 /** Projelerde Later'a bırakılanlardan ilk 3 (Start ile oturum açılır) */
 function ovLater() {
   loadLater();
