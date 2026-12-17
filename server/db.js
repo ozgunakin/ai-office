@@ -1,4 +1,4 @@
-// SQLite (node:sqlite) — hesaplar, oturumlar, oturum olayları ve arama indeksi.
+// SQLite (node:sqlite) — accounts, sessions, session events and the search index.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,10 +17,10 @@ db.exec(`
     provider    TEXT NOT NULL,              -- claude | openai | gemini
     auth        TEXT NOT NULL,              -- subscription | api
     label       TEXT NOT NULL,
-    config_dir  TEXT,                       -- CLAUDE_CONFIG_DIR / CODEX_HOME; null = varsayılan
+    config_dir  TEXT,                       -- CLAUDE_CONFIG_DIR / CODEX_HOME; null = default
     is_default  INTEGER NOT NULL DEFAULT 0,
     enabled     INTEGER NOT NULL DEFAULT 1,
-    meta        TEXT NOT NULL DEFAULT '{}', -- e-posta, plan, son limit bilgisi vb.
+    meta        TEXT NOT NULL DEFAULT '{}', -- email, plan, latest limit info, etc.
     created_at  INTEGER NOT NULL
   );
 
@@ -33,7 +33,7 @@ db.exec(`
     cwd           TEXT,
     title         TEXT NOT NULL,
     status        TEXT NOT NULL DEFAULT 'idle', -- idle | running | waiting | error | closed
-    permission    TEXT,                     -- Claude izin modu ya da Codex sandbox
+    permission    TEXT,                     -- Claude permission mode or Codex sandbox
     last          TEXT NOT NULL DEFAULT '',
     cost_usd      REAL NOT NULL DEFAULT 0,
     tokens        INTEGER NOT NULL DEFAULT 0,
@@ -64,29 +64,29 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS memories (
     id              TEXT PRIMARY KEY,
-    project_id      TEXT,                   -- null = genel hafıza
+    project_id      TEXT,                   -- null = general memory
     kind            TEXT NOT NULL DEFAULT 'fact', -- decision | fact | preference
     text            TEXT NOT NULL,
-    source_session  TEXT,                   -- hangi oturumdan çıkarıldı (elle eklendiyse null)
+    source_session  TEXT,                   -- session it was extracted from (null if added by hand)
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS memory_summaries (
-    scope       TEXT PRIMARY KEY,           -- '' = genel, aksi halde proje id
-    content     TEXT NOT NULL,              -- Markdown özet
-    sources     TEXT NOT NULL DEFAULT '[]', -- okunan dosyalar
+    scope       TEXT PRIMARY KEY,           -- '' = general, otherwise project id
+    content     TEXT NOT NULL,              -- Markdown summary
+    sources     TEXT NOT NULL DEFAULT '[]', -- files read
     model       TEXT,
-    edited      INTEGER NOT NULL DEFAULT 0, -- kullanıcı elle düzenledi mi
+    edited      INTEGER NOT NULL DEFAULT 0, -- whether the user edited it by hand
     updated_at  INTEGER NOT NULL
   );
 
-  -- Uygulama dışında (Terminal, VS Code, masaüstü) yazılıp sağlayıcının geçmiş dosyasında bulunan mesajlar
+  -- Messages written outside the app (Terminal, VS Code, desktop) and found in the provider's history file
   CREATE TABLE IF NOT EXISTS external_events (
     session_id  TEXT NOT NULL,
     key         TEXT NOT NULL,              -- tool:<id> | res:<id> | text:<hash> | user:<hash>
-    anchor      TEXT,                       -- hemen öncesindeki bilinen olayın anahtarı (null = sona)
-    ord         INTEGER NOT NULL,           -- bulunma sırası
+    anchor      TEXT,                       -- key of the known event right before it (null = at the end)
+    ord         INTEGER NOT NULL,           -- order in which it was found
     data        TEXT NOT NULL,
     found_at    INTEGER NOT NULL,
     PRIMARY KEY (session_id, key)
@@ -98,37 +98,37 @@ db.exec(`
   );
 `);
 
-// Sonradan eklenen kolonlar (mevcut veritabanlarını bozmadan)
+// Columns added later (without breaking existing databases)
 const columns = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
 const sessionCols = columns('sessions');
 if (!sessionCols.includes('project_id')) db.exec('ALTER TABLE sessions ADD COLUMN project_id TEXT');
 if (!sessionCols.includes('pinned')) db.exec('ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
 if (!sessionCols.includes('archived')) db.exec('ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
-if (!sessionCols.includes('model')) db.exec('ALTER TABLE sessions ADD COLUMN model TEXT'); // null = hesabın varsayılanı
-if (!sessionCols.includes('mem_seq')) db.exec('ALTER TABLE sessions ADD COLUMN mem_seq INTEGER NOT NULL DEFAULT 0'); // hafızaya işlenen son olay
-if (!sessionCols.includes('memory')) db.exec('ALTER TABLE sessions ADD COLUMN memory TEXT'); // oturuma verilen hafıza (başlangıçtaki hali)
-if (!columns('memories').includes('source_file')) db.exec('ALTER TABLE memories ADD COLUMN source_file TEXT'); // içe aktarılan not dosyası
-if (!sessionCols.includes('ctx_tokens')) db.exec('ALTER TABLE sessions ADD COLUMN ctx_tokens INTEGER'); // bağlamın dolu kısmı (son turdan)
+if (!sessionCols.includes('model')) db.exec('ALTER TABLE sessions ADD COLUMN model TEXT'); // null = the account's default
+if (!sessionCols.includes('mem_seq')) db.exec('ALTER TABLE sessions ADD COLUMN mem_seq INTEGER NOT NULL DEFAULT 0'); // last event processed into memory
+if (!sessionCols.includes('memory')) db.exec('ALTER TABLE sessions ADD COLUMN memory TEXT'); // memory given to the session (as it was at start)
+if (!columns('memories').includes('source_file')) db.exec('ALTER TABLE memories ADD COLUMN source_file TEXT'); // imported note file
+if (!sessionCols.includes('ctx_tokens')) db.exec('ALTER TABLE sessions ADD COLUMN ctx_tokens INTEGER'); // filled part of the context (from the last turn)
 if (!sessionCols.includes('ctx_max')) db.exec('ALTER TABLE sessions ADD COLUMN ctx_max INTEGER');
-// Claude SDK'nın total_cost_usd'si hesap (config klasörü) başına oturumun birikmiş toplamı; yeni süreçte de devam eder.
-// Son görülen toplam burada tutulur ({ hesapId: toplam }), turun maliyeti = yeni toplam - bu değer.
+// Claude SDK's total_cost_usd is the session's running total per account (config folder); it carries on in a new process too.
+// The last seen total is kept here ({ accountId: total }); turn cost = new total - this value.
 if (!sessionCols.includes('sdk_cost')) db.exec('ALTER TABLE sessions ADD COLUMN sdk_cost TEXT');
-if (!columns('projects').includes('folder')) db.exec('ALTER TABLE projects ADD COLUMN folder TEXT'); // null = varsayılan klasör + proje adı
-// Yerler (places.js): oturumun branch'i, dokunduğu dosyalar ve projenin kurallarla mı (1) yoksa elle mi (0) atandığı
+if (!columns('projects').includes('folder')) db.exec('ALTER TABLE projects ADD COLUMN folder TEXT'); // null = default folder + project name
+// Places (places.js): the session's branch, files it touched, and whether the project was assigned by rules (1) or by hand (0)
 if (!sessionCols.includes('branch')) db.exec('ALTER TABLE sessions ADD COLUMN branch TEXT');
 if (!sessionCols.includes('touched')) db.exec("ALTER TABLE sessions ADD COLUMN touched TEXT NOT NULL DEFAULT '[]'");
-// Proje arşivi: arşivlendiği an; o projede sonradan yeni oturum açılırsa proje kendiliğinden arşivden çıkar (projectsRepo.list)
+// Project archive: when it was archived; if a new session is later opened in that project, it leaves the archive automatically (projectsRepo.list)
 if (!columns('projects').includes('archived_at')) db.exec('ALTER TABLE projects ADD COLUMN archived_at INTEGER');
-if (!columns('projects').includes('sort_order')) db.exec('ALTER TABLE projects ADD COLUMN sort_order INTEGER'); // kullanıcının sırası (null = sona, ada göre)
-// Projenin hafızası en son ne zaman ana klasörde birleştirildi ("Sync project memory"; sonrasında değişen notlar sayılır)
+if (!columns('projects').includes('sort_order')) db.exec('ALTER TABLE projects ADD COLUMN sort_order INTEGER'); // user's order (null = at the end, by name)
+// When the project's memory was last merged into the main folder ("Sync project memory"; notes changed after that are counted)
 if (!columns('projects').includes('memory_synced_at')) db.exec('ALTER TABLE projects ADD COLUMN memory_synced_at INTEGER');
-// origin 'app': başka bir uygulamada açılmış oturum; adı (Conductor, AI Office, Cowork…), bilinmiyorsa null ("Other app")
+// origin 'app': session opened in another app; its name (Conductor, AI Office, Cowork…), null if unknown ("Other app")
 if (!sessionCols.includes('app')) db.exec('ALTER TABLE sessions ADD COLUMN app TEXT');
 if (!sessionCols.includes('project_auto'))db.exec('ALTER TABLE sessions ADD COLUMN project_auto INTEGER NOT NULL DEFAULT 0');
-// Bağlamı yeni oturuma aktarılan oturum: yeni oturumun id'si ("Moved" etiketi, War Room Latest'te görünmez)
+// Session whose context was moved to a new session: the new session's id ("Moved" label, not shown in War Room Latest)
 if (!sessionCols.includes('moved_to')) {
   db.exec('ALTER TABLE sessions ADD COLUMN moved_to TEXT');
-  // Önceki aktarımlar: yeni oturumun ilk olayı devir notu; kaynak `from` alanı, yoksa aynı başlıklı en yakın eski oturum
+  // Earlier moves: the new session's first event is the handoff note; source is the `from` field, else the closest older session with the same title
   const firsts = db.prepare(`SELECT s.id, s.title, s.created_at, json_extract(e.data, '$.from') f FROM sessions s
     JOIN events e ON e.session_id = s.id AND e.seq = (SELECT MIN(seq) FROM events WHERE session_id = s.id)
     WHERE e.kind = 'info' AND (json_extract(e.data, '$.text') LIKE 'Taken over from%' OR json_extract(e.data, '$.text') LIKE 'Continued from%')`).all();
@@ -141,7 +141,7 @@ if (!sessionCols.includes('moved_to')) {
 export const now = () => Date.now();
 export const json = (s, fallback = {}) => { try { return JSON.parse(s); } catch { return fallback; } };
 
-// ---------- Hesaplar ----------
+// ---------- Accounts ----------
 export const accountsRepo = {
   list: () => db.prepare('SELECT * FROM accounts ORDER BY provider, is_default DESC, created_at').all().map(rowAccount),
   get: (id) => rowAccount(db.prepare('SELECT * FROM accounts WHERE id = ?').get(id)),
@@ -166,7 +166,7 @@ function rowAccount(r) {
   return { ...r, is_default: !!r.is_default, enabled: !!r.enabled, meta: json(r.meta) };
 }
 
-// ---------- Oturumlar ----------
+// ---------- Sessions ----------
 export const sessionsRepo = {
   get: (id) => db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) || null,
   byProviderSid: (provider, sid) => db.prepare('SELECT * FROM sessions WHERE provider = ? AND provider_sid = ?').get(provider, sid) || null,
@@ -180,7 +180,7 @@ export const sessionsRepo = {
     search.add(s.id, 'title', s.title);
     return sessionsRepo.get(s.id);
   },
-  /** touch=false: updated_at'e dokunma (içe aktarma gibi işlerde sıralama bozulmasın). */
+  /** touch=false: don't touch updated_at (so jobs like import don't disturb the ordering). */
   update(id, patch, { touch = true } = {}) {
     const keys = Object.keys(patch);
     if (!keys.length) return;
@@ -189,7 +189,7 @@ export const sessionsRepo = {
     else db.prepare(`UPDATE sessions SET ${sets} WHERE id = ?`).run(...keys.map((k) => patch[k]), id);
     if (patch.title) { search.removeKind(id, 'title'); search.add(id, 'title', patch.title); }
   },
-  /** Sabitleme, arşiv, proje: sıralamayı bozmasın diye updated_at'e dokunmaz. */
+  /** Pin, archive, project: don't touch updated_at so the ordering isn't disturbed. */
   setFlags(id, patch) {
     const allowed = ['pinned', 'archived', 'project_id', 'project_auto', 'model', 'mem_seq', 'ctx_tokens', 'ctx_max', 'moved_to'];
     const keys = Object.keys(patch).filter((k) => allowed.includes(k));
@@ -206,12 +206,12 @@ export const sessionsRepo = {
   },
   setSdkCost(id, accountId, total) {
     const row = db.prepare('SELECT sdk_cost FROM sessions WHERE id = ?').get(id);
-    let map = {}; try { map = JSON.parse(row?.sdk_cost || '{}'); } catch { /* bozuksa sıfırdan */ }
+    let map = {}; try { map = JSON.parse(row?.sdk_cost || '{}'); } catch { /* start from scratch if broken */ }
     map[accountId] = total;
     db.prepare('UPDATE sessions SET sdk_cost = ? WHERE id = ?').run(JSON.stringify(map), id);
   },
-  /** Verilen andan beri her oturumun turlarına yazılan maliyet ({ oturumId: $ }); "bugün" hesapları için */
-  /** Overview: son günlerde günlük hareketli oturum sayısı, hesap başına günlük ve aylık maliyet, bu hafta proje başına oturum */
+  /** Cost written to each session's turns since the given time ({ sessionId: $ }); for "today" totals */
+  /** Overview: daily active session count over recent days, daily and monthly cost per account, sessions per project this week */
   usage(daysSince, weekSince, monthSince) {
     const day = "date(e.ts / 1000, 'unixepoch', 'localtime')";
     return {
@@ -228,17 +228,17 @@ export const sessionsRepo = {
   },
 };
 
-// ---------- Projeler ----------
+// ---------- Projects ----------
 export const projectsRepo = {
   list: () => {
-    // Arşivden sonra açılan yeni oturum projeyi geri getirir (Terminal'den ya da AI Office'ten, fark etmez)
+    // A new session opened after archiving brings the project back (from Terminal or AI Office, either way)
     db.exec(`UPDATE projects SET archived_at = NULL WHERE archived_at IS NOT NULL
              AND EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = projects.id AND s.created_at > projects.archived_at)`);
     return projectsRepo.rows();
   },
   rows: () => db.prepare(`SELECT p.*, (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id AND s.archived = 0) AS count
                           FROM projects p ORDER BY p.sort_order IS NULL, p.sort_order, p.name COLLATE NOCASE`).all(),
-  /** Kullanıcının verdiği sıra (listede olmayanlar sona, ada göre) */
+  /** The order the user set (those not in the list go last, by name) */
   reorder(ids) {
     const set = db.prepare('UPDATE projects SET sort_order = ? WHERE id = ?');
     db.exec('BEGIN');
@@ -249,7 +249,7 @@ export const projectsRepo = {
     db.prepare('INSERT INTO projects (id, name, color, folder, created_at) VALUES (?, ?, ?, ?, ?)').run(p.id, p.name, p.color, p.folder ?? null, now());
     return projectsRepo.get(p.id);
   },
-  /** folder: undefined = dokunma, null = varsayılana dön */
+  /** folder: undefined = leave as is, null = back to default */
   update(id, { name, color, folder }) {
     const cur = projectsRepo.get(id);
     if (!cur) return null;
@@ -264,7 +264,7 @@ export const projectsRepo = {
   },
 };
 
-// Eski "Main memory" tabloları (memories, memory_summaries) veri kaybolmasın diye duruyor; AI Office artık kendi hafızasını tutmuyor.
+// The old "Main memory" tables (memories, memory_summaries) are kept so no data is lost; AI Office no longer keeps its own memory.
 
 export const externalRepo = {
   list: (sid) => db.prepare('SELECT * FROM external_events WHERE session_id = ? ORDER BY ord').all(sid).map((r) => ({ ...r, data: json(r.data) })),
@@ -275,7 +275,7 @@ export const externalRepo = {
   },
 };
 
-// ---------- Ayarlar ----------
+// ---------- Settings ----------
 export const settingsRepo = {
   all: () => Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, r.value])),
   set(key, value) {
@@ -284,9 +284,9 @@ export const settingsRepo = {
   },
 };
 
-// ---------- Olaylar ----------
+// ---------- Events ----------
 export const eventsRepo = {
-  /** Oturumun ilk kullanıcı mesajı (proje önerisi gibi hafif işler için; tüm olayları yüklemeden) */
+  /** The session's first user message (for light jobs like project suggestions; without loading all events) */
   firstUserText(sid) {
     const r = db.prepare("SELECT json_extract(data, '$.text') t FROM events WHERE session_id = ? AND kind = 'user' ORDER BY seq LIMIT 1").get(sid);
     return r?.t || '';
@@ -303,7 +303,7 @@ export const eventsRepo = {
   count: (sid) => db.prepare('SELECT COUNT(*) AS c FROM events WHERE session_id = ?').get(sid).c,
 };
 
-// ---------- Arama ----------
+// ---------- Search ----------
 export const search = {
   add: (sid, kind, text) => db.prepare('INSERT INTO search (session_id, kind, text) VALUES (?, ?, ?)').run(sid, kind, text),
   removeKind: (sid, kind) => db.prepare('DELETE FROM search WHERE session_id = ? AND kind = ?').run(sid, kind),

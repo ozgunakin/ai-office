@@ -1,6 +1,6 @@
-# Bir sürüm tag'i (v1.2.3) gelince: paketi hazırla, bu repoda Release olarak yayınla (tek satırlık kurulum için SHA256SUMS,
-# Mac'in install.sh'ı ve Windows'un install.ps1'i da), homebrew-ai-office'teki tarifi ve README'yi güncelle.
-# Release bu reponun kendi token'ıyla açılır. Gerekli repo secret'ı: PUBLISH_TOKEN (fine-grained token; homebrew-ai-office üzerinde Contents: Read and write).
+# On a version tag (v1.2.3): build the package, publish it as a Release in this repo (with SHA256SUMS, the Mac install.sh
+# and the Windows install.ps1 for the one-line installers), update the formula and README in homebrew-ai-office.
+# The release is created with this repo's own token. Required repo secret: PUBLISH_TOKEN (fine-grained token; Contents: Read and write on homebrew-ai-office).
 name: Release
 
 on:
@@ -41,7 +41,7 @@ jobs:
         run: |
           notes="packaging/release-notes/$GITHUB_REF_NAME.md"
           [ -f "$notes" ] || { echo "AI Office $VERSION" > "$RUNNER_TEMP/notes.md"; notes="$RUNNER_TEMP/notes.md"; }
-          # Tek satırlık kurulum (Mac install.sh, Windows install.ps1) en son sürümün SHA256SUMS'ından paketi bulur ve doğrular (latest/download/… sabit adresler)
+          # The one-line installers (Mac install.sh, Windows install.ps1) find and verify the package via the latest release's SHA256SUMS (stable latest/download/… URLs)
           (cd dist && sha256sum "ai-office-$VERSION.tar.gz" > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" "dist/ai-office-$VERSION.tar.gz" dist/SHA256SUMS packaging/macos/install.sh packaging/windows/install.ps1 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "AI Office $VERSION" --notes-file "$notes"

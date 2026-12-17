@@ -1,25 +1,25 @@
-// Listelerde gösterilen "son mesaj" önizlemesi: asistanın düz metni, markdown ve kod blokları temizlenmiş halde
+// "Last message" preview shown in lists: the assistant's plain text, with markdown and code blocks stripped
 export function previewText(text, max = 300) {
   const out = String(text || '')
-    .replace(/```[\s\S]*?(```|$)/g, ' ') // kod blokları
+    .replace(/```[\s\S]*?(```|$)/g, ' ') // code blocks
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l && !/^\|.*\|$/.test(l) && !/^[-|:\s]+$/.test(l)) // tablo satırları
+    .filter((l) => l && !/^\|.*\|$/.test(l) && !/^[-|:\s]+$/.test(l)) // table rows
     .map((l) => l
-      .replace(/^#{1,6}\s+/, '') // başlık
-      .replace(/^>\s?/, '') // alıntı
-      .replace(/^([-*+]|\d+[.)])\s+/, '') // liste işareti
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // bağlantı
-      .replace(/(\*\*|__)(.+?)\1/g, '$2') // kalın
-      .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,;:!?]|$)/g, '$1$2') // italik
-      .replace(/`([^`]+)`/g, '$1')) // satır içi kod
+      .replace(/^#{1,6}\s+/, '') // heading
+      .replace(/^>\s?/, '') // quote
+      .replace(/^([-*+]|\d+[.)])\s+/, '') // list marker
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // link
+      .replace(/(\*\*|__)(.+?)\1/g, '$2') // bold
+      .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,;:!?]|$)/g, '$1$2') // italic
+      .replace(/`([^`]+)`/g, '$1')) // inline code
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
   return out.length > max ? `${out.slice(0, max - 1)}…` : out;
 }
-// Başlık verilmeyen oturumun adı: ilk mesajın ilk satırındaki ilk cümle, selam/rica kalıpları atılır, kelime sınırında en çok 48 karakter.
-// Model çağrılmaz; ad açılışta bir kez konur, sonradan değişmez.
+// Name of an untitled session: first sentence of the first line of the first message, greeting/request phrases removed, at most 48 characters on a word boundary.
+// No model call; the name is set once at start and never changes.
 export function titleFrom(text, max = 48) {
   const line = String(text || '').replace(/```[\s\S]*?(```|$)/g, '\n').split('\n').map((l) => l.trim()).find(Boolean) || '';
   let t = previewText(line, 1000);
@@ -38,7 +38,7 @@ export function titleFrom(text, max = 48) {
   if (t && t[0] !== 'i' && t[0] !== 'ı') t = t[0].toLocaleUpperCase('tr') + t.slice(1);
   return t;
 }
-// Asistan metni gibi gelen hesap/oturum hataları önizlemeye yazılmaz
+// Account/session errors that arrive as assistant text are not written to the preview
 export const isNoiseText = (text) => /^\s*(Not logged in|Please run \/login|Invalid API key|Credit balance is too low|API Error|Your organization has disabled|Claude AI usage limit|You've hit your)/i.test(String(text || ''));
 
 // Provider-injected context belongs to the model, not the visible conversation.

@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-const section=source.slice(source.indexOf('// ---------- Shared conversation archive'),source.indexOf('// ---------- Başlat ----------'));
+const section=source.slice(source.indexOf('// ---------- Shared conversation archive'),source.indexOf('// ---------- Start ----------'));
 const ctx=vm.createContext({store:{get:()=>"",set:()=>{}},state:{memTab:'archive',data:{projects:[]}},Date,Set,URLSearchParams,
  esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),icon:()=>'',ago:()=> 'today'});
 vm.runInContext(section,ctx);const run=s=>vm.runInContext(s,ctx);

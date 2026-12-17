@@ -4,7 +4,7 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-telemetry-'));
 process.env.AI_OFFICE_HOME = root;
-process.env.AI_OFFICE_TELEMETRY = '1'; // git kopyasında da say (testin kendisi)
+process.env.AI_OFFICE_TELEMETRY = '1'; // count in a git checkout too (the test itself)
 process.env.AI_OFFICE_TELEMETRY_TOKEN = 'test-token';
 delete process.env.DO_NOT_TRACK;
 const { db, accountsRepo } = await import('../server/db.js');
@@ -15,7 +15,7 @@ const yesterday = Date.now() - DAY;
 const reset = () => { db.exec("DELETE FROM usage_counts; DELETE FROM settings WHERE key = 'telemetry_active_day'"); tm.setTelemetry(true); };
 const okFetch = (calls) => async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200 }; };
 
-test('model adı: bilinen aileler adıyla, gerisi other', () => {
+test('model name: known families by name, the rest other', () => {
   assert.equal(tm.modelTag('claude-opus-5-5'), 'claude-opus-5-5');
   assert.equal(tm.modelTag('gpt-5.5-codex'), 'gpt-5.5-codex');
   assert.equal(tm.modelTag(''), 'default');
@@ -23,14 +23,14 @@ test('model adı: bilinen aileler adıyla, gerisi other', () => {
   assert.equal(tm.modelTag('claude /Users/x/secret'), 'other');
 });
 
-test('birikenler gider ve sayaçtan düşülür; son gönderilen saklanır', async () => {
+test('accumulated counts are sent and subtracted from counters; last sent is kept', async () => {
   reset();
   tm.trackPage('grid', { t: yesterday });
   tm.trackPage('grid', { minute: true, t: yesterday });
   tm.trackPage('grid', { minute: true, t: yesterday });
   tm.trackSession({ provider: 'claude', mode: 'agent', model: 'sonnet' }, yesterday);
   tm.trackFeature('compare', {}, yesterday);
-  tm.trackPage('home'); // bugün de gider
+  tm.trackPage('home'); // today goes too
   const calls = [];
   const r = await tm.flush({ fetchImpl: okFetch(calls) });
   const events = calls.flatMap((c) => c.body.batch);
@@ -43,14 +43,14 @@ test('birikenler gider ve sayaçtan düşülür; son gönderilen saklanır', asy
   assert.equal(events[0].distinct_id, tm.installId());
   assert.equal(events[0].properties.$geoip_disable, true);
   assert.ok(events.every((e) => e.properties.edition === 'product'));
-  assert.equal(events[0].properties.internal, fs.existsSync(new URL('../.git', import.meta.url)) || undefined); // git kopyası: dahili
-  assert.match(events[0].timestamp, /T\d\d:00:00\.000Z$/); // geçmiş gün: o günün öğlesi
+  assert.equal(events[0].properties.internal, fs.existsSync(new URL('../.git', import.meta.url)) || undefined); // git checkout: internal
+  assert.match(events[0].timestamp, /T\d\d:00:00\.000Z$/); // past day: noon of that day
   assert.equal(db.prepare('SELECT count(*) n FROM usage_counts').get().n, 0);
   const info = tm.telemetryInfo();
   assert.equal(info.last.events.length, 6);
   assert.deepEqual(info.pending, []);
   assert.ok(!JSON.stringify(info).includes('test-token'));
-  // Sonraki saat: sadece yeni artış gider, bugünün daily_active'i tekrar gitmez
+  // Next hour: only the new increase goes, today's daily_active is not sent again
   tm.trackPage('home');
   tm.trackPage('home');
   const calls2 = [];
@@ -60,7 +60,7 @@ test('birikenler gider ve sayaçtan düşülür; son gönderilen saklanır', asy
   assert.deepEqual(await tm.flush({ fetchImpl: okFetch([]) }), { sent: 0 });
 });
 
-test('olay kimlikleri: aynı anda aynı, gönderimden gönderime farklı; daily_active hep aynı', () => {
+test('event ids: same at the same moment, different between sends; daily_active always the same', () => {
   reset();
   tm.trackFeature('todo_created', {}, yesterday);
   const now = Date.now();
@@ -71,7 +71,7 @@ test('olay kimlikleri: aynı anda aynı, gönderimden gönderime farklı; daily_
   assert.ok(a.every((e) => /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(e.uuid)));
 });
 
-test('gönderilemezse sayaçlar kalır; 30 günden eskiler atılır', async () => {
+test('if sending fails counters stay; ones older than 30 days are dropped', async () => {
   reset();
   tm.trackFeature('todo_created', {}, yesterday);
   tm.trackFeature('todo_created', {}, Date.now() - 32 * DAY);
@@ -79,7 +79,20 @@ test('gönderilemezse sayaçlar kalır; 30 günden eskiler atılır', async () =
   assert.equal(db.prepare('SELECT count(*) n FROM usage_counts').get().n, 1);
 });
 
-test('kapalıyken sayılmaz, kapatınca bekleyenler silinir, gönderilmez', async () => {
+test('off by default until the user answers; asked once they do', () => {
+  reset();
+  db.exec("DELETE FROM settings WHERE key = 'telemetry'");
+  const prev = process.env.AI_OFFICE_TELEMETRY; process.env.AI_OFFICE_TELEMETRY = '1'; // count as an install, not a git checkout
+  try {
+    assert.deepEqual([tm.telemetryState().on, tm.telemetryState().asked, tm.telemetryState().reason], [false, false, 'off']);
+    tm.setTelemetry(false);
+    assert.deepEqual([tm.telemetryState().on, tm.telemetryState().asked], [false, true]);
+    tm.setTelemetry(true);
+    assert.deepEqual([tm.telemetryState().active, tm.telemetryState().asked], [true, true]);
+  } finally { if (prev === undefined) delete process.env.AI_OFFICE_TELEMETRY; else process.env.AI_OFFICE_TELEMETRY = prev; }
+});
+
+test('not counted while off, pending ones deleted when turned off, nothing sent', async () => {
   reset();
   tm.trackFeature('compare', {}, yesterday);
   tm.setTelemetry(false);
@@ -92,7 +105,7 @@ test('kapalıyken sayılmaz, kapatınca bekleyenler silinir, gönderilmez', asyn
   assert.equal(tm.telemetryState().reason, 'off');
 });
 
-test('DO_NOT_TRACK ve AI_OFFICE_TELEMETRY=0 kapatır', () => {
+test('DO_NOT_TRACK and AI_OFFICE_TELEMETRY=0 turn it off', () => {
   reset();
   process.env.DO_NOT_TRACK = '1';
   assert.equal(tm.telemetryState().reason, 'env');
@@ -103,10 +116,10 @@ test('DO_NOT_TRACK ve AI_OFFICE_TELEMETRY=0 kapatır', () => {
   assert.equal(tm.telemetryState().active, true);
 });
 
-test('içerik sızmaz: listede olmayan değerler other, hata mesajı gitmez', () => {
+test('no content leaks: values not in the list become other, no error message is sent', () => {
   reset();
-  accountsRepo.list(); // hesaplar varsayılanlarla boş olabilir
-  tm.trackPage('/Users/me/acme'); // listede yok: hiç sayılmaz
+  accountsRepo.list(); // accounts may be empty with defaults
+  tm.trackPage('/Users/me/acme'); // not in the list: never counted
   tm.trackFeature('memory_tool', { tool: 'drop_tables' }, yesterday);
   tm.trackSession({ provider: 'acme-llm', mode: 'x', model: 'acme-secret-model', via: 'hack' }, yesterday);
   tm.trackError(Object.assign(new Error('ENOENT: /Users/me/secret/file.txt'), { code: 'ENOENT', status: 404 }), yesterday);
@@ -119,7 +132,7 @@ test('içerik sızmaz: listede olmayan değerler other, hata mesajı gitmez', ()
   assert.deepEqual(ev.sort(), [[404, 'ENOENT'], [500, 'none']]);
 });
 
-test('kimlik sıfırlanınca değişir', () => {
+test('id changes when reset', () => {
   const a = tm.installId();
   const b = tm.resetInstallId();
   assert.notEqual(a, b);

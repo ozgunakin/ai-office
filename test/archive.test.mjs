@@ -33,7 +33,7 @@ test('full text beyond old 20k limit is searchable, sources dedup and snapshots 
  const list=archiveList({q:'needleuniqueword'});assert.equal(list.total,1);assert.equal(list.records[0].sources.length,2);
  assert.equal(archiveDetail(id).messages.length,1);
  assert.ok(fs.existsSync(path.join(dir,'archive','sessions',`${id}.md`)));
- if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir,'archive','sessions',`${id}.md`)).mode & 0o777,0o600); // Windows'ta Unix izinleri yok
+ if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir,'archive','sessions',`${id}.md`)).mode & 0o777,0o600); // No Unix permissions on Windows
  assert.equal(archiveList({source:'API',from:'2030-01-01'}).total,0);
  assert.equal(archiveList({q:'" OR *'}).total,0);
 });

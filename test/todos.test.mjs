@@ -1,4 +1,4 @@
-// To-do: kullanıcının kendi basit işleri; ekleme, düzenleme, yapıldı, silme + geri koyma
+// To-do: the user's own simple tasks; add, edit, done, delete + restore
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,7 +69,7 @@ test('important ones go to the top of the open list, and keep it after undo', ()
   todosRepo.update(b.id, { important: false });
   assert.deepEqual(todosRepo.list().map((x) => x.text), ['a', 'c', 'b']);
 
-  // Yapılan önemli madde Done'da tarihine göre durur; tarih (done_at) eklenme tarihini (created_at) değiştirmez
+  // A done important item sits in Done by its date; the date (done_at) does not change the creation date (created_at)
   const d = todosRepo.update(a.id, { done: true });
   assert.equal(d.created_at, 1000);
   assert.deepEqual(todosRepo.list().map((x) => x.text), ['c', 'b', 'a']);

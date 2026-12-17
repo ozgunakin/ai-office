@@ -1,6 +1,6 @@
-// Önizleme panelinin sürümleri: oturum bir HTML sayfası yazdıkça (Write / Edit / Codex "Edit files") içeriğin kopyası saklanır.
-// Tur başı git anlık görüntüleri (changes.js) yetmiyor: taslaklar çoğu zaman yok sayılan klasörlerde (public/_mockups) ya da depo dışında.
-// Kopyalar AI Office veritabanında; kullanıcının klasörüne yazılmaz, oturuma bir şey eklenmez.
+// Preview panel versions: whenever a session writes an HTML page (Write / Edit / Codex "Edit files") a copy of the content is kept.
+// Turn-start git snapshots (changes.js) are not enough: drafts often live in ignored folders or outside the repo.
+// Copies live in the AI Office database; nothing is written to the user's folder or added to the session.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,7 +12,7 @@ import { eventHooks } from './live.js';
 db.exec(`CREATE TABLE IF NOT EXISTS page_versions (
   id          TEXT PRIMARY KEY,
   session_id  TEXT NOT NULL,
-  path        TEXT NOT NULL,              -- gerçek mutlak yol
+  path        TEXT NOT NULL,              -- real absolute path
   hash        TEXT NOT NULL,
   size        INTEGER NOT NULL,
   content     TEXT NOT NULL,
@@ -22,17 +22,17 @@ db.exec('CREATE INDEX IF NOT EXISTS page_versions_sp ON page_versions (session_i
 
 export const PAGE = /\.html?$/i;
 const MAX_SIZE = 2 * 1024 * 1024;
-const KEEP = 40; // sayfa başına en çok bu kadar sürüm
+const KEEP = 40; // at most this many versions per page
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Edit files']);
 
-/** Araç olayının yazdığı HTML sayfaları */
+/** HTML pages written by a tool event */
 export function pagePaths(ev) {
   if (!WRITE_TOOLS.has(ev.name)) return [];
   const list = ev.name === 'Edit files' ? String(ev.summary || '').split(', ') : [ev.summary];
   return [...new Set(list.filter((p) => p && PAGE.test(p)))].slice(0, 6);
 }
 
-/** Oturumun verdiği yol (mutlak, ~/… ya da oturum klasörüne göre) → gerçek mutlak yol; yoksa null */
+/** Path given by the session (absolute, ~/… or relative to the session folder) → real absolute path; else null */
 export function resolvePage(session, p, home = os.homedir()) {
   const raw = String(p || '').replace(/^~(?=\/)/, home);
   const cwd = session.mode === 'agent' ? session.cwd : null;
@@ -41,8 +41,8 @@ export function resolvePage(session, p, home = os.homedir()) {
 }
 
 /**
- * Uygulamanın giriş sayfası mı (AI Office'in ya da bir Vite projesinin index.html'i gibi): kendi klasöründen modül betiği yükler,
- * sunucusu olmadan önizlemede çalışmaz. Tek başına açılan taslaklar (satır içi betik, CDN) sayılmaz.
+ * Is this an app's entry page (like AI Office's or a Vite project's index.html): loads module scripts from its own folder,
+ * so it does not work in the preview without its server. Standalone drafts (inline scripts, CDN) do not count.
  */
 export function isAppShell(html) {
   for (const m of String(html || '').matchAll(/<script\b([^>]*)>/gi)) {
@@ -59,7 +59,7 @@ function read(file) {
   } catch { return null; }
 }
 
-/** Sayfanın şimdiki halini sürüm olarak sakla (son sürümle aynıysa saklamaz). Sürüm id'si ya da null. */
+/** Save the page's current state as a version (not if identical to the last version). Version id or null. */
 export function capture(session, p) {
   const file = resolvePage(session, p);
   if (!file || !PAGE.test(file)) return null;
@@ -76,7 +76,7 @@ export function capture(session, p) {
   return id;
 }
 
-// Araç çağrısı ile sonucu arasında hangi sayfaların yazıldığı (araç id -> oturum, yollar); sonuç başarılıysa kopya alınır
+// Which pages were written between a tool call and its result (tool id -> session, paths); copied if the result succeeded
 const pending = new Map();
 eventHooks.add((l, e) => {
   if (e.kind === 'tool' && e.id) {
@@ -97,7 +97,7 @@ export function registerPageVersions(app, { wrap, fail, files }) {
   const sess = (req) => { const s = sessionsRepo.get(req.params.id); if (!s) throw fail(404, 'Session not found'); return s; };
   const baseOf = (s, file) => { try { return files.link(s, file).replace(/[^/]*$/, ''); } catch { return null; } };
 
-  // Sayfanın sürümleri + şimdiki halin linki. files.link izin denetimini de yapar (oturum klasörü, ev klasörü, geçici klasör).
+  // The page's versions + link to the current state. files.link also does the permission check (session folder, home folder, temp folder).
   app.get('/api/sessions/:id/page-versions', wrap(async (req, res) => {
     const s = sess(req);
     const p = String(req.query.path || '');
@@ -110,7 +110,7 @@ export function registerPageVersions(app, { wrap, fail, files }) {
     res.json({ path: file, url, app: isAppShell(buf), versions: rows.map((r) => ({ id: r.id, size: r.size, at: r.created_at, current: r.hash === cur })) });
   }));
 
-  // Eski bir sürümün içeriği; tarayıcı onu yalıtılmış (sandbox) çerçevede, göreli dosyalar şimdiki klasörden gelecek şekilde açar
+  // Content of an old version; the browser opens it in a sandboxed frame with relative files coming from the current folder
   app.get('/api/sessions/:id/page-versions/:vid', wrap(async (req, res) => {
     const s = sess(req);
     const r = db.prepare('SELECT path, content FROM page_versions WHERE id = ? AND session_id = ?').get(req.params.vid, s.id);

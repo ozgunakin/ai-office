@@ -1,11 +1,11 @@
-// Later: sonraya bırakılan işler. Asıl liste projenin not dosyasındaki "## Later" bölümü (CLAUDE.md / AGENTS.md);
-// AI Office sadece okur, gösterir, kullanıcı isteyince satır ekler/siler. Ajanlar oraya kendileri yazar (genel kurallardaki tek satırla).
-// Bu dosyada sadece metin işleri var (dosya okuma/yazma index.js'te).
+// Later: work left for later. The real list is the "## Later" section in the project's note file (CLAUDE.md / AGENTS.md);
+// AI Office only reads and shows it, and adds/removes lines when the user asks. Agents write there themselves (via one line in the general rules).
+// This file only does text work (file reading/writing is in index.js).
 
 const HEAD = /^#{1,3}\s+later\s*$/i;
 const ITEM = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/;
 
-/** Bölümün satır aralığı: [başlığın satırı, bölümün bittiği satır) ya da null */
+/** Line range of the section: [heading line, line where the section ends) or null */
 function section(lines, head = HEAD) {
   const start = lines.findIndex((l) => head.test(l));
   if (start < 0) return null;
@@ -18,7 +18,7 @@ function section(lines, head = HEAD) {
   return [start, end];
 }
 
-/** "## Later" bölümündeki maddeler (her madde tek satır) */
+/** Items in the "## Later" section (each item is one line) */
 export function parseLater(text) {
   const lines = String(text || '').split('\n');
   const s = section(lines);
@@ -31,14 +31,14 @@ export function parseLater(text) {
   return out;
 }
 
-/** Maddeyi bölümün sonuna ekle; bölüm yoksa dosyanın sonuna aç */
+/** Append the item to the end of the section; if there is no section, start one at the end of the file */
 export function addLater(text, item) {
   const t = String(text || '');
   const line = `- ${String(item).replace(/\s+/g, ' ').trim()}`;
   const lines = t.split('\n');
   const s = section(lines);
   if (!s) return `${t.replace(/\s*$/, '')}${t.trim() ? '\n\n' : ''}## Later\n\n${line}\n`;
-  // Bölümün son maddesinden sonra (yoksa başlıktan sonra boş satırla)
+  // After the section's last item (or after the heading with a blank line if none)
   let at = s[0] + 1;
   for (let i = s[0] + 1; i < s[1]; i++) if (ITEM.test(lines[i])) at = i + 1;
   if (at === s[0] + 1) { lines.splice(at, 0, '', line); return lines.join('\n'); }
@@ -46,7 +46,7 @@ export function addLater(text, item) {
   return lines.join('\n');
 }
 
-/** Maddeyi bölümden sil (metni aynı olan ilk satır); bulunmazsa null */
+/** Remove the item from the section (first line with the same text); null if not found */
 export function removeLater(text, item) {
   const lines = String(text || '').split('\n');
   const s = section(lines);
@@ -58,16 +58,16 @@ export function removeLater(text, item) {
   return null;
 }
 
-// Genel kural dosyalarına (kullanıcı "Turn on" deyince) eklenen blok; işaretlerden tanınır, "Turn off" sadece bu bloğu siler
+// Block added to the general rule files (when the user says "Turn on"); recognised by its markers, "Turn off" removes only this block
 const OPEN = '<!-- ai-office:later -->', CLOSE = '<!-- /ai-office:later -->';
 export const LATER_RULE = `${OPEN}
 ## Work left for later
 When the user leaves something for later, or you stop with something still open that they should come back to, add one short line for it under a \`## Later\` heading in the project's notes file (CLAUDE.md in the project folder, or AGENTS.md if the project uses that). Create the heading if it is missing. Write the line in the language the user speaks with you. When an item is done or the user drops it, delete its line.
 ${CLOSE}`;
 export const hasRule = (text) => String(text || '').includes(OPEN);
-/** Dosyadaki blok bugünkü metinle aynı mı (eski metin varsa "Update" önerilir) */
+/** Is the block in the file the same as the current text (if an old text is found, "Update" is offered) */
 export const ruleCurrent = (text) => String(text || '').includes(LATER_RULE);
-/** Bloğu ekle; eski metinli blok varsa yerine bugünkünü koy */
+/** Add the block; if a block with old text exists, replace it with the current one */
 export function addRule(text) {
   const t = String(text || '');
   if (ruleCurrent(t)) return t;

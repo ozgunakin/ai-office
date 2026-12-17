@@ -1,13 +1,13 @@
-// Canlı oturumlar: olayları numaralar, veritabanına yazar, tarayıcılara SSE ile yayınlar.
+// Live sessions: number events, write them to the database, broadcast to browsers via SSE.
 import { eventsRepo, sessionsRepo } from './db.js';
 import { isNoiseText, isUsageLimit, previewText } from './text.js';
 
 export const live = new Map(); // sessionId -> LiveSession
-export const liveWatchers = new Set(); // yeni canlanan oturumu duymak isteyenler (4'lü görünümün ortak akışı)
-const watchers = new Set(); // ofis panosu: oturum durum değişiklikleri
-export const turnHooks = new Set(); // her kullanıcı mesajında çağrılır (changes.js: tur başı anlık görüntüsü); (canlı oturum, seq)
-export const statusHooks = new Set(); // (oturum, önceki durum, yeni durum): ör. mesaj kuyruğu tur sonunu buradan duyar
-export const eventHooks = new Set(); // (canlı oturum, olay): her olaydan sonra; ör. page-versions.js yazılan HTML'in kopyasını alır
+export const liveWatchers = new Set(); // listeners for newly live sessions (the 4-pane view's shared stream)
+const watchers = new Set(); // office board: session status changes
+export const turnHooks = new Set(); // called on every user message (changes.js: turn-start snapshot); (live session, seq)
+export const statusHooks = new Set(); // (session, previous status, new status): e.g. the message queue hears about turn end here
+export const eventHooks = new Set(); // (live session, event): after every event; e.g. page-versions.js copies the HTML that was written
 
 export function broadcastBoard(payload) {
   const line = `data: ${JSON.stringify(payload)}\n\n`;
@@ -34,9 +34,9 @@ export class LiveSession {
     this.seq = eventsRepo.nextSeq(session.id) - 1;
     this.lastActivity = Date.now();
     live.set(this.id, this);
-    // İzleyicilere oturum tamamen kurulunca haber ver (alt sınıfın alanları hazır olsun); arada yazılanlar startSeq'ten itibaren gönderilir
+    // Notify watchers once the session is fully set up (subclass fields ready); anything written meanwhile is sent from startSeq
     this.startSeq = this.seq;
-    queueMicrotask(() => { for (const w of liveWatchers) { try { w(this); } catch { /* izleyici kapandı */ } } });
+    queueMicrotask(() => { for (const w of liveWatchers) { try { w(this); } catch { /* watcher closed */ } } });
     this.idleTimer = setInterval(() => {
       if (this.status === 'idle' && Date.now() - this.lastActivity > IDLE_CLOSE_MS) this.close('Closed after 30 minutes idle');
     }, 60_000);
@@ -52,9 +52,9 @@ export class LiveSession {
     const line = `data: ${JSON.stringify(e)}\n\n`;
     for (const res of this.clients) res.write(line);
     for (const h of eventHooks) { try { h(this, e); } catch (er) { console.error(er); } }
-    // Önizleme yalnızca asistanın metniyle değişir (komut, hata, onay satırları değil); ilk mesajda kullanıcının isteği görünür
+    // The preview only changes with the assistant's text (not command, error or approval lines); on the first message the user's request shows
     const last = e.kind === 'text' ? (isNoiseText(e.text) ? '' : previewText(e.text)) : e.kind === 'user' && !sessionsRepo.get(this.id)?.last ? previewText(e.text || (e.attachments || []).map((a) => a.name).join(', ')) : '';
-    // War Room: oturumun son adımı (komut, onay, metin) kutuda canlı görünür
+    // War Room: the session's last step (command, approval, text) shows live in the box
     const act = summarize(e);
     if (act) this.act = act;
     if (last) { sessionsRepo.update(this.id, { last }); broadcastBoard({ type: 'session', id: this.id, last, act }); }
@@ -67,21 +67,21 @@ export class LiveSession {
     if (this.status === status) return;
     const prev = this.status;
     this.status = status;
-    // Durum değişikliği "yeni bir şey oldu" değildir: boşta kapanma (30 dk) ya da yeniden başlatma updated_at'i ileri alıp "New reply" gösteriyordu.
-    // Cevap, onay, hata zaten kendi olaylarıyla (emit) zamanı günceller.
+    // A status change is not "something new happened": idle close (30 min) or restart used to move updated_at forward and show "New reply".
+    // Replies, approvals and errors already update the time with their own events (emit).
     sessionsRepo.update(this.id, { status }, { touch: false });
-    // Durum olayları kalıcı değil: geçmişi açınca canlı durum ayrıca gelir
+    // Status events are not persisted: when history is opened the live status comes separately
     this.emit({ kind: 'status', status }, { persist: false });
     broadcastBoard({ type: 'session', id: this.id, status });
     for (const f of statusHooks) { try { f(this, prev, status); } catch (e) { console.error(e); } }
   }
 
-  /** Kullanıcı mesajı; ekler (attachments.js) sadece kısa bilgileriyle (id, ad, tür, boy) olayda durur */
+  /** User message; attachments (attachments.js) stay in the event only as short info (id, name, type, size) */
   userMessage(text, attachments = []) {
     this.usageLimited = false;
     this.lastActivity = Date.now();
     const e = this.emit({ kind: 'user', text, ...(attachments.length ? { attachments } : {}) });
-    for (const h of turnHooks) { try { h(this, e.seq); } catch { /* anlık görüntü turu etkilemez */ } }
+    for (const h of turnHooks) { try { h(this, e.seq); } catch { /* the snapshot does not affect the turn */ } }
     this.setStatus('running');
     return e.seq;
   }

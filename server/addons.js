@@ -1,9 +1,9 @@
-// Eklentiler: kişinin ya da şirketin kendi yazdığı sayfalar. Kod AI Office'te durmaz, bir kaynakta durur:
-// bir git reposu (AI Office kişinin kendi git yetkisiyle klonlar) ya da bu Mac'te bir klasör.
-// Kaynaktaki her klasör (ya da kaynağın kendisi) içinde addon.json varsa bir eklentidir. Eklenti varsayılan kapalı gelir;
-// açılınca sunucu modülü yüklenir ve uç noktaları /api/addon/<id>/ altında çalışır, sayfası arayüze yüklenir.
-// Eklenti bu Mac'te kod çalıştırır: kaynak eklemek, açmak ve güncellemek sadece ana anahtarla (bağlı cihazdan değil).
-// Güncelleme kendiliğinden olmaz: kaynakta yeni sürüm varsa gösterilir, kişi onaylayınca alınır (tag varsa en yeni tag).
+// Add-ons: pages written by a person or company. The code doesn't live in AI Office but in a source:
+// a git repo (AI Office clones it with the person's own git access) or a folder on this Mac.
+// Every folder in the source (or the source itself) with an addon.json is an add-on. Add-ons are off by default;
+// when turned on, the server module is loaded, its endpoints run under /api/addon/<id>/ and its page is loaded into the UI.
+// An add-on runs code on this Mac: adding a source, turning on and updating need the main key (not a connected device).
+// Updates are never automatic: if the source has a new version it is shown, and taken once the person confirms (newest tag if there are tags).
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,17 +19,17 @@ import { DATA_DIR, db, json, projectsRepo, settingsRepo } from './db.js';
 export const ADDON_API = 1;
 const execFileP = promisify(execFile);
 const ID = /^[a-z][a-z0-9-]{1,39}$/;
-// Arayüzdeki sayfa adlarıyla çakışmasın (eklentinin sayfası #<id> adresinde açılır)
+// Must not clash with UI page names (the add-on's page opens at #<id>)
 const RESERVED = new Set(['home', 'project', 'projects', 'plan', 'grid', 'warroom', 'war', 'memory', 'artifacts', 'skills', 'connections', 'settings',
   'guide', 'session', 'compare', 'addons', 'addon', 'todo', 'days', 'search', 'new', 'more']);
 const CLONES = path.join(DATA_DIR, 'addons');
 
-// ---------- Kaynaklar ----------
+// ---------- Sources ----------
 const sources = () => { const v = json(settingsRepo.all().addon_sources || '[]', []); return Array.isArray(v) ? v : []; };
 const saveSources = (list) => settingsRepo.set('addon_sources', JSON.stringify(list));
 const home = (p) => p.replace(os.homedir(), '~');
 
-/** Git adresi mi? ssh / https / git@host:yol ve codecommit:: (git-remote-codecommit). file://, ext:: gibi yerel ve komut çalıştıran biçimler yok. */
+/** Is it a git URL? ssh / https / git@host:path and codecommit:: (git-remote-codecommit). Local and command-running forms like file:// and ext:: are not allowed. */
 export function gitUrl(raw) {
   const s = String(raw || '').trim();
   if (/^(https|ssh):\/\/[^\s]+$/i.test(s)) return s;
@@ -42,9 +42,9 @@ const git = (cwd, args, timeout = 60_000) => execFileP('git', ['-c', 'protocol.e
   .then((r) => r.stdout.trim());
 const gitErr = (e) => String(e?.stderr || e?.message || e).trim().split('\n').filter((l) => l && !/post-quantum|store now, decrypt|openssh\.com\/pq|^\*\*/i.test(l)).slice(-2).join(' ').slice(0, 300);
 
-/** SSH adresinin sunucusu (ssh://[kullanıcı@]sunucu/… ya da kullanıcı@sunucu:yol) */
+/** Host of an SSH URL (ssh://[user@]host/… or user@host:path) */
 const sshHost = (url) => (url.match(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)/i) || url.match(/^[\w.-]+@([\w.-]+):/) || [])[1] || null;
-/** Bu sunucu için ssh'ın kullanacağı anahtar (~/.ssh/config'ten, `ssh -G`); bulunamazsa null */
+/** Key ssh will use for this host (from ~/.ssh/config, `ssh -G`); null if not found */
 async function sshKeyFor(host) {
   if (!host) return null;
   try {
@@ -54,8 +54,8 @@ async function sshKeyFor(host) {
   } catch { return null; }
 }
 /**
- * Git'in giriş isteyip AI Office'in soramadığı durumlar (servis arka planda çalışır, passphrase ya da şifre yazacak pencere yok).
- * Ham git hatası yerine ne yapılacağını ve çalıştırılacak komutu söyler; hata değilse null.
+ * Cases where git asks for credentials and AI Office can't prompt (the service runs in the background, no window to type a passphrase or password).
+ * Says what to do and the command to run instead of the raw git error; null if it isn't such an error.
  */
 export async function gitAccessHelp(url, raw) {
   const err = String(raw || '');
@@ -75,16 +75,16 @@ export async function gitAccessHelp(url, raw) {
   }
   return null;
 }
-/** Git hatasını kullanıcıya: giriş sorunuysa ne yapılacağıyla (hint, cmd), değilse ham hatanın son satırlarıyla */
+/** Git error for the user: if it's a sign-in problem, what to do (hint, cmd); otherwise the last lines of the raw error */
 async function gitFail(prefix, url, e) {
   const help = await gitAccessHelp(url, e?.stderr || e?.message || e);
   if (help) return Object.assign(fail(400, help.message), { hint: help.hint, cmd: help.cmd });
   return fail(400, `${prefix}: ${gitErr(e)}`);
 }
 
-/** Tag'ler sürüm sırasıyla (en yeni önce); yoksa boş */
+/** Tags in version order (newest first); empty if none */
 async function tags(dir) { return (await git(dir, ['tag', '--sort=-v:refname']).catch(() => '')).split('\n').filter(Boolean); }
-/** Kaynağın alınacak hali: tag varsa en yeni tag, yoksa uzak varsayılan dalın ucu */
+/** Revision of the source to use: newest tag if any, otherwise the tip of the remote default branch */
 async function latestRef(dir) {
   const t = await tags(dir);
   if (t.length) return { ref: t[0], tag: true };
@@ -93,7 +93,7 @@ async function latestRef(dir) {
 }
 const shortSha = (dir, ref) => git(dir, ['rev-parse', '--short', `${ref}^{commit}`]).catch(() => '');
 
-/** Kaynak ekle: git adresi klonlanır, klasör yerinde okunur. İçinde en az bir eklenti olmalı. */
+/** Add a source: a git URL is cloned, a folder is read in place. It must contain at least one add-on. */
 export async function addSource(input) {
   const raw = String(input || '').trim();
   if (!raw) throw fail(400, 'Enter a git address or a folder on this Mac');
@@ -129,12 +129,12 @@ export async function addSource(input) {
     throw fail(400, `An add-on named "${clash.id}" is already installed from another source`);
   }
   saveSources([...list, src]);
-  // Önceden açık olanlar (ADIN sürümünden geçiş ya da kaldırılıp yeniden eklenen kaynak) hemen yüklensin
+  // Previously enabled ones (from an older install, or a source removed and added again) load right away
   for (const a of found) if (addonOn(a.id) && !a.error) await load(a);
   return src;
 }
 
-/** Kaynağı kaldır: eklentileri kapanır (açık kalan ayarları ve tabloları silinmez; aynı kaynak yeniden eklenirse kaldığı yerden) */
+/** Remove a source: its add-ons are turned off (their settings and tables are kept; re-adding the same source picks up where it left off) */
 export async function removeSource(id) {
   const list = sources(), src = list.find((s) => s.id === id);
   if (!src) throw fail(404, 'Source not found');
@@ -144,7 +144,7 @@ export async function removeSource(id) {
   return { ok: true };
 }
 
-/** Yeni sürüm var mı (sadece bakar): git fetch, sonra şimdiki hal ile en yeni hal arasındaki değişen dosyalar */
+/** Is there a new version (check only): git fetch, then the files changed between the current and the newest revision */
 export async function checkUpdate(id) {
   const src = sources().find((s) => s.id === id);
   if (!src) throw fail(404, 'Source not found');
@@ -159,7 +159,7 @@ export async function checkUpdate(id) {
   return { current: src.ref || cur, latest: tag ? ref : next, update: true, files, log };
 }
 
-/** Güncelle (kişi onaylayınca): en yeni tag ya da dalın ucu. Sunucu tarafı yeniden başlatınca yüklenir, sayfa hemen. */
+/** Update (after the person confirms): newest tag or branch tip. The server side loads on restart, the page right away. */
 export async function updateSource(id) {
   const list = sources(), src = list.find((s) => s.id === id);
   if (!src || src.kind !== 'git') throw fail(404, 'Source not found');
@@ -174,14 +174,14 @@ export async function updateSource(id) {
   return { source: publicSource(src), restart };
 }
 
-// ---------- Eklentiler ----------
-/** Kaynaktaki eklentiler: kaynağın kendisi ya da bir alt klasörü (bir seviye), içinde geçerli addon.json */
+// ---------- Add-ons ----------
+/** Add-ons in a source: the source itself or a subfolder (one level) with a valid addon.json */
 export function scanSource(src) {
   const dirs = [src.path];
   try { for (const d of fs.readdirSync(src.path, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules') dirs.push(path.join(src.path, d.name)); } catch { return []; }
   return dirs.map((dir) => readManifest(dir, src)).filter(Boolean);
 }
-/** addon.json'u oku ve doğrula; geçersizse null (hata kaynağın kartında görünür) */
+/** Read and validate addon.json; null if invalid (the error shows on the source's card) */
 export function readManifest(dir, src = null) {
   const file = path.join(dir, 'addon.json');
   if (!fs.existsSync(file)) return null;
@@ -206,7 +206,7 @@ export function readManifest(dir, src = null) {
   }
   return out;
 }
-/** Bütün kaynaklardaki eklentiler (aynı id ikinci kez görünürse ilki geçer) */
+/** Add-ons from all sources (if an id appears twice, the first wins) */
 export function discover() {
   const seen = new Set(), out = [];
   for (const src of sources()) for (const a of scanSource(src)) { if (seen.has(a.id)) continue; seen.add(a.id); out.push(a); }
@@ -214,21 +214,21 @@ export function discover() {
 }
 const findAddon = (id) => discover().find((a) => a.id === id);
 
-/** Açık eklentiler: { id: true } (ADIN sürümündeki ayarla aynı biçim, taşınınca açık olanlar açık kalır) */
+/** Enabled add-ons: { id: true } (same format as the older setting, so enabled add-ons stay enabled after moving over) */
 export function addonState() {
   const saved = json(settingsRepo.all().addons || '{}', {});
   return Object.fromEntries(Object.entries(saved).filter(([, v]) => v === true));
 }
 export const addonOn = (id) => addonState()[id] === true;
 
-// ---------- Yükleme (sunucu modülü) ----------
-// Eklentinin sunucu modülü: `export default async function setup(ai)`; isterse { check, start, stop } döner.
-// ai: id, dir, router (express, /api/addon/<id>/ altında), wrap, fail, db, json, settings, projects, broadcast, startSession, fileLink.
-// Aynı araçlar modül yüklenirken de lazım olabilir (tablo oluşturma gibi): globalThis.aioffice.
+// ---------- Loading (server module) ----------
+// The add-on's server module: `export default async function setup(ai)`; may return { check, start, stop }.
+// ai: id, dir, router (express, under /api/addon/<id>/), wrap, fail, db, json, settings, projects, broadcast, startSession, fileLink.
+// The same tools may be needed while the module loads (e.g. creating tables): globalThis.aioffice.
 const loaded = new Map(); // id → { router, check, stop, error }
 let hooks = null;
 
-/** index.js'ten bir kez: oturum açma, dosya linki, canlı yayın gibi çekirdek işler */
+/** Once from index.js: core functions such as opening sessions, file links, live broadcast */
 export function initAddons(app, h) {
   hooks = h;
   globalThis.aioffice = Object.freeze({
@@ -236,7 +236,7 @@ export function initAddons(app, h) {
     broadcast: (id, ev) => h.broadcast({ ...ev, type: 'addon', addon: id }),
     startSession: h.startSession, fileLink: h.fileLink,
   });
-  // Açık eklentinin uç noktaları; kapalıysa ya da yüklenemediyse 404
+  // Endpoints of an enabled add-on; 404 if off or failed to load
   app.use('/api/addon/:id', (req, res, next) => {
     const id = req.params.id, l = loaded.get(id);
     if (!addonOn(id) || !l?.router) return res.status(404).json({ error: l?.error ? `This add-on did not load: ${l.error}` : 'This add-on is turned off. Turn it on under Add-ons.' });
@@ -244,7 +244,7 @@ export function initAddons(app, h) {
   });
 }
 
-/** Açık eklentileri yükle (sunucu açılışı) */
+/** Load enabled add-ons (server start) */
 export async function loadEnabled() {
   for (const a of discover()) if (addonOn(a.id) && !a.error) await load(a);
 }
@@ -277,7 +277,7 @@ export async function checkAddon(id) {
   return l.check ? l.check() : { ok: true, detail: '' };
 }
 
-/** Aç/kapa. Açarken modül yüklenir ve erişim kontrolü yapılır; başarısızsa açılmaz (force ile yine de açılır). */
+/** Turn on/off. Turning on loads the module and runs the access check; if it fails it stays off (force turns it on anyway). */
 export async function setAddon(id, on, { force = false } = {}) {
   const a = findAddon(id);
   if (on && !a) throw fail(404, 'Unknown add-on');
@@ -297,11 +297,11 @@ export async function setAddon(id, on, { force = false } = {}) {
   const next = { ...addonState() };
   if (on) next[id] = true; else delete next[id];
   settingsRepo.set('addons', JSON.stringify(next));
-  if (!on) loaded.delete(id); // tekrar açılınca start yeniden çalışsın (modül önbellekte kalır)
+  if (!on) loaded.delete(id); // so start runs again when turned back on (the module stays cached)
   return { addons: next, access };
 }
 
-/** Arayüzün yükleyeceği sayfa ve stil (sadece açık eklenti) */
+/** Page and style the UI loads (enabled add-ons only) */
 export function clientFiles(id) {
   const a = findAddon(id);
   if (!a || !addonOn(id) || a.error) throw fail(404, 'This add-on is turned off');
@@ -309,7 +309,7 @@ export function clientFiles(id) {
   return { page: read(a.page), style: read(a.style), version: a.version };
 }
 
-// ---------- Arayüze giden hal ----------
+// ---------- State sent to the UI ----------
 function publicSource(s) {
   return { id: s.id, kind: s.kind, url: s.url || null, path: home(s.path), ref: s.ref || null, sha: s.sha || null, added_at: s.added_at, updated_at: s.updated_at || null };
 }
@@ -328,7 +328,7 @@ export function publicAddons() {
 
 function fail(status, message) { return Object.assign(new Error(message), { status }); }
 
-/** Uç noktalar (index.js bağlar). Yönetim sadece ana anahtarla: eklenti bu Mac'te kod çalıştırır. */
+/** Endpoints (wired up by index.js). Management needs the main key: an add-on runs code on this Mac. */
 export function addonRoutes(app, { wrap }) {
   const macOnly = (req) => { if (req.device) throw fail(403, 'Manage add-ons on the Mac running AI Office'); };
   app.get('/api/addons', wrap(async (req, res) => res.json(publicAddons())));

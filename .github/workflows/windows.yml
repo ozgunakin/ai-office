@@ -1,6 +1,6 @@
-# Windows denemesi: testler, sonra temiz bir Windows'ta install.ps1 ile kurulum (Windows PowerShell 5.1, `irm | iex` gibi),
-# servisin Görev Zamanlayıcı'yla başlaması, birkaç API çağrısı, tek kullanımlık giriş kodu, durdurma ve kaldırma.
-# Elle (Actions → Windows → Run workflow) ya da windows dallarına push'la çalışır; sürüm çıkarmaz.
+# Windows check: tests, then install with install.ps1 on a clean Windows (Windows PowerShell 5.1, like `irm | iex`),
+# start the service with Task Scheduler, a few API calls, the one-time sign-in code, stop and uninstall.
+# Runs manually (Actions → Windows → Run workflow) or on push to windows branches; does not publish a release.
 name: Windows
 
 on:
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 
-# Aynı dala yeni push gelince eski deneme iptal olur
+# A new push to the same branch cancels the previous run
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
@@ -21,10 +21,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      # Bir git komutu giriş isterse beklemesin (Windows'ta Git Credential Manager pencere açıp sonsuza kadar bekleyebilir)
+      # Never wait if a git command asks for credentials (on Windows, Git Credential Manager may open a window and wait forever)
       GIT_TERMINAL_PROMPT: '0'
       GCM_INTERACTIVE: never
-      # Deneme kurulumu kullanım istatistiği göndermesin (ai-office start bunu servise de geçirir)
+      # The test install must not send usage stats (ai-office start passes this on to the service)
       AI_OFFICE_TELEMETRY: '0'
     steps:
       - uses: actions/checkout@v7
@@ -37,7 +37,7 @@ jobs:
         timeout-minutes: 10
         run: npm ci --no-audit --no-fund
 
-      # Takılan test 2 dakikada adıyla düşer
+      # A hanging test fails by name after 2 minutes
       - name: Tests
         timeout-minutes: 15
         run: node --test --test-timeout=120000 --test-reporter=spec (Get-ChildItem test -Filter *.test.mjs).FullName
@@ -51,7 +51,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "PKG=$((Resolve-Path "dist/ai-office-$v.tar.gz").Path)"
           Copy-Item packaging/windows/install.ps1 dist/
 
-      # Sürüm çıkmadan gerçek bir Windows'ta denemek için: paket + install.ps1 (çalıştırma sayfasından indirilir, 14 gün durur)
+      # To try it on a real Windows before a release: package + install.ps1 (download from the run page, kept 14 days)
       - uses: actions/upload-artifact@v7
         with:
           name: ai-office-windows-test
@@ -75,7 +75,7 @@ jobs:
           $aio = "$env:LOCALAPPDATA\ai-office\bin\ai-office.cmd"
           & $aio start
           if ($LASTEXITCODE -ne 0) {
-            # Barındırılan makinede etkileşimli oturum olmayabilir: görev çalışmazsa servisi doğrudan başlatıp geri kalanını yine dene
+            # A hosted runner may have no interactive session: if the task does not run, start the service directly and test the rest anyway
             Write-Host "::warning::The startup task did not start on this runner; starting the service directly to test the rest"
             schtasks /Query /TN "AI Office" /V /FO LIST
             $env:AI_OFFICE_NODE = "$env:LOCALAPPDATA\ai-office\node\node.exe"
@@ -103,7 +103,7 @@ jobs:
           if ($b.local) { throw 'the Mac folder window must not be offered on Windows' }
           $page = Invoke-WebRequest "$base/" -UseBasicParsing
           if ($page.StatusCode -ne 200) { throw 'the app page did not load' }
-          # ai-office open: tek kullanımlık kod → yerel tarayıcı ana anahtarı alır; ikinci kez çalışmaz
+          # ai-office open: one-time code → the local browser gets the main key; it does not work a second time
           $c = Invoke-RestMethod -Method Post "$base/api/local-key/code" -Headers $h
           $body = @{ code = $c.code } | ConvertTo-Json
           $r = Invoke-RestMethod -Method Post "$base/api/local-key" -Headers @{ Origin = $base } -ContentType 'application/json' -Body $body
@@ -111,7 +111,7 @@ jobs:
           try { Invoke-RestMethod -Method Post "$base/api/local-key" -Headers @{ Origin = $base } -ContentType 'application/json' -Body $body; throw 'used twice' } catch { if ($_.Exception.Message -eq 'used twice') { throw } }
           $env:AI_OFFICE_NO_OPEN = '1'
           & $aio open
-          & $aio doctor # bilgi için; görev çalışmadıysa "Startup task" eksik görünür
+          & $aio doctor # informational; if the task did not run, "Startup task" shows as missing
           $t = (& $aio telemetry status) -join ' '
           Write-Host $t
           if ($t -notmatch 'Anonymous usage stats: off') { throw 'usage stats must be off in this test install' }
@@ -126,10 +126,10 @@ jobs:
           Start-Sleep 3
           try { Invoke-RestMethod http://127.0.0.1:4320/hello.json -TimeoutSec 3 | Out-Null; throw 'still answering after stop' } catch { if ($_.Exception.Message -eq 'still answering after stop') { throw } }
           & $aio uninstall --keep-app
-          # schtasks'ın "bulunamadı" mesajı PowerShell 5.1'de hata sayılmasın diye cmd üzerinden
+          # Through cmd so PowerShell 5.1 does not treat schtasks' "not found" message as an error
           cmd /c 'schtasks /Query /TN "AI Office" >nul 2>&1'
           if ($LASTEXITCODE -eq 0) { throw 'the startup task is still there' }
-          exit 0 # schtasks'ın "bulunamadı" çıkış kodu adımı düşürmesin
+          exit 0 # schtasks' "not found" exit code must not fail the step
 
       - name: Logs
         if: always()

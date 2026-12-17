@@ -123,7 +123,7 @@ export class CodexLive extends LiveSession {
         const { text, attachments } = this.queue.shift();
         this.items.clear(); this.tokens = 0; this.turnId = null;
         this.setStatus('running');
-        // Resimler Codex'e dosya yoluyla gider (Codex kendisi okur); PDF'i Codex okuyamıyor, metni gider
+        // Images go to Codex as file paths (Codex reads them itself); Codex cannot read PDFs, so their text is sent
         const { parts, notes } = await prepareAttachments(attachments, { pdf: 'text' });
         for (const n of notes) this.emit({ kind: 'info', text: n });
         const input = parts.map((p) => (p.type === 'image' ? { type: 'localImage', path: p.path } : { type: 'text', text: p.text, text_elements: [] }));

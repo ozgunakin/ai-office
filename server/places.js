@@ -1,7 +1,7 @@
-// Yerler: oturumlar nerede açılırsa açılsın (Terminal, VS Code, Claude masaüstü, Codex, AI Office) araçların kendi kayıtlarından
-// bulunur ve projesine bağlanır. Kayıtlar sadece okunur; araçların dosyalarına yazılmaz, model çağrılmaz.
-// Proje = yerler (projenin klasörü + eklenen klasörler/repolar, isteğe bağlı branch) + kök klasör (Settings → Projects folder).
-// Projeyi oturumun açıldığı klasör belirler; ev klasöründe açılanlar için dokunduğu dosyalar. Elle atanan proje hiç değişmez.
+// Places: sessions, wherever they were opened (Terminal, VS Code, Claude desktop, Codex, AI Office), are found from the tools' own records
+// and linked to their project. Records are only read; nothing is written to the tools' files, no model is called.
+// Project = places (project folder + added folders/repos, optional branch) + root folder (Settings → Projects folder).
+// The folder a session was opened in decides its project; for those opened in the home folder, the files it touched. A manually assigned project never changes.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -17,37 +17,37 @@ import { IS_WIN, fromGit, isTempDir } from './platform.js';
 const HOME = os.homedir();
 db.exec(`
   CREATE TABLE IF NOT EXISTS found_files (
-    file        TEXT PRIMARY KEY,   -- sağlayıcının kayıt dosyası
-    sig         TEXT NOT NULL,      -- boyut:değişme zamanı (değişmeyen dosya yeniden okunmaz)
-    session_id  TEXT,               -- bağlı oturum (yoksa: boş/AI Office dışı uygulama kaydı)
-    title       TEXT                -- taramadan gelen başlık (kullanıcı yeniden adlandırdıysa üstüne yazılmaz)
+    file        TEXT PRIMARY KEY,   -- provider's log file
+    sig         TEXT NOT NULL,      -- size:mtime (unchanged files are not re-read)
+    session_id  TEXT,               -- linked session (none: empty or another app's log)
+    title       TEXT                -- title from the scan (not overwritten if the user renamed it)
   );
   CREATE TABLE IF NOT EXISTS project_places (
     project_id  TEXT NOT NULL,
-    path        TEXT NOT NULL,      -- klasör ya da repo kökü
-    branch      TEXT NOT NULL DEFAULT '', -- '' = her branch; aksi halde bu önekle başlayan branch'ler
+    path        TEXT NOT NULL,      -- folder or repo root
+    branch      TEXT NOT NULL DEFAULT '', -- '' = any branch; otherwise branches starting with this prefix
     created_at  INTEGER NOT NULL,
     PRIMARY KEY (project_id, path, branch)
   );
 `);
 
 if (!db.prepare('PRAGMA table_info(found_files)').all().some((c) => c.name === 'root_id')) db.exec('ALTER TABLE found_files ADD COLUMN root_id TEXT');
-// Başka uygulamaların oturumları da alınıyor (2026-12): önceden atlanan dosyalar bir kez yeniden okunur
+// Sessions from other apps are imported too: previously skipped files are read again once
 if (!settingsRepo.all().scan_apps) { db.exec('DELETE FROM found_files WHERE session_id IS NULL'); settingsRepo.set('scan_apps', '1'); }
 
 export const ORIGINS = { office: 'AI Office', imported: 'Imported', terminal: 'Terminal', vscode: 'VS Code', desktop: 'Desktop app', app: 'Other app' };
-// Claude Code'un kayda yazdığı entrypoint → açıldığı yer. SDK (sdk-ts / sdk-py) uygulamanın adını yazmaz: ad klasörden ya da aynı Mac'teki
-// başka bir AI Office'in kaydından bulunur (applyFound), bulunamazsa "Other app". Boş entrypoint (eski kayıtlar) alınmaz.
+// The entrypoint Claude Code writes to the record → where it was opened. The SDK (sdk-ts / sdk-py) doesn't write the app name: it is found from the folder or from
+// another AI Office's records on the same Mac (applyFound), otherwise "Other app". Empty entrypoints (old records) are skipped.
 const CLAUDE_ENTRY = { cli: 'terminal', 'claude-vscode': 'vscode', 'claude-desktop': 'desktop' };
 const CLAUDE_APPS = { 'local-agent': 'Cowork', 'claude-code-github-action': 'GitHub Action', 'sdk-cli': 'claude -p', 'sdk-ts': null, 'sdk-py': null, mcp: null };
 const pretty = (s) => { const t = String(s).replace(/[_-]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : null; };
-/** Claude kaydının entrypoint'inden { origin, app }; boşsa origin null (alınmaz) */
+/** { origin, app } from a Claude record's entrypoint; origin null if empty (skipped) */
 export function claudeSource(entry = '') {
   if (!entry) return { origin: null, app: null };
   if (CLAUDE_ENTRY[entry]) return { origin: CLAUDE_ENTRY[entry], app: null };
   return { origin: 'app', app: entry in CLAUDE_APPS ? CLAUDE_APPS[entry] : pretty(entry) };
 }
-/** Codex'in originator/source bilgisinden { origin, app }. SDK → adı bilinmeyen uygulama; tanınmayan originator uygulamanın kendi adıdır. */
+/** { origin, app } from Codex's originator/source. SDK → unknown app; an unrecognised originator is the app's own name. */
 export function codexSource(originator = '', source = '') {
   if (/sdk/.test(originator)) return { origin: 'app', app: null };
   if (originator === 'ai_office') return { origin: 'app', app: 'AI Office' };
@@ -56,16 +56,16 @@ export function codexSource(originator = '', source = '') {
   if (!originator || /cli|tui|exec/.test(originator)) return { origin: 'terminal', app: null };
   return { origin: 'app', app: pretty(originator) };
 }
-// Uygulamaların çalışma klasörleri (kayıtta adları yoksa buradan tanınır)
+// Apps' working folders (used to recognise them when the record has no name)
 const APP_FOLDERS = [['Conductor', path.join(HOME, 'conductor', 'workspaces')]];
 export function appFromCwd(cwd) {
   return APP_FOLDERS.find(([, dir]) => cwd === dir || String(cwd || '').startsWith(dir + path.sep))?.[0] || null;
 }
-// Aynı Mac'teki başka bir AI Office (ör. ikinci kurulum): oturumları onun kaydında; sadece okunur, açılamazsa yok sayılır
+// Another AI Office on the same Mac (e.g. a second install): its sessions are in its records; read-only, ignored if it can't be opened
 const otherOffices = new Map();
-/** Öbür AI Office'in veritabanı tarama boyunca açık; bitince kapanır (Windows açık dosyayı kilitler: o kurulum onu silemez, taşıyamaz) */
+/** The other AI Office's database stays open during the scan and is closed after (Windows locks open files: that install couldn't delete or move it) */
 export function closeOtherOffices() {
-  for (const d of otherOffices.values()) { try { d.close(); } catch { /* kapalı */ } }
+  for (const d of otherOffices.values()) { try { d.close(); } catch { /* off */ } }
   otherOffices.clear();
 }
 function otherOfficeHas(provider, sid) {
@@ -76,7 +76,7 @@ function otherOfficeHas(provider, sid) {
     try {
       if (!otherOffices.has(real)) otherOffices.set(real, new DatabaseSync(path.join(real, 'office.db'), { readOnly: true }));
       if (otherOffices.get(real).prepare("SELECT 1 FROM sessions WHERE provider = ? AND provider_sid = ? AND origin = 'office'").get(provider, sid)) return true;
-    } catch { /* başka sürümün şeması ya da kilitli dosya */ }
+    } catch { /* another version's schema or a locked file */ }
   }
   return false;
 }
@@ -85,12 +85,12 @@ const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const PATCH_FILE = /\*\*\* (?:Update|Add|Delete) File: (.+?)(?=\\n|\\r|\\"|"|$)/g;
 const MAX_FILES = 100;
 
-// ---------- Kayıt okuyucular (satır akışı alır; testte dizi verilebilir) ----------
+// ---------- Record readers (take a line stream; tests can pass an array) ----------
 const blockText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text' || b.type === 'input_text' || b.type === 'output_text').map((b) => b.text || '').join('\n') : '');
 const stamp = (m, ts) => { if (!ts) return; m.created = m.created ? Math.min(m.created, ts) : ts; m.updated = Math.max(m.updated, ts); };
 const newMeta = () => ({ rootId: '', sid: '', cwd: '', branch: '', origin: null, app: null, title: '', aiTitle: '', summary: '', first: '', last: '', created: 0, updated: 0, users: 0, files: new Set() });
 
-/** Claude Code oturum dosyası (~/.claude/projects/<klasör>/<id>.jsonl) */
+/** Claude Code session file (~/.claude/projects/<folder>/<id>.jsonl) */
 export async function readClaude(lines) {
   const m = newMeta();
   let entry = '';
@@ -108,7 +108,7 @@ export async function readClaude(lines) {
     if (d.gitBranch && d.gitBranch !== 'HEAD') m.branch = d.gitBranch;
     const content = d.message?.content;
     if (d.type === 'user') {
-      // Konuşmanın kökü: Claude bir oturumu çatallayınca/devam ettirince geçmişi yeni bir dosyaya aynı mesaj kimlikleriyle kopyalar
+      // Root of the conversation: when Claude forks/resumes a session it copies the history into a new file with the same message ids
       if (d.parentUuid === null && d.uuid) m.rootId ||= d.uuid;
       const text = blockText(content).trim();
       if (text && !NOISE.test(text)) { m.users++; m.first ||= text; }
@@ -123,14 +123,14 @@ export async function readClaude(lines) {
   return m;
 }
 
-// ChatGPT uygulaması başka araçların (ör. Claude Code) oturumlarını Codex'e aktarabiliyor; aktarılan turların kimliği
-// "external-import" ile başlar. O turlardaki mesajlar burada yazılmış sayılmaz, yoksa aynı iş iki ayrı oturum gibi görünür.
+// The ChatGPT app can import other tools' sessions (e.g. Claude Code) into Codex; the ids of imported turns
+// start with "external-import". Messages in those turns don't count as written here, or the same work would look like two sessions.
 const isImportedTurn = (id) => /^external-import/.test(id);
 
-/** Codex oturum dosyası (~/.codex/sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl) */
+/** Codex session file (~/.codex/sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl) */
 export async function readCodex(lines) {
   const m = newMeta();
-  let turn = ''; // içinde bulunulan turun kimliği
+  let turn = ''; // id of the current turn
   for await (const line of lines) {
     if (!line) continue;
     if (m.files.size < MAX_FILES && line.includes('*** ')) for (const x of line.matchAll(PATCH_FILE)) m.files.add(x[1].trim());
@@ -159,7 +159,7 @@ const fileLines = (file) => readline.createInterface({ input: fs.createReadStrea
 const oneLine = (t, n = 80) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 export const titleOf = (m) => oneLine(m.title || m.aiTitle || m.summary || m.first) || 'Untitled session';
 
-// ---------- Kaynaklar ----------
+// ---------- Sources ----------
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
 async function* listFiles(root, accept, depth) {
   let entries;
@@ -170,40 +170,40 @@ async function* listFiles(root, accept, depth) {
     else if (e.isFile() && accept(e.name)) yield p;
   }
 }
-/** Hangi kayıt klasörü hangi hesaba ait (hesap yoksa o klasör taranmaz) */
+/** Which record folder belongs to which account (folders with no account are not scanned) */
 function sources() {
   const accs = accountsRepo.list();
   const def = (prov) => accs.find((a) => a.provider === prov && a.is_default) || accs.find((a) => a.provider === prov);
   const out = [];
-  // Kayıtların durduğu alt klasör (projects / sessions) gerçek yoluyla bir kez taranır (ör. ~/.claude-api/projects → ~/.claude/projects)
+  // The subfolder holding the records (projects / sessions) is scanned once by its real path (e.g. ~/.claude-api/projects → ~/.claude/projects)
   const real = (provider, root) => { try { return fs.realpathSync(path.join(root, provider === 'claude' ? 'projects' : 'sessions')); } catch { return null; } };
   const add = (provider, root, account) => {
     const r = account && exists(root) ? real(provider, root) : null;
     if (r && !out.some((x) => x.real === r)) out.push({ provider, root, account, real: r });
   };
-  // Sadece Claude ve Codex kayıtları okunur (Kimi'nin hesap klasörü de config_dir'de ama kayıt düzeni farklı)
+  // Only Claude and Codex records are read (Kimi's account folder is in config_dir too, but its record layout differs)
   for (const a of accs) if (a.config_dir && (a.provider === 'claude' || a.provider === 'openai')) add(a.provider, a.config_dir, a);
   add('claude', path.join(HOME, '.claude'), accs.find((a) => a.provider === 'claude' && a.auth === 'subscription' && !a.config_dir) || def('claude'));
   add('claude', path.join(HOME, '.claude-api'), accs.find((a) => a.provider === 'claude' && a.auth === 'api') || def('claude'));
   add('openai', path.join(HOME, '.codex'), accs.find((a) => a.provider === 'openai' && !a.config_dir) || def('openai'));
   return out;
 }
-/** AI Office'in kendi sohbet klasörleri ve araçların geçici klasörleri listeye girmez */
+/** AI Office's own chat folders and the tools' temp folders are not listed */
 function skipCwd(cwd) {
   if (!cwd) return true;
   const inside = (dir) => cwd === dir || cwd.startsWith(dir + path.sep);
   return inside(DATA_DIR) || inside(path.join(HOME, '.ai-office')) || inside(path.join(HOME, '.ai-office-dev')) || inside(path.join(HOME, '.ocs-office')) || /^\/(private\/)?tmp\/claude-/.test(cwd);
 }
-// Uygulamaların geçici klasörde yaptığı kısa çağrılar (başlık, özet, soru) oturum değildir
-// (Windows'ta geçici klasör ev klasörünün içinde: AppData\Local\Temp)
+// Short calls apps make in a temp folder (title, summary, question) are not sessions
+// (On Windows the temp folder is inside the home folder: AppData\Local\Temp)
 const isTempCwd = (cwd) => (/^\/(private\/)?(tmp|var\/folders)\//.test(cwd) && !cwd.startsWith(HOME + path.sep)) || (IS_WIN && isTempDir(cwd));
 
-// ---------- Tarama ----------
+// ---------- Scanning ----------
 export const scanState = { running: false, at: 0, added: 0, error: null };
 const sigOf = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
 const relFiles = (files, cwd) => [...files].map((f) => (path.isAbsolute(f) ? f : path.resolve(cwd || HOME, f)));
 
-/** Değişen kayıt dosyalarını okur; dışarıda açılmış oturumları ekler, bilinenlerin branch/dosya bilgisini tazeler. Eklenen sayısını döner. */
+/** Reads changed record files; adds sessions opened elsewhere, refreshes branch/file info of known ones. Returns the number added. */
 export async function scanSessions() {
   let added = 0;
   const changed = [];
@@ -218,7 +218,7 @@ export async function scanSessions() {
       try { const x = await readChanged(src, file, seen); if (x) changed.push(x); } catch (e) { console.error(`scan ${file}: ${e.message}`); }
     }
   }
-  // Önce bilinen oturumların dosyaları, sonra eskiden yeniye: çatal/devam dosyası, okunma sırasından bağımsız olarak eşini bulur
+  // Known sessions' files first, then oldest to newest: a fork/resume file finds its pair regardless of read order
   const isKnown = (x) => (x.m.sid && sessionsRepo.byProviderSid(x.src.provider, x.m.sid) ? 0 : 1);
   changed.sort((x, y) => isKnown(x) - isKnown(y) || x.m.created - y.m.created || x.m.updated - y.m.updated);
   for (const x of changed) {
@@ -228,7 +228,7 @@ export async function scanSessions() {
   return added;
 }
 
-/** Değişmiş kayıt dosyasının özeti (değişmediyse ya da okunamadıysa null) */
+/** Summary of a changed record file (null if unchanged or unreadable) */
 async function readChanged(src, file, seen) {
   let st; try { st = fs.statSync(file); } catch { return null; }
   const sig = sigOf(st);
@@ -238,12 +238,12 @@ async function readChanged(src, file, seen) {
   return { src, file, st, sig, prev, m };
 }
 
-/** Bir kayıt dosyasını oturumlara işler: bilinen oturumu tazeler ya da yenisini ekler (eklendiyse 1) */
+/** Applies a record file to sessions: refreshes a known session or adds a new one (1 if added) */
 function applyFound({ src, file, st, sig, prev, m }, byRoot, save) {
   const remember = (f, sg, sid, title) => save.run(f, sg, sid, title, m.rootId || null);
   const touched = JSON.stringify(relFiles(m.files, m.cwd).slice(0, MAX_FILES));
   let known = m.sid ? sessionsRepo.byProviderSid(src.provider, m.sid) : null;
-  // Aynı konuşmanın çatalı/devamı: ayrı satır açılmaz; daha yeniyse AI Office bundan sonra bu dosyayı izler (tüm geçmiş içinde)
+  // Fork/continuation of the same conversation: no separate row; if newer, AI Office follows this file from now on (it contains the full history)
   if (!known && m.rootId) {
     const twinId = byRoot.get(m.rootId, file)?.session_id;
     const twin = twinId ? sessionsRepo.get(twinId) : null;
@@ -253,8 +253,8 @@ function applyFound({ src, file, st, sig, prev, m }, byRoot, save) {
     }
   }
   if (known) {
-    // AI Office'te açılmış ya da daha önce bulunmuş oturum: branch ve dosyalar; dışarıdan gelendeyse zaman ve başlık da
-    // Dokunulan dosyalar birleşir (aynı konuşmanın iki dosyası olabilir)
+    // Session opened in AI Office or found before: branch and files; for external ones also time and title
+    // Touched files are merged (one conversation may have two files)
     const merged = JSON.stringify([...new Set([...json(known.touched, []), ...JSON.parse(touched)])].slice(0, MAX_FILES));
     const patch = { touched: merged, ...(m.branch ? { branch: m.branch } : {}) };
     if (known.origin !== 'office') {
@@ -265,7 +265,7 @@ function applyFound({ src, file, st, sig, prev, m }, byRoot, save) {
     remember(file, sig, known.id, prev?.title && known.title !== prev.title ? prev.title : titleOf(m));
     return 0;
   }
-  // Yeni: cevap almış ya da dosyaya dokunmuş oturumlar ("exit" yazıp çıkılanlar değil); başka uygulamanınkiler geçici klasörde değilse
+  // New: sessions that got a reply or touched a file (not ones exited by typing "exit"); other apps' sessions only if not in a temp folder
   if (!m.sid || !m.origin || !m.users || (!m.last && !m.files.size) || skipCwd(m.cwd) || (m.origin === 'app' && isTempCwd(m.cwd))) { remember(file, sig, null, null); return 0; }
   const app = m.origin === 'app' ? m.app || (otherOfficeHas(src.provider, m.sid) ? 'AI Office' : appFromCwd(m.cwd)) : null;
   const id = crypto.randomUUID();
@@ -279,18 +279,18 @@ function applyFound({ src, file, st, sig, prev, m }, byRoot, save) {
   return 1;
 }
 
-// ---------- Git kökleri ----------
-const gitRoots = new Map(); // klasör -> repo kökü (yoksa klasörün kendisi)
+// ---------- Git roots ----------
+const gitRoots = new Map(); // folder -> repo root (or the folder itself if none)
 export function placeOf(dir) {
   if (!dir) return null;
   if (gitRoots.has(dir)) return gitRoots.get(dir);
   let root = dir;
-  if (exists(dir)) try { root = fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })) || dir; } catch { /* repo değil */ }
+  if (exists(dir)) try { root = fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })) || dir; } catch { /* not a repo */ }
   gitRoots.set(dir, root);
   return root;
 }
 
-// ---------- Proje bulma ----------
+// ---------- Finding the project ----------
 export function slug(name) {
   const tr = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
   return String(name || '').toLocaleLowerCase('tr').replace(/[çğıöşü]/g, (c) => tr[c]).normalize('NFKD').replace(/[̀-ͯ]/g, '')
@@ -298,7 +298,7 @@ export function slug(name) {
 }
 const under = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 
-/** Kurallar: projelerin klasörleri, eklenen yerler ve kök klasör (kökün altındaki her klasör bir proje) */
+/** Rules: project folders, added places and the root folder (each folder under the root is a project) */
 export function rulesContext() {
   const projects = projectsRepo.list();
   const rules = db.prepare('SELECT * FROM project_places').all().map((r) => ({ project_id: r.project_id, path: r.path, branch: r.branch || '' }));
@@ -307,7 +307,7 @@ export function rulesContext() {
   return { projects, rules: rules.filter((r) => r.path && r.path !== HOME && r.path !== '/'), root };
 }
 
-/** Bir yolun projesi: en özel kural kazanır; aynı özgüllükte iki farklı proje varsa belirsiz (null) */
+/** Project of a path: the most specific rule wins; two different projects at the same specificity is ambiguous (null) */
 export function matchPath(p, branch, ctx) {
   if (!p) return null;
   const hits = [];
@@ -327,7 +327,7 @@ export function matchPath(p, branch, ctx) {
   return hits[0].id;
 }
 
-/** Oturumun projesi: önce açıldığı klasör, olmazsa dokunduğu dosyaların çoğunluğu (en az %60) */
+/** Session's project: first the folder it was opened in, else the majority of the files it touched (at least 60%) */
 export function resolveProject({ cwd, branch, touched = [] }, ctx) {
   if (cwd && cwd !== HOME) { const id = matchPath(cwd, branch, ctx); if (id) return { id, why: 'folder' }; }
   const votes = new Map();
@@ -338,11 +338,11 @@ export function resolveProject({ cwd, branch, touched = [] }, ctx) {
   return c / n >= 0.6 ? { id, why: 'files' } : null;
 }
 
-/** Elle atanmamış oturumların projesini kurallara göre yeniden hesapla. Değişen sayısını döner. */
+/** Recompute the project of sessions not assigned manually from the rules. Returns the number changed. */
 export function assignProjects() {
   const ctx = rulesContext();
   let changed = 0;
-  // project_auto: 1 = kurallarla atandı (yeniden hesaplanır), 0 = elle atandı, -1 = elle projesiz bırakıldı (ikisine de dokunulmaz)
+  // project_auto: 1 = assigned by rules (recomputed), 0 = assigned manually, -1 = manually left without a project (neither is touched)
   for (const s of db.prepare('SELECT id, cwd, branch, touched, project_id, project_auto FROM sessions WHERE (project_id IS NULL AND project_auto = 0) OR project_auto = 1').all()) {
     const r = resolveProject({ cwd: s.cwd, branch: s.branch, touched: json(s.touched, []) }, ctx);
     const next = r?.id || null;
@@ -353,7 +353,7 @@ export function assignProjects() {
   return changed;
 }
 
-// ---------- Yerler (proje kuralları) ----------
+// ---------- Places (project rules) ----------
 export const placesRepo = {
   list: (pid) => db.prepare('SELECT path, branch, created_at FROM project_places WHERE project_id = ? ORDER BY created_at').all(pid),
   add(pid, p, branch = '') { db.prepare('INSERT OR IGNORE INTO project_places (project_id, path, branch, created_at) VALUES (?, ?, ?, ?)').run(pid, p, branch || '', Date.now()); },
@@ -361,9 +361,9 @@ export const placesRepo = {
   removeProject(pid) { db.prepare('DELETE FROM project_places WHERE project_id = ?').run(pid); },
 };
 
-/** Geçici klasörler (/tmp, /var/folders) hiçbir projenin yeri olmaz */
+/** Temp folders (/tmp, /var/folders) are never a project's place */
 const isTemp = (p) => !!p && !under(p, HOME) && /^\/(private\/)?(tmp|var\/folders)(\/|$)/.test(p);
-/** Oturumun "yeri": repo kökü; ev klasöründe açıldıysa dokunduğu dosyaların en sık repo kökü */
+/** The session's "place": repo root; if opened in the home folder, the most common repo root of the files it touched */
 export function sessionPlace(s) {
   if (s.cwd && s.cwd !== HOME) return isTemp(s.cwd) ? null : placeOf(s.cwd);
   const counts = new Map();
@@ -372,8 +372,8 @@ export function sessionPlace(s) {
 }
 
 /**
- * Projenin evi olabilecek klasörler (kullanıcıya sorulur, kendiliğinden seçilmez): projenin oturumlarının çalıştığı klasörler, çok kullanılan önce.
- * owned = oradaki oturumların çoğu bu projenin; başka projeyle paylaşılanlar sonda. Ev klasörü, geçici klasörler, kök klasör ve diskte olmayanlar elenir.
+ * Folders that could be the project's home (the user is asked, never chosen automatically): folders where the project's sessions ran, most used first.
+ * owned = most sessions there belong to this project; those shared with another project come last. Home folder, temp folders, root folder and missing ones are dropped.
  */
 export function folderSuggestions(pid, max = 4) {
   const root = settingsRepo.all().work_dir || null;
@@ -390,7 +390,7 @@ export function folderSuggestions(pid, max = 4) {
     .sort((a, b) => Number(b.owned) - Number(a.owned) || b.count - a.count || b.at - a.at).slice(0, max);
 }
 
-/** Elle atamadan sonra önerilecek kural: oturumun yeri henüz bu projeye bağlı değilse */
+/** Rule to suggest after a manual assignment: if the session's place is not yet linked to this project */
 export function ruleSuggestion(s, pid) {
   const place = sessionPlace(s);
   const ctx = rulesContext();
@@ -400,8 +400,8 @@ export function ruleSuggestion(s, pid) {
 }
 
 /**
- * Elle atamadan sonra yer kendiliğinden projeye eklenebilir mi: başka bir projeye bağlı değil, içinde başka projenin yeri ya da oturumu yok,
- * alt klasörlerinde projesiz oturum yok (~/code gibi geniş bir klasör bütün oturumları bu projeye çekmesin). Değilse kullanıcıya sorulur.
+ * Can the place be added to the project automatically after a manual assignment: not linked to another project, contains no other project's place or session,
+ * no project-less sessions in its subfolders (so a broad folder like ~/code doesn't pull every session into this project). Otherwise the user is asked.
  */
 export function canAutoPlace(place, pid) {
   const ctx = rulesContext();
@@ -415,10 +415,10 @@ export function canAutoPlace(place, pid) {
   return true;
 }
 
-/** Projesi olmayan ama tekrar tekrar çalışılan yerler (en az 3 oturum, "bir daha sorma" denmemiş) */
+/** Places with no project that are worked in repeatedly (at least 3 sessions, not marked "don't ask again") */
 export function unsortedPlaces(min = 3) {
   const dismissed = new Set(json(settingsRepo.all().places_dismissed, []));
-  const root = settingsRepo.all().work_dir || null; // kök klasörün kendisi bir proje değildir
+  const root = settingsRepo.all().work_dir || null; // the root folder itself is not a project
   const counts = new Map();
   for (const s of db.prepare("SELECT cwd, touched FROM sessions WHERE project_id IS NULL AND archived = 0 AND mode = 'agent'").all()) {
     const p = sessionPlace(s);
@@ -433,17 +433,17 @@ export function dismissPlace(p) {
   settingsRepo.set('places_dismissed', JSON.stringify([...list].slice(-200)));
 }
 
-// ---------- Şu an çalışanlar (background.js'in süreç listesinden) ----------
-const branches = new Map(); // klasör -> { at, branch }
+// ---------- Currently running (from background.js's process list) ----------
+const branches = new Map(); // folder -> { at, branch }
 function branchOf(dir) {
   const c = branches.get(dir);
   if (c && Date.now() - c.at < 30_000) return c.branch;
   let branch = null;
-  try { branch = execFileSync('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim() || null; } catch { /* repo değil */ }
+  try { branch = execFileSync('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim() || null; } catch { /* not a repo */ }
   branches.set(dir, { at: Date.now(), branch });
   return branch;
 }
-/** Çalışan Claude Code / Codex süreçlerine proje, repo ve branch ekler; aynı repoda birden çok ajan varsa işaretler */
+/** Adds project, repo and branch to running Claude Code / Codex processes; flags when several agents share a repo */
 export function annotateRunning(running) {
   const ctx = rulesContext();
   const out = running.map((r) => {
@@ -457,11 +457,11 @@ export function annotateRunning(running) {
   return out.map((r) => ({ ...r, shared: r.repo ? perRepo.get(r.repo) : 0 }));
 }
 
-// ---------- Not dosyaları ve hangi aracın gördüğü ----------
+// ---------- Note files and which tool sees them ----------
 const INSTR = ['AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md'), 'GEMINI.md'];
 const readSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const importsAgents = (text) => /^\s*@(\.\/)?AGENTS\.md\s*$/m.test(text || '');
-/** Gemini'nin hangi dosya adlarını okuduğu (~/.gemini/settings.json → context.fileName) */
+/** Which file names Gemini reads (~/.gemini/settings.json → context.fileName) */
 function geminiNames() {
   const s = json(readSafe(path.join(HOME, '.gemini', 'settings.json')), {});
   const n = s?.context?.fileName;
@@ -469,8 +469,8 @@ function geminiNames() {
 }
 
 /**
- * Bir klasörün talimat dosyaları ve hangi aracın neyi okuduğu (araçlar üst klasörleri de okur; ev klasörüne kadar çıkılır).
- * Claude: CLAUDE.md (ya da .claude/CLAUDE.md, CLAUDE.local.md) varsa AGENTS.md'yi sadece `@AGENTS.md` satırıyla okur; hiçbiri yoksa AGENTS.md'yi okur.
+ * A folder's instruction files and which tool reads what (tools also read parent folders; we walk up to the home folder).
+ * Claude: if CLAUDE.md (or .claude/CLAUDE.md, CLAUDE.local.md) exists it reads AGENTS.md only via an `@AGENTS.md` line; if none exist it reads AGENTS.md.
  */
 export function instructionHealth(dir) {
   if (!dir || !exists(dir)) return null;
@@ -480,12 +480,12 @@ export function instructionHealth(dir) {
     if (d === HOME || d === path.dirname(d) || !under(d, HOME)) break;
   }
   const at = (name) => files.filter((f) => f.name === name);
-  // Kullanıcının genel ~/.claude/CLAUDE.md'si AGENTS.md'yi bastırmaz; zincirdeki diğer CLAUDE.md'ler bastırır
+  // The user's global ~/.claude/CLAUDE.md does not suppress AGENTS.md; other CLAUDE.md files in the chain do
   const userLevel = path.join(HOME, '.claude', 'CLAUDE.md');
   const claudeFiles = files.filter((f) => f.name !== 'AGENTS.md' && f.name !== 'GEMINI.md' && f.file !== userLevel);
   const agents = at('AGENTS.md');
   const gNames = geminiNames();
-  // `@AGENTS.md` satırı kendi klasöründeki AGENTS.md'yi gösterir: her AGENTS.md için aynı klasörde içe aktaran dosya aranır
+  // An `@AGENTS.md` line points to the AGENTS.md in its own folder: for each AGENTS.md we look for an importing file in the same folder
   const importedFrom = (list, a) => list.some((f) => f.dir === a.dir && importsAgents(readSafe(f.file)));
   const claudeSeesAgents = !agents.length ? null : agents.every((a) => !claudeFiles.length || importedFrom(claudeFiles, a));
   const geminiSeesAgents = !agents.length ? null : gNames.includes('AGENTS.md') || agents.every((a) => importedFrom(at('GEMINI.md'), a));

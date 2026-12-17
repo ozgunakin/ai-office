@@ -1,6 +1,6 @@
-// Zamanlanmış görevler: kullanıcının kurduğu işler. Zamanı gelince normal bir oturum açılır (POST /api/sessions ile aynı yol),
-// oturum War Room'da ⏱ işaretiyle görünür. Zamanlayıcı AI Office servisinin içinde; cron/launchd işi yazılmaz.
-// "AI Office modeli kendiliğinden çağırmaz" kuralının tek istisnası bu: sadece kullanıcının kurduğu görev, onun seçtiği hesap, model ve izinle çalışır.
+// Scheduled tasks: jobs the user sets up. When due, a normal session is opened (same path as POST /api/sessions),
+// and the session shows in War Room with a ⏱ mark. The scheduler runs inside the AI Office service; no cron/launchd job is written.
+// The only exception to "AI Office never calls a model on its own": only a task the user set up, with the account, model and permissions they chose.
 import crypto from 'node:crypto';
 import { readCodexLimits, PROVIDERS } from './accounts.js';
 import { accountsRepo, db, json, now, projectsRepo, sessionsRepo } from './db.js';
@@ -12,36 +12,36 @@ db.exec(`CREATE TABLE IF NOT EXISTS schedules (
   name             TEXT NOT NULL,
   prompt           TEXT NOT NULL,
   project_id       TEXT,
-  cwd              TEXT,                    -- Code modunda klasör; Chat'te null
+  cwd              TEXT,                    -- folder in Code mode; null in Chat
   account_id       TEXT NOT NULL,
-  model            TEXT,                    -- null = hesabın varsayılanı
+  model            TEXT,                    -- null = the account's default
   mode             TEXT NOT NULL DEFAULT 'agent', -- agent | chat
-  perm             TEXT NOT NULL DEFAULT 'readonly', -- readonly | ask | edit (sağlayıcının kendi seçeneğine çevrilir)
+  perm             TEXT NOT NULL DEFAULT 'readonly', -- readonly | ask | edit (mapped to the provider's own option)
   spec             TEXT NOT NULL,           -- { kind: daily|weekdays|weekly|hours|cron, time, days, every, cron }
-  missed           TEXT NOT NULL DEFAULT 'run', -- Mac uykudayken kaçan çalışma: run (uyanınca bir kez) | skip
-  notify           TEXT NOT NULL DEFAULT 'needs', -- always (normal New reply) | needs (sadece onay/hata)
+  missed           TEXT NOT NULL DEFAULT 'run', -- run missed while the Mac was asleep: run (once on wake) | skip
+  notify           TEXT NOT NULL DEFAULT 'needs', -- always (normal New reply) | needs (approval/error only)
   enabled          INTEGER NOT NULL DEFAULT 1,
   next_run_at      INTEGER,
   last_run_at      INTEGER,
   last_session_id  TEXT,
   last_status      TEXT,                    -- running | waiting | done | error | skipped
   last_note        TEXT,
-  hold_until       INTEGER,                 -- limit yüzünden ertelendi: bu ana kadar bekle
+  hold_until       INTEGER,                 -- postponed due to a limit: wait until this time
   hold_reason      TEXT,
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
 )`);
-// Oturum hangi görevden açıldı (War Room'da ⏱) ve "Only if it needs me" ile başarıyla biten çalışmanın "okundu" anı
+// Which task opened the session (⏱ in War Room) and the "read" time of a run that finished successfully with "Only if it needs me"
 const sessionCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
 if (!sessionCols.includes('schedule_id')) db.exec('ALTER TABLE sessions ADD COLUMN schedule_id TEXT');
 if (!sessionCols.includes('seen_at')) db.exec('ALTER TABLE sessions ADD COLUMN seen_at INTEGER');
 
 const TICK_MS = 30_000;
-const LATE_MS = 5 * 60_000; // zamanından bu kadar geç fark edildiyse Mac uykudaydı ya da servis kapalıydı: "kaçan çalışma" kuralı
-const HOLD_RETRY_MS = 30 * 60_000; // limitin sıfırlanma zamanı bilinmiyorsa yeniden deneme aralığı
+const LATE_MS = 5 * 60_000; // if noticed this late after its time, the Mac was asleep or the service was off: the "missed run" rule
+const HOLD_RETRY_MS = 30 * 60_000; // retry interval when the limit reset time is unknown
 export const LIMIT_SHARE = 0.9;
 
-// ---------- Zaman: cron biçimi (dakika saat gün ay haftanın-günü, yerel saat) ----------
+// ---------- Time: cron format (minute hour day month weekday, local time) ----------
 const FIELDS = [
   { min: 0, max: 59, name: 'minute' },
   { min: 0, max: 23, name: 'hour' },
@@ -73,12 +73,12 @@ function parseField(text, f) {
   return out;
 }
 
-/** "0 9 * * 1-5" → { minutes, hours, dom, months, dow, domAny, dowAny }; hata mesajı kullanıcıya gösterilir */
+/** "0 9 * * 1-5" → { minutes, hours, dom, months, dow, domAny, dowAny }; the error message is shown to the user */
 export function parseCron(expr) {
   const parts = String(expr || '').trim().split(/\s+/);
   if (parts.length !== 5) throw bad('Cron needs 5 fields: minute hour day month weekday (e.g. 0 9 * * 1-5)');
   const [minutes, hours, dom, months, dowRaw] = parts.map((p, i) => parseField(p, FIELDS[i]));
-  const dow = new Set([...dowRaw].map((d) => d % 7)); // 7 = pazar
+  const dow = new Set([...dowRaw].map((d) => d % 7)); // 7 = Sunday
   return { minutes: [...minutes].sort((a, b) => a - b), hours: [...hours].sort((a, b) => a - b), dom, months, dow, domAny: parts[2] === '*', dowAny: parts[4] === '*' };
 }
 
@@ -88,7 +88,7 @@ const hm = (time) => {
   return [+m[1], +m[2]];
 };
 
-/** Kurulan zamanı doğrula ve sadeleştir */
+/** Validate and normalize the configured time */
 export function cleanSpec(spec = {}) {
   const kind = spec.kind;
   if (kind === 'cron') { parseCron(spec.cron); return { kind, cron: String(spec.cron).trim().replace(/\s+/g, ' ') }; }
@@ -107,7 +107,7 @@ export function cleanSpec(spec = {}) {
   throw bad('Pick when it runs');
 }
 
-/** Günlük / hafta içi / haftalık da cron'a çevrilir; tek hesaplayıcı */
+/** Daily / weekdays / weekly are converted to cron too; a single calculator */
 function asCron(spec) {
   if (spec.kind === 'cron') return parseCron(spec.cron);
   const [h, m] = hm(spec.time);
@@ -116,12 +116,12 @@ function asCron(spec) {
 }
 
 /**
- * `from`dan sonraki ilk çalışma anı (ms). Yerel saatle; yaz saati geçişinde her gün en fazla bir kez
- * (ileri alınan gecede yok olan saat bir saat sonraya kayar, geri alınan gecede tekrarlanan saat bir kez sayılır).
+ * First run time after `from` (ms). In local time; at most once per day across DST changes
+ * (on the spring-forward night the missing hour shifts an hour later, on the fall-back night the repeated hour counts once).
  */
 export function nextRun(spec, from = now()) {
   if (spec.kind === 'hours') {
-    // Her N saatte bir: bugünkü başlangıç saatinden itibaren geçen gerçek süreyle
+    // Every N hours: by real elapsed time since today's start hour
     const [h, m] = hm(spec.time);
     const d = new Date(from); d.setHours(h, m, 0, 0);
     let anchor = d.getTime();
@@ -135,7 +135,7 @@ export function nextRun(spec, from = now()) {
     const y = day.getFullYear(), mo = day.getMonth(), dd = day.getDate();
     if (c.months.has(mo + 1)) {
       const domOk = c.dom.has(dd), dowOk = c.dow.has(day.getDay());
-      // Cron kuralı: gün ve haftanın günü ikisi de kısıtlıysa biri yeter, biri '*' ise diğeri belirler
+      // Cron rule: if both day of month and weekday are restricted either one matches; if one is '*' the other decides
       const ok = c.domAny && c.dowAny ? true : c.domAny ? dowOk : c.dowAny ? domOk : domOk || dowOk;
       if (ok) {
         for (const h of c.hours) for (const m of c.minutes) {
@@ -151,7 +151,7 @@ export function nextRun(spec, from = now()) {
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const PLURAL = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
-/** Listede görünen kısa yazı: "Weekdays 08:30", "Mondays 09:00", "Every 6 hours from 08:00" */
+/** Short text shown in the list: "Weekdays 08:30", "Mondays 09:00", "Every 6 hours from 08:00" */
 export function describeWhen(spec) {
   switch (spec.kind) {
     case 'daily': return `Every day ${spec.time}`;
@@ -163,9 +163,9 @@ export function describeWhen(spec) {
   }
 }
 
-// ---------- İzinler: kullanıcının üç seçeneği sağlayıcının kendi modlarına ----------
-// Read-only: Claude/Gemini/Kimi "Plan only", Codex read-only sandbox. Ask me: sormadan bir şey yapmaz (Codex'te read-only sandbox dışı için onay ister).
-// Auto-edit: düzenlemeleri sormadan yapar.
+// ---------- Permissions: the user's three options mapped to each provider's own modes ----------
+// Read-only: Claude/Gemini/Kimi "Plan only", Codex read-only sandbox. Ask me: does nothing without asking (in Codex, asks approval for anything outside the read-only sandbox).
+// Auto-edit: makes edits without asking.
 const PERMS = {
   readonly: { claude: 'plan', openai: 'read-only', gemini: 'plan', kimi: 'plan' },
   ask: { claude: 'default', openai: 'read-only', gemini: 'default', kimi: 'default' },
@@ -173,10 +173,10 @@ const PERMS = {
 };
 export const permissionFor = (provider, perm) => (PERMS[perm] || PERMS.readonly)[provider] || null;
 
-// ---------- Limit: hesabın kullanım limiti %90'ı geçtiyse ya da dolduysa ertele ----------
+// ---------- Limit: postpone if the account's usage limit is over 90% or full ----------
 const msOf = (t) => (t ? (t < 1e12 ? t * 1000 : t) : 0);
 const WINDOW = { five_hour: '5-hour', seven_day: 'weekly', seven_day_opus: 'weekly Opus', seven_day_sonnet: 'weekly Sonnet' };
-/** Ertelenmesi gerekiyorsa { until, reason }; API anahtarlı hesaplarda limit yok (kullandıkça ödenir) */
+/** { until, reason } if it must be postponed; API key accounts have no limit (pay as you go) */
 export function limitHold(account, t = now(), readCodex = readCodexLimits) {
   if (!account || account.auth === 'api') return null;
   let limits = account.meta?.limits || {};
@@ -184,8 +184,8 @@ export function limitHold(account, t = now(), readCodex = readCodexLimits) {
   for (const [k, x] of Object.entries(limits || {})) {
     if (!x) continue;
     const reset = msOf(x.resetsAt);
-    if (reset && reset <= t) continue; // pencere sıfırlanmış: eski okuma geçersiz
-    if (!reset && x.at && t - x.at > 5 * 3600_000) continue; // sıfırlanma bilinmiyor ve okuma çok eski
+    if (reset && reset <= t) continue; // window has reset: old reading is stale
+    if (!reset && x.at && t - x.at > 5 * 3600_000) continue; // reset time unknown and reading too old
     const pct = x.utilization != null ? Math.round(x.utilization * 100) : null;
     if (x.status === 'rejected' || (x.utilization != null && x.utilization >= LIMIT_SHARE)) {
       const name = PROVIDERS[account.provider]?.name || account.provider;
@@ -195,7 +195,7 @@ export function limitHold(account, t = now(), readCodex = readCodexLimits) {
   return null;
 }
 
-// ---------- Kayıtlar ----------
+// ---------- Records ----------
 const NAME_MAX = 120, PROMPT_MAX = 20_000;
 const row = (r) => (r ? { ...r, spec: json(r.spec, {}), enabled: !!r.enabled } : null);
 export const schedulesRepo = {
@@ -214,7 +214,7 @@ export const schedulesRepo = {
   },
 };
 
-/** Formdan gelen alanları doğrula; hata mesajı formda gösterilir */
+/** Validate fields from the form; the error message is shown in the form */
 export function cleanInput(body = {}, cur = null) {
   const pick = (k) => (body[k] !== undefined ? body[k] : cur?.[k]);
   const name = String(pick('name') ?? '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
@@ -257,7 +257,7 @@ export function updateSchedule(id, body, t = now()) {
   return schedulesRepo.get(id);
 }
 
-/** Silineni geri koy (Undo); kimliği ve geçmişi aynen */
+/** Put a deleted one back (Undo); id and history unchanged */
 export function restoreSchedule(r, t = now()) {
   const id = String(r?.id || '');
   if (!/^[0-9a-f]{12}$/.test(id) || schedulesRepo.get(id)) return null;
@@ -269,7 +269,7 @@ export function restoreSchedule(r, t = now()) {
   return schedulesRepo.get(id);
 }
 
-/** Arayüze: ham alanlar + okunur zaman, sıradaki üç çalışma ve Plan → Coming up için bugünden 7 gün sonuna kadarki çalışmalar (en çok 60) */
+/** For the UI: raw fields + readable time, the next three runs and, for Plan → Coming up, the runs from today through 7 days ahead (at most 60) */
 export function publicSchedule(s, t = now()) {
   if (!s) return null;
   const upcoming = [], week = [];
@@ -281,11 +281,11 @@ export function publicSchedule(s, t = now()) {
   return { ...s, when_text: describeWhen(s.spec), upcoming, week };
 }
 
-// ---------- Çalıştırma ----------
+// ---------- Running ----------
 const changed = () => broadcastBoard({ type: 'schedules' });
 const fmtDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
-/** Oturumun durumuna göre görevin son çalışma durumu; başarıyla biten "Only if it needs me" çalışması okundu sayılır */
+/** The task's last run status from the session's status; a successful "Only if it needs me" run counts as read */
 export function settle(scheduleId, sessionId) {
   const sc = schedulesRepo.get(scheduleId);
   const s = sessionsRepo.get(sessionId);
@@ -299,7 +299,7 @@ export function settle(scheduleId, sessionId) {
   changed();
 }
 
-/** Canlı oturumun akışını dinle: durum değişince görev satırı hemen güncellenir (tarayıcı istemcisi gibi bağlanır) */
+/** Listen to the live session's stream: the task row updates as soon as the status changes (connects like a browser client) */
 function watch(scheduleId, sessionId) {
   const l = live.get(sessionId);
   if (!l) return settle(scheduleId, sessionId);
@@ -313,8 +313,8 @@ function watch(scheduleId, sessionId) {
 }
 
 /**
- * Görevi şimdi çalıştır: normal oturum açılır (createSession = POST /api/sessions'ın kendisi).
- * manual: Run now (sıradaki zamanı değiştirmez, limiti beklemez).
+ * Run the task now: a normal session is opened (createSession = POST /api/sessions itself).
+ * manual: Run now (does not change the next time, does not wait for the limit).
  */
 export async function runSchedule(id, deps, { manual = false, t = now() } = {}) {
   const sc = schedulesRepo.get(id);
@@ -340,14 +340,14 @@ export async function runSchedule(id, deps, { manual = false, t = now() } = {}) 
 }
 
 /**
- * Bir tur: zamanı gelen görevleri çalıştır. Geç fark edilen (Mac uykuda, servis kapalı) çalışma görevin kuralına göre
- * bir kez çalışır ya da atlanır; arada birden çok zaman kaçtıysa da en fazla bir kez. Limit doluysa ertelenir.
+ * One tick: run due tasks. A run noticed late (Mac asleep, service off) runs once or is skipped per the task's rule;
+ * even if several times were missed, at most once. Postponed if the limit is full.
  */
 export async function tick(deps, t = now()) {
   const out = [];
   for (const sc of schedulesRepo.list()) {
     if (!sc.enabled || !sc.next_run_at) continue;
-    // Bekleyen çalışmanın durumu (dinleyici kaçırdıysa, örn. servis yeniden başladı)
+    // Status of a pending run (if the listener missed it, e.g. the service restarted)
     if (['running', 'waiting'].includes(sc.last_status) && sc.last_session_id && !live.get(sc.last_session_id)) settle(sc.id, sc.last_session_id);
     if (sc.hold_until && t < sc.hold_until) continue;
     if (t < sc.next_run_at) continue;
@@ -364,7 +364,7 @@ export async function tick(deps, t = now()) {
       changed(); out.push({ id: sc.id, held: true });
       continue;
     }
-    // Sıradaki zaman çalışmadan önce yazılır: oturum açılırken hata olsa da aynı çalışma tekrarlanmaz
+    // The next time is written before running: even if opening the session fails, the same run is not repeated
     schedulesRepo.set(sc.id, { next_run_at: next });
     const r = await runSchedule(sc.id, deps, { t });
     if (r && late) { schedulesRepo.set(sc.id, { last_note: `Ran late: it was due ${fmtDay(sc.next_run_at)} ${new Date(sc.next_run_at).toTimeString().slice(0, 5)}` }); changed(); }
@@ -377,11 +377,11 @@ let timer = null;
 export function startScheduler(deps) {
   if (timer) return;
   const go = () => tick(deps).catch((e) => console.error('schedules:', e));
-  setTimeout(go, 5000); // açılışta kaçanlar
+  setTimeout(go, 5000); // missed at startup
   timer = setInterval(go, TICK_MS);
 }
 
-/** Background ekranı: AI Office'in kendi zamanlanmış görevleri (açık olanlar) */
+/** Background screen: AI Office's own scheduled tasks (enabled ones) */
 export const backgroundSchedules = () => schedulesRepo.list().filter((s) => s.enabled).map((s) => ({ name: s.name, schedule: describeWhen(s.spec), by: 'AI Office' }));
 
 // ---------- HTTP ----------
@@ -411,7 +411,7 @@ export function scheduleRoutes(app, { wrap, fail, createSession }) {
     const r = await runSchedule(req.params.id, deps, { manual: true });
     res.json({ id: r.id });
   }));
-  // Pencerede: yazılan zamanın okunuşu ve sıradaki çalışmalar (cron yazarken hatayı hemen göstermek için)
+  // In the dialog: how the entered time reads and the upcoming runs (to show cron errors right away while typing)
   app.post('/api/schedules/preview', wrap(async (req, res) => {
     const spec = cleanSpec(req.body?.spec);
     const out = []; let x = now();

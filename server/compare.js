@@ -1,5 +1,5 @@
-// Compare: aynı soru birden çok modele (2–4 hesap/model). Her model normal bir oturum; oturumlar bir gruba bağlı (sessions.compare_id).
-// "Continue with this": seçilen oturum gruptan çıkar ve normal devam eder, diğerleri arşivlenir (Undo'lu). Model kendiliğinden çağrılmaz.
+// Compare: the same question to several models (2–4 accounts/models). Each model is a normal session; sessions are tied to a group (sessions.compare_id).
+// "Continue with this": the chosen session leaves the group and continues normally, the others are archived (with Undo). No model is called on its own.
 import crypto from 'node:crypto';
 import { db, eventsRepo, now, sessionsRepo } from './db.js';
 import { trackFeature } from './telemetry.js';
@@ -8,12 +8,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS compare_groups (
   id          TEXT PRIMARY KEY,
   title       TEXT NOT NULL,
   created_at  INTEGER NOT NULL,
-  chosen      TEXT                       -- "Continue with this" ile seçilen oturum (null = karşılaştırma sürüyor)
+  chosen      TEXT                       -- session picked with "Continue with this" (null = comparison still running)
 )`);
 if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'compare_id')) db.exec('ALTER TABLE sessions ADD COLUMN compare_id TEXT');
 
 export const MIN_PICKS = 2, MAX_PICKS = 4;
-// Code modunda karşılaştırma sadece okur: aynı klasörde yazan modeller birbirinin değişikliklerini ezer
+// In Code mode the comparison is read-only: models writing in the same folder would overwrite each other's changes
 export const READ_ONLY = { claude: 'plan', openai: 'read-only', gemini: 'plan', kimi: 'plan' };
 
 export const compareRepo = {
@@ -23,13 +23,13 @@ export const compareRepo = {
     db.prepare('INSERT INTO compare_groups (id, title, created_at) VALUES (?, ?, ?)').run(id, title, now());
     return compareRepo.get(id);
   },
-  /** Gruba bağlı oturumlar (arşivliler dahil), açılış sırasıyla */
+  /** Sessions in a group (including archived), in creation order */
   members: (id) => db.prepare('SELECT * FROM sessions WHERE compare_id = ? ORDER BY created_at, rowid').all(id),
   link: (sid, gid) => db.prepare('UPDATE sessions SET compare_id = ? WHERE id = ?').run(gid, sid),
   setChosen: (id, sid) => db.prepare('UPDATE compare_groups SET chosen = ? WHERE id = ?').run(sid, id),
 };
 
-/** Seçimler: 2–4 farklı hesap+model; aynı hesap farklı modelle iki kez seçilebilir */
+/** Choices: 2–4 different account+model pairs; the same account can be chosen twice with different models */
 export function cleanPicks(picks) {
   const out = [], seen = new Set();
   for (const p of [].concat(picks || [])) {
@@ -42,7 +42,7 @@ export function cleanPicks(picks) {
   return out;
 }
 
-/** Sütun altındaki bilgi: son turun süresi (son kullanıcı mesajından sonraki sonuca kadar), token ve maliyet oturumdan */
+/** Info under a column: duration of the last turn (from the last user message to the result), tokens and cost from the session */
 export function lastTurnMs(sid) {
   const u = db.prepare("SELECT ts, seq FROM events WHERE session_id = ? AND kind = 'user' ORDER BY seq DESC LIMIT 1").get(sid);
   if (!u) return null;
@@ -51,7 +51,7 @@ export function lastTurnMs(sid) {
 }
 
 /**
- * Uçlar. deps: index.js'teki ortak yardımcılar (oturum açma yolu aynı: createSession).
+ * Endpoints. deps: shared helpers from index.js (same session-opening path: createSession).
  */
 export function mountCompare(app, { wrap, fail, createSession, publicSession, ensureLive, takeUploads, live, broadcastBoard, accountsRepo, titleFrom }) {
   const group = (id) => { const g = compareRepo.get(id); if (!g) throw fail(404, 'Comparison not found'); return g; };
@@ -77,7 +77,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
         ids.push(r.id);
       } catch (e) {
         if (!ids.length) { db.prepare('DELETE FROM compare_groups WHERE id = ?').run(g.id); throw e; }
-        // Biri açılamadıysa diğerleri sürer; hangisinin açılmadığı cevapta
+        // If one fails to open the others continue; the response says which one didn't open
         ids.push(null);
       }
     }
@@ -90,7 +90,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
     res.json({ group: g, sessions: compareRepo.members(g.id).map((s) => ({ ...publicSession(s), turn_ms: lastTurnMs(s.id) })) });
   }));
 
-  // Ortak mesaj kutusu: hepsine ya da tek modele
+  // Shared message box: to all or to a single model
   app.post('/api/compare/:id/messages', wrap(async (req, res) => {
     const g = group(req.params.id);
     const msg = String(req.body?.text || '').trim();
@@ -106,7 +106,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
     res.json({ sent });
   }));
 
-  // Continue with this: diğerleri durur ve arşivlenir; seçilen oturum gruptan çıkar (listelerde normal oturum olur)
+  // Continue with this: the others stop and are archived; the chosen session leaves the group (becomes a normal session in lists)
   app.post('/api/compare/:id/choose', wrap(async (req, res) => {
     const g = group(req.params.id);
     const ms = compareRepo.members(g.id);
@@ -126,7 +126,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
     res.json({ ok: true, chosen: pick.id, archived });
   }));
 
-  // Undo: arşivlenenler geri, seçilen oturum yine gruba
+  // Undo: archived ones come back, the chosen session rejoins the group
   app.post('/api/compare/:id/unchoose', wrap(async (req, res) => {
     const g = group(req.params.id);
     if (g.chosen) compareRepo.link(g.chosen, g.id);
@@ -139,7 +139,7 @@ export function mountCompare(app, { wrap, fail, createSession, publicSession, en
     res.json({ ok: true });
   }));
 
-  // Archive all (ve Undo: on=false). Çalışanlar önce durur.
+  // Archive all (and Undo: on=false). Running ones stop first.
   app.post('/api/compare/:id/archive', wrap(async (req, res) => {
     const g = group(req.params.id);
     const on = req.body?.on !== false;

@@ -1,4 +1,4 @@
-# Sürüm paketine girmeyenler (scripts/package.sh → git archive)
+# Left out of the release package (scripts/package.sh → git archive)
 .gitattributes export-ignore
 .gitignore export-ignore
 .github export-ignore

@@ -10,7 +10,7 @@ const { db, accountsRepo, sessionsRepo, eventsRepo } = await import('../server/d
 const { KimiLive, kimiModels } = await import('../server/runners/kimi.js');
 const { KIMI_JS, kimiApiConfig } = await import('../server/accounts.js');
 const account = accountsRepo.insert({ id: 'kimi-test', provider: 'kimi', auth: 'subscription', label: 'Kimi' });
-// Kimi modelleri `models` alanında değil, configOptions'ın model seçeneğinde verir
+// Kimi gives models not in `models` but in the model option of configOptions
 const CONFIG = [
   { type: 'select', id: 'model', category: 'model', currentValue: 'kimi-code/kimi-for-coding', options: [{ value: 'kimi-code/kimi-for-coding', name: 'K2.8 Preview' }, { value: 'kimi-code/k3', name: 'K3' }] },
   { type: 'select', id: 'mode', category: 'mode', currentValue: 'default', options: [] },
@@ -61,7 +61,7 @@ test('a tool that Kimi opens while streaming its arguments is written once, with
   l.rpc.update(l.sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: '{"file_path":"/a' } }] });
   l.rpc.update(l.sid, { sessionUpdate: 'tool_call_update', toolCallId: id, title: 'Create hello.txt', kind: 'edit', status: 'in_progress', rawInput: { file_path: `${root}/hello.txt`, content: 'hi' }, locations: [{ path: `${root}/hello.txt` }], content: [{ type: 'content', content: { type: 'text', text: '{"file_path":"x","content":"hi"}' } }] });
   l.rpc.update(l.sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] });
-  // Doğrudan (akış olmadan) başlayan araç: adı türünden ve girdisinden
+  // A tool started directly (without streaming): name from its kind and input
   l.rpc.update(l.sid, { sessionUpdate: 'tool_call', toolCallId: 't1:call_2', title: 'List files', kind: 'execute', status: 'in_progress', rawInput: { command: 'ls' }, content: [] });
   l.rpc.update(l.sid, { sessionUpdate: 'tool_call_update', toolCallId: 't1:call_2', status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'boom' } }] });
   l.rpc.finish({ stopReason: 'end_turn' });

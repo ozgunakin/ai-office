@@ -1,7 +1,7 @@
-// "Ask memory": hafızaya soru. Yalnızca kullanıcı sorunca; oturum açılmaz, hiçbir dosya yazılmaz, cevap parça parça akar.
-// Shared memory kapalıyken: seçilen kapsamın not dosyaları soruyla birlikte modele verilir (tek çağrı, araç yok).
-// Açıkken (konuşmalar kopyalanıyor): sorudan arama kelimeleri çıkarılır (küçük çağrı), Shared memory'nin aynı aramasıyla notlar ve konuşmalar
-// taranır, bulunanlar (kapsam küçükse onun notlarıyla) modele verilir. Arama kodu memory-mcp.js'te; burada sadece istemler.
+// "Ask memory": a question to memory. Only when the user asks; no session is opened, no file is written, the answer streams in.
+// With Shared memory off: the note files of the chosen scope go to the model together with the question (one call, no tools).
+// With it on (conversations are copied): search terms are pulled from the question (small call), and notes and conversations are searched with
+// Shared memory's own search; the hits (plus the scope's notes if it's small) go to the model. Search code is in memory-mcp.js; only prompts here.
 import fs from 'node:fs';
 import os from 'node:os';
 
@@ -24,7 +24,7 @@ You get the notes, each under its file path, then the question.
 - Never repeat secrets (passwords, tokens, API keys), even if a note contains one.
 - Be short and direct. Answer in the language of the question. Do not use tools.`;
 
-// Shared memory yolu: önce arama kelimeleri, sonra bulunanlardan cevap
+// Shared memory path: search terms first, then the answer from the hits
 export const KEYWORDS_SYSTEM = `You turn a question into searches for a keyword search engine over a person's notes and past AI conversations.
 - Write 2 to 4 searches, one per line, each 1 to 4 distinctive words: names, systems, files, commands, error text. No filler words.
 - If the question is not in English, write each search in the question's language and also in English.
@@ -35,12 +35,12 @@ export const SHARED_SYSTEM = `You answer questions about a person's past work, f
 - When sources disagree, say so and prefer the newer one.
 - Never repeat secrets (passwords, tokens, API keys), even if an excerpt contains one.
 - Be short and direct. Answer in the language of the question. Do not use tools.`;
-/** Kelime cevabından aramalar: satır başına bir, en çok 6; boşsa sorunun kendisi */
+/** Searches from the terms reply: one per line, at most 6; the question itself if empty */
 export function parseSearches(text, question) {
   const out = [...new Set(String(text || '').split('\n').map((l) => l.replace(/^[\s\-*\d.)"'`]+|["'`]+$/g, '').trim()).filter((l) => l.length >= 2 && l.length <= 80))].slice(0, 6);
   return out.length ? out : [String(question).slice(0, 200)];
 }
-/** Bulunanlardan modele gidecek metin; kapsamın notları (küçükse) başta */
+/** Text for the model from the hits; the scope's notes (if small) first */
 export function sharedPrompt({ scopeName, notes, notesFiles, convs, searches, question }) {
   const parts = [`Searched for: ${searches.join(' · ')}`];
   if (notes) parts.push('', `Full notes for ${scopeName}:`, '', notes);
@@ -51,7 +51,7 @@ export function sharedPrompt({ scopeName, notes, notesFiles, convs, searches, qu
   return parts.join('\n');
 }
 
-/** Modele gidecek metin: her dosya yolu ve değişme tarihiyle; çok uzunsa kesilir (kesildiği yazılır) */
+/** Text for the model: each file with its path and modified date; truncated if too long (and says so) */
 export function notesText(files) {
   const parts = [];
   for (const f of files) {
@@ -70,8 +70,8 @@ export function askPrompt(scopeName, notes, question) {
 }
 
 /**
- * Soruyu sor; metin parçaları `onDelta` ile gelir. `signal` iptal eder (kullanıcı pencereyi kapatınca).
- * Dönen: { text, cost } (cost sadece Claude'da, API hesabında anlamlı).
+ * Ask the question; text chunks arrive via `onDelta`. `signal` cancels (when the user closes the window).
+ * Returns: { text, cost } (cost only for Claude, meaningful on an API account).
  */
 export async function askMemory({ account, model, prompt, onDelta = () => {}, signal, system = SYSTEM }) {
   if (!ASK_PROVIDERS.includes(account.provider)) throw new Error('Ask memory works with Claude and ChatGPT accounts for now');
@@ -102,11 +102,11 @@ async function askClaude({ env, model, prompt, onDelta, signal, system }) {
   return { text, cost };
 }
 
-// Codex: geçici (ephemeral) iş parçacığı, Codex geçmişinde iz bırakmaz; salt okunur, onay istemez, istekler reddedilir
+// Codex: ephemeral thread, leaves no trace in Codex history; read-only, never asks for approval, requests are denied
 async function askCodex({ env, model, prompt, onDelta, signal, system }) {
   let text = '', done, failed;
   const finished = new Promise((resolve, reject) => { done = resolve; failed = reject; });
-  finished.catch(() => {}); // erken hata (initialize) olursa beklenmeyen ret süreci düşürmesin
+  finished.catch(() => {}); // an early error (initialize) must not crash the process with an unhandled rejection
   const rpc = new CodexRpc(CODEX_BIN, env, {
     onRequest: (r) => rpc.reject(r.id),
     onClose: (e) => failed(e),

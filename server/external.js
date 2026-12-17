@@ -1,8 +1,8 @@
-// Tek görünüm: uygulamanın kaydı + uygulama dışında yazılanlar.
-// Uygulama, kendi başlattığı turları (özetlemeden önceki tam geçmiş dahil) veritabanında tutar. Aynı oturum Terminal, VS Code,
-// Claude masaüstü ya da elle `claude --resume` ile devam ettirilirse o mesajlar sadece sağlayıcının geçmiş dosyasındadır.
-// Oturum açılınca dosya okunur; uygulamada olmayan mesajlar bulunur, hemen öncesindeki ortak mesajın arkasına yerleştirilir
-// ve aramaya eklenir. Dosyaya yazılmaz.
+// One view: the app's record + what was written outside the app.
+// The app keeps the turns it started (including full history before compaction) in the database. If the same session is continued in Terminal, VS Code,
+// Claude desktop or by hand with `claude --resume`, those messages are only in the provider's history file.
+// When the session opens, the file is read; messages missing from the app are found and placed after the shared message right before them
+// and added to search. Nothing is written to the file.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +26,7 @@ export function evKey(e) {
 const COMPACTED = /^This session is being continued from a previous conversation/;
 const ATTACHED = /^(?:\s*<attachment name="[^"]*"[^>]*>[\s\S]*?<\/attachment>|\s*<image\b[^>]*>\s*<\/image>)+\s*/;
 
-/** Codex'in oturum dosyası: <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl */
+/** Codex session file: <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl */
 function codexRollout(account, threadId) {
   const root = path.join(account.config_dir || path.join(os.homedir(), '.codex'), 'sessions');
   const desc = (d) => { try { return fs.readdirSync(d).sort().reverse(); } catch { return []; } };
@@ -52,7 +52,7 @@ function codexTranscript(account, threadId) {
   return out;
 }
 
-/** Sağlayıcının geçmiş dosyasındaki olaylar (sırayla); okunamazsa null */
+/** Events in the provider's history file (in order); null if unreadable */
 async function providerEvents(s) {
   const a = accountsRepo.get(s.account_id);
   if (!a || !s.provider_sid) return null;
@@ -61,7 +61,7 @@ async function providerEvents(s) {
   return null;
 }
 
-/** Dosyada olup uygulamada olmayan mesajları bul ve kaydet. Yeni bulunan sayısını döner. */
+/** Find and save messages that are in the file but not in the app. Returns the number newly found. */
 export async function discoverExternal(s) {
   const events = await providerEvents(s).catch(() => null);
   if (!events?.length) return 0;
@@ -69,7 +69,7 @@ export async function discoverExternal(s) {
   const known = new Set(mine.map(evKey).filter(Boolean));
   const ext = externalRepo.list(s.id);
   for (const x of ext) known.add(x.key);
-  // Uygulamanın gönderdiği ilk mesajın başında hafıza bloğu olabilir (Codex): sonu aynıysa aynı mesaj say
+  // The first message the app sent may start with a memory block (Codex): count it as the same message if the end matches
   const myUserTexts = mine.filter((e) => e.kind === 'user').map((e) => e.text.trim()).filter(Boolean);
   const isKnown = (e, k) => known.has(k) || (e.kind === 'user' && myUserTexts.some((t) => e.text.trim().endsWith(t)));
 
@@ -78,8 +78,8 @@ export async function discoverExternal(s) {
   let added = 0;
   let lastText = null;
   for (let e of events) {
-    if (e.kind === 'user' && COMPACTED.test(e.text)) continue; // özetleme notu
-    // Uygulamadan gönderilen eklerin modele giden kısmı (PDF metni, Codex'in resim etiketi) mesajın başında: karşılaştırmadan önce at
+    if (e.kind === 'user' && COMPACTED.test(e.text)) continue; // compaction note
+    // The model-facing part of attachments sent from the app (PDF text, Codex's image tag) is at the start of the message: strip it before comparing
     if (e.kind === 'user' && ATTACHED.test(e.text)) { const t = e.text.replace(ATTACHED, ''); if (!t.trim()) continue; e = { ...e, text: t }; }
     const k = evKey(e);
     if (!k) continue;
@@ -90,12 +90,12 @@ export async function discoverExternal(s) {
     added++;
     if (e.kind === 'text' && !isNoiseText(e.text)) lastText = e.text;
   }
-  // AI Office'in oturumu dışarıda devam ettiyse listede en üste çıksın; baştan dışarıda açılmış oturumun zamanını tarama (places.js) yönetir
+  // If an AI Office session continued outside, move it to the top of the list; for sessions opened outside from the start, the scan (places.js) handles the time
   if (added) sessionsRepo.update(s.id, lastText ? { last: previewText(lastText) } : { status: s.status }, { touch: s.origin === 'office' });
   return added;
 }
 
-/** Görüntülenecek olaylar: uygulamanın kaydı + dışarıda yazılanlar, doğru yerlerinde ve önlerinde bir notla */
+/** Events to display: the app's record + what was written outside, in the right place and with a note before them */
 export function mergedEvents(sid, mine) {
   // Also hide context imported before this filter existed, without deleting history.
   const ext = externalRepo.list(sid).filter((x) => !(x.data.kind === 'user' && isProviderContext(x.data.text)));
@@ -107,14 +107,14 @@ export function mergedEvents(sid, mine) {
   for (const x of ext) {
     const at = x.anchor ? posOf(x.anchor) : -1;
     const ev = { ...x.data, _key: x.key, external: true, ts: x.found_at };
-    if (!x.anchor || !extKeys.has(x.anchor)) noted = false; // dışarıdaki yeni bir parçanın başı
-    // Not, parçadaki ilk gerçek mesajın ya da araç çağrısının önüne (sadece komut sonucuysa not yok)
+    if (!x.anchor || !extKeys.has(x.anchor)) noted = false; // start of a new outside chunk
+    // The note goes before the chunk's first real message or tool call (no note if it's only command output)
     const note = !noted && x.data.kind !== 'tool_result';
     if (note) noted = true;
     const items = note ? [{ kind: 'info', text: 'Written outside AI Office (Terminal, VS Code or the desktop app)', ts: x.found_at, _key: `note:${x.key}` }, ev] : [ev];
     if (at !== -1) { out.splice(at + 1, 0, ...items); continue; }
-    // Önünde bilinen olay yok (dosyanın başı): bulunduğu andan sonra uygulamada yazılanların önüne. Sona koymak, masaüstünde başlayıp
-    // sonra AI Office'ten devam eden oturumda eski konuşmayı yeni cevapların altına itiyordu (yeni cevaplar ekranda görünmüyordu).
+    // No known event before it (start of the file): place it before what was written in the app after it was found. Putting it at the end, in a session
+    // started on desktop and continued in AI Office, pushed the old conversation below the new replies (the new replies weren't visible).
     const later = out.findIndex((e) => e.seq && e.ts > x.found_at);
     if (later === -1) out.push(...items); else out.splice(later, 0, ...items);
   }

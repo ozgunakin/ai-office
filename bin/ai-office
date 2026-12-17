@@ -9,21 +9,21 @@ DATA_DIR="${AI_OFFICE_HOME:-$HOME/.ai-office}"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UID_="$(id -u)"
 
-# Uygulamanın klasörü: kısayol (~/.local/bin/ai-office) üzerinden çağrılsa da gerçek git kopyası
+# The app folder: the real git checkout, even when called through the link (~/.local/bin/ai-office)
 SRC="${BASH_SOURCE[0]}"
 while [ -L "$SRC" ]; do d="$(cd "$(dirname "$SRC")" && pwd)"; SRC="$(readlink "$SRC")"; [[ "$SRC" != /* ]] && SRC="$d/$SRC"; done
 APP_DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
-# Homebrew tarifi sabit yolu verir (opt/ai-office/libexec): sürüm klasörü değişse de servis aynı yolu kullanır
+# The Homebrew formula passes the stable path (opt/ai-office/libexec): the service keeps the same path across versions
 [ -n "${AI_OFFICE_APP:-}" ] && APP_DIR="$AI_OFFICE_APP"
-BREW="${AI_OFFICE_BREW:-0}" # 1: Homebrew ile kuruldu (güncelleme brew upgrade ile)
-# script: tek satırlık kurulumla (~/.local/share/ai-office); güncelleme kurulum betiğini yeniden çalıştırır
+BREW="${AI_OFFICE_BREW:-0}" # 1: installed with Homebrew (updated with brew upgrade)
+# script: installed with the one-line installer (~/.local/share/ai-office); update reruns the installer
 INSTALL="${AI_OFFICE_INSTALL:-}"
 INSTALLER="${AI_OFFICE_INSTALLER:-https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh}"
-REINSTALL="curl -fsSL $INSTALLER | sh" # kurulum eksikse ne yapılır
+REINSTALL="curl -fsSL $INSTALLER | sh" # what to run if the install is incomplete
 
 die() { echo "$*" >&2; exit 1; }
 loaded() { launchctl print "gui/$UID_/$LABEL" >/dev/null 2>&1; }
-# Kurulu servisin portu (yoksa PORT ya da 4320)
+# Port of the installed service (otherwise PORT or 4320)
 port() {
   local p=""
   [ -f "$PLIST" ] && p="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PORT' "$PLIST" 2>/dev/null || true)"
@@ -31,10 +31,10 @@ port() {
 }
 answering() { curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1/"; }
 node_ok() { [ -x "$1" ] && "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' 2>/dev/null; }
-# Kurulu servisin kullandığı node (plist'teki ilk program)
+# The node the installed service uses (first program in the plist)
 plist_node() { [ -f "$PLIST" ] && /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$PLIST" 2>/dev/null || true; }
-# Uygun node: AI_OFFICE_NODE, servisin kullandığı, PATH'teki, nvm'deki en yeni, Homebrew'un node@22'si.
-# Terminal'in varsayılan node'u eski olabilir (nvm'de 20 gibi); servis yine de çalışan bir node bulur.
+# A suitable node: AI_OFFICE_NODE, the service's, the one on PATH, the newest in nvm, Homebrew's node@22.
+# The terminal's default node may be old (e.g. 20 in nvm); the service still finds one that works.
 node_bin() {
   local c
   for c in "${AI_OFFICE_NODE:-}" "$(plist_node)" "$(command -v node || true)" \
@@ -44,7 +44,7 @@ node_bin() {
   done
   die "No Node.js 22.13 or newer found. Install one: brew install node@22 (or nvm install 22)."
 }
-# Servis cevap vermiyorsa nedenini gösterir: günlüğün son satırları
+# Shows why the service is not answering: the last lines of the log
 why_down() {
   [ -f "$DATA_DIR/server.log" ] || return 0
   echo "Last lines of the log ($DATA_DIR/server.log):"
@@ -57,12 +57,12 @@ cmd_start() {
   local node; node="$(node_bin)"
   [ -d "$APP_DIR/node_modules" ] || { [ "$INSTALL" = script ] && die "The installation is incomplete. Run the installer again: $REINSTALL"; [ "$BREW" = 1 ] && die "The installation is incomplete. Run: brew reinstall ai-office"; die "Run 'npm install' in $APP_DIR first."; }
   local p; p="$(port)"
-  # Servisin giriş kabuğu yok: node ve claude PATH'te olmalı
+  # The service has no login shell: node and claude must be on PATH
   local claude; claude="$(command -v claude || true)"
   local svc_path; svc_path="$(dirname "$node")"
   [ -n "$claude" ] && svc_path="$svc_path:$(dirname "$claude")"
   svc_path="$svc_path:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-  # İstatistiği kapatan ayar (AI_OFFICE_TELEMETRY=0 ai-office start) servise de geçsin: launchd bu komutun ortamını almaz
+  # Pass the opt-out (AI_OFFICE_TELEMETRY=0 ai-office start) on to the service: launchd does not inherit this command's environment
   local telemetry_env="" k
   for k in AI_OFFICE_TELEMETRY DO_NOT_TRACK; do
     [ -n "${!k:-}" ] && telemetry_env="$telemetry_env
@@ -148,7 +148,7 @@ cmd_token() {
 
 cmd_logs() { [ -f "$DATA_DIR/server.log" ] || die "No log yet."; tail -n "${1:-80}" "$DATA_DIR/server.log"; }
 
-# Yeni sürüm açılırken veritabanına sütun/tablo ekleyebilir: önce bir yedek (tek kopya, bir sonraki güncellemede yenilenir)
+# A new version may add columns/tables on start: back up first (one copy, replaced on the next update)
 backup_db() {
   if [ -f "$DATA_DIR/office.db" ] && command -v sqlite3 >/dev/null; then
     mkdir -p "$DATA_DIR/backups"
@@ -157,13 +157,13 @@ backup_db() {
   return 0
 }
 
-# Homebrew kurulumu: brew upgrade yeni sürümü kurar (paketler dahil), opt yolu yeni sürüme geçer, servis yeniden başlar
+# Homebrew install: brew upgrade installs the new version (packages included), the opt path moves to it, the service restarts
 update_brew() {
   command -v brew >/dev/null || die "Homebrew not found on PATH."
   local before after outdated
   before="$(cmd_version)"
   brew update --quiet >/dev/null || true
-  # brew outdated eski sürüm varken 1 ile çıkar: çıktıya bakılır
+  # brew outdated exits 1 when something is outdated: check its output instead
   outdated="$(brew outdated --quiet ai-office 2>/dev/null || true)"
   [ -n "$outdated" ] || { echo "Already up to date ($before)."; return; }
   backup_db
@@ -173,10 +173,10 @@ update_brew() {
   if [ -f "$PLIST" ]; then cmd_restart; else echo "Start it with: ai-office start"; fi
 }
 
-# Güncelleme: git pull (sadece ileri sarma) + npm install + yeniden başlatma. Elde değişiklik varsa dokunmaz.
+# Update: git pull (fast-forward only) + npm install + restart. Leaves the checkout alone if it has local changes.
 cmd_update() {
   [ "$BREW" = 1 ] && { update_brew; return; }
-  # Tek satırlık kurulum: en yeni kurulum betiği indirir, doğrular, veritabanını yedekler, yeni sürüme geçer, yeniden başlatır
+  # One-line install: the latest installer downloads, verifies, backs up the database, switches to the new version, restarts
   if [ "$INSTALL" = script ]; then
     echo "Running the latest installer ($INSTALLER)…"
     curl -fsSL "$INSTALLER" | AI_OFFICE_UPDATE=1 sh
@@ -191,8 +191,8 @@ cmd_update() {
   after="$(git -C "$APP_DIR" rev-parse HEAD)"
   if [ "$before" = "$after" ]; then echo "Already up to date ($(cmd_version))."; return; fi
   node="$(node_bin)"
-  # npm ci: tam olarak lock dosyasındaki sürümler (npm install lock dosyasını değiştirip sonraki güncellemeleri kilitliyordu).
-  # Kurulum olmazsa kod eski haline döner (yeni kod eski paketlerle çalışmasın); elde değişiklik olmadığı yukarıda denetlendi.
+  # npm ci: exactly the versions in the lock file (npm install changed the lock file and blocked later updates).
+  # If installing fails, the code is reset (new code must not run with old packages); we checked above that there are no local changes.
   if ! (cd "$APP_DIR" && PATH="$(dirname "$node"):$PATH" npm ci --no-audit --no-fund); then
     git -C "$APP_DIR" reset -q --hard "$before"
     (cd "$APP_DIR" && PATH="$(dirname "$node"):$PATH" npm ci --no-audit --no-fund >/dev/null 2>&1)
@@ -206,7 +206,7 @@ cmd_update() {
 cmd_doctor() {
   local ok=1
   check() { if (eval "$2") >/dev/null 2>&1; then echo "✓ $1"; else echo "✗ $1 — $3"; ok=0; fi; }
-  # İsteğe bağlı: yoksa sadece bilgi (sadece ChatGPT kullanan ya da telefonsuz bir kurulum da "All good" alır)
+  # Optional: informational only (a ChatGPT-only or phone-less setup still gets "All good")
   optional() { if (eval "$2") >/dev/null 2>&1; then echo "✓ $1"; else echo "– $1 (optional) — $3"; fi; }
   check "macOS" '[ "$(uname)" = Darwin ]' "AI Office runs on macOS only."
   check "Node.js 22.13 or newer" 'node_bin' "brew install node@22 (or nvm install 22)"
@@ -227,7 +227,7 @@ cmd_doctor() {
   [ "$ok" = 1 ] && echo "All good." || return 1
 }
 
-# Komutu her yerden çağırmak için ~/.local/bin'e mutlak yollu kısayol
+# Absolute-path link in ~/.local/bin so the command works from anywhere
 cmd_link() {
   [ "$BREW" = 1 ] && { echo "Homebrew already put ai-office on your PATH."; return; }
   [ "$INSTALL" = script ] && { echo "The installer already put ai-office in ~/.local/bin."; return; }
@@ -239,7 +239,7 @@ cmd_link() {
 }
 
 cmd_uninstall() {
-  # Shared memory: Claude Code ve Codex'teki ai-office kaydını kaldır (yoksa her açılışta bağlanamadı uyarısı verirler). Servis kapanmadan, kendi API'siyle.
+  # Shared memory: remove the ai-office entry from Claude Code and Codex (otherwise they warn on every start that it cannot connect). Via its own API, before the service stops.
   local p; p="$(port)"
   if answering "$p" && [ -f "$DATA_DIR/token" ]; then
     curl -sf -X POST -H "Authorization: Bearer $(cat "$DATA_DIR/token")" -H 'Content-Type: application/json' -d '{"on": false}' \
@@ -252,7 +252,7 @@ cmd_uninstall() {
   rm -f "$PLIST"
   echo "AI Office service removed. Your data is still in $DATA_DIR."
   [ "$BREW" = 1 ] && echo "To remove the app as well: brew uninstall ai-office"
-  # Tek satırlık kurulum: uygulama ve kendi Node'u da gider (--keep-app ile kalır); veri klasörüne dokunulmaz
+  # One-line install: the app and its own Node go too (kept with --keep-app); the data folder is not touched
   if [ "$INSTALL" = script ] && [ "${1:-}" != "--keep-app" ]; then
     local root="${AI_OFFICE_ROOT:-$HOME/.local/share/ai-office}"
     rm -f "$HOME/.local/bin/ai-office"
@@ -262,7 +262,7 @@ cmd_uninstall() {
   return 0
 }
 
-# Anonim kullanım istatistiği (Settings → Privacy & security ile aynı): on | off | status | show
+# Anonymous usage stats (same as Settings → Privacy & security): on | off | status | show
 cmd_telemetry() {
   local p; p="$(port)"
   answering "$p" || die "AI Office is not running. Start it with: ai-office start"
@@ -282,7 +282,7 @@ cmd_telemetry() {
           console.log(`Install ID: ${t.id}`);
           console.log(`Last sent: ${t.last ? new Date(t.last.at).toLocaleString() : "never"}`);
           if (process.argv[1] === "show") console.log(JSON.stringify({ last_sent: t.last?.events || [], waiting_to_be_sent: t.pending }, null, 2));
-          else console.log("See exactly what is sent: ai-office telemetry show · Turn off: ai-office telemetry off");
+          else console.log(t.active ? "See exactly what is sent: ai-office telemetry show · Turn off: ai-office telemetry off" : "Turn on: ai-office telemetry on · What would be sent: README → Usage statistics");
         });' "${1:-status}" ;;
     *) die "Usage: ai-office telemetry [on|off|status|show]" ;;
   esac

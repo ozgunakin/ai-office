@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// ai-office (Windows): AI Office'i bu PC'de başlatır, durdurur, günceller. Mac'te bin/ai-office (bash, launchd) kullanılır.
-// Kurulum (packaging/windows/install.ps1) yerleşimi, %LOCALAPPDATA%\ai-office altında:
-//   node\node.exe          AI Office'in kendi Node'u (PATH'e eklenmez; kullanıcının Node'u etkilenmez)
-//   app\<sürüm>\           paket + node_modules; app\current o sürüme junction
-//   bin\ai-office.cmd      bu komut (PATH'te); AI_OFFICE_NODE ve AI_OFFICE_APP'i verir
-// Servis: Görev Zamanlayıcı'da oturum açılınca çalışan bir görev. Konsol programı görevden açılınca pencere açar;
-// conhost --headless pencereyi açmaz. Görev bu dosyayı `service` ile çalıştırır: sunucuyu başlatır, çıktısını server.log'a
-// yazar, düşerse yeniden başlatır (launchd'deki KeepAlive gibi).
+// ai-office (Windows): starts, stops and updates AI Office on this PC. On Mac, bin/ai-office (bash, launchd) is used.
+// Install layout (packaging/windows/install.ps1), under %LOCALAPPDATA%\ai-office:
+//   node\node.exe          AI Office's own Node (not added to PATH; the user's Node is untouched)
+//   app\<version>\         package + node_modules; app\current is a junction to that version
+//   bin\ai-office.cmd      this command (on PATH); sets AI_OFFICE_NODE and AI_OFFICE_APP
+// Service: a Task Scheduler task that runs at logon. A console program started from a task opens a window;
+// conhost --headless does not. The task runs this file with `service`: it starts the server, writes its output to server.log
+// and restarts it if it crashes (like launchd's KeepAlive).
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,13 +16,13 @@ import { fileURLToPath } from 'node:url';
 const HOME = os.homedir();
 const DATA_DIR = process.env.AI_OFFICE_HOME || path.join(HOME, '.ai-office');
 const ROOT = process.env.AI_OFFICE_ROOT || path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'ai-office');
-// Junction üzerinden çağrılsa da Node gerçek yolu verir; servis güncellemeden sonra da aynı yolu kullansın diye app\current
+// Node reports the real path even when called via the junction; use app\current so the service keeps the same path after updates
 const APP_DIR = process.env.AI_OFFICE_APP || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NODE = process.env.AI_OFFICE_NODE || process.execPath;
 const TASK = process.env.AI_OFFICE_TASK || 'AI Office';
-const SERVICE_FILE = path.join(DATA_DIR, 'service.json'); // port ve servisin kullandığı yollar
-const PID_FILE = path.join(DATA_DIR, 'service.pid'); // servisi tutan sürecin pid'i (durdururken ağacıyla kapanır)
-const STOP_FILE = path.join(DATA_DIR, 'service.stop'); // varsa servis sunucuyu yeniden başlatmaz
+const SERVICE_FILE = path.join(DATA_DIR, 'service.json'); // port and the paths the service uses
+const PID_FILE = path.join(DATA_DIR, 'service.pid'); // pid of the process holding the service (killed with its process tree on stop)
+const STOP_FILE = path.join(DATA_DIR, 'service.stop'); // if present, the service does not restart the server
 const LOG = path.join(DATA_DIR, 'server.log');
 const RELEASES = 'https://github.com/ozgunakin/ai-office/releases';
 const SYS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
@@ -47,7 +47,7 @@ function whyDown() {
     const lines = fs.readFileSync(LOG, 'utf8').trimEnd().split(/\r?\n/).slice(-12);
     console.log(`Last lines of the log (${LOG}):`);
     for (const l of lines) console.log(`  ${l}`);
-  } catch { /* günlük yok */ }
+  } catch { /* no log */ }
 }
 async function api(method, p, body) {
   const t = token();
@@ -59,12 +59,12 @@ async function api(method, p, body) {
   return r.json();
 }
 
-// ---------- Görev Zamanlayıcı ----------
+// ---------- Task Scheduler ----------
 const taskExists = () => sys('schtasks.exe', ['/Query', '/TN', TASK]).status === 0;
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const winArg = (s) => (/[\s"]/.test(s) ? `"${String(s).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"` : s);
 
-/** Oturum açılınca, bu kullanıcıyla, yönetici izni olmadan; pencere yok (conhost --headless) */
+/** At logon, as this user, without admin rights; no window (conhost --headless) */
 export function taskXml({ user, node, app, workDir }) {
   const args = ['--headless', node, path.join(app, 'bin', 'ai-office.mjs'), 'service'].map(winArg).join(' ');
   return [
@@ -94,7 +94,7 @@ function killService() {
   fs.rmSync(PID_FILE, { force: true });
 }
 
-// ---------- Komutlar ----------
+// ---------- Commands ----------
 async function cmdStart(args) {
   const dry = args.includes('--dry-run');
   if (process.platform !== 'win32') die('This command is for Windows. On a Mac use bin/ai-office.');
@@ -106,11 +106,11 @@ async function cmdStart(args) {
   const body = taskXml({ user, node: NODE, app: APP_DIR, workDir: APP_DIR });
   if (dry) { console.log(`Would register the task "${TASK}":\n${body}`); return; }
   fs.mkdirSync(path.join(DATA_DIR, 'tmp'), { recursive: true });
-  // İstatistiği kapatan ayar (AI_OFFICE_TELEMETRY=0 ai-office start) servise de geçsin: görev kullanıcının ortamıyla açılır, bu komutunkiyle değil
+  // Pass the opt-out setting (AI_OFFICE_TELEMETRY=0 ai-office start) on to the service: the task starts with the user's environment, not this command's
   const keep = Object.fromEntries(['AI_OFFICE_TELEMETRY', 'DO_NOT_TRACK'].filter((k) => process.env[k] != null).map((k) => [k, process.env[k]]));
   fs.writeFileSync(SERVICE_FILE, JSON.stringify({ port: p, node: NODE, app: APP_DIR, env: keep }, null, 2));
   const file = path.join(DATA_DIR, 'tmp', 'task.xml');
-  // Görev Zamanlayıcı XML'i UTF-16 (BOM'lu) okur
+  // Task Scheduler reads the XML as UTF-16 (with BOM)
   fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]));
   if (await answering(p)) killService();
   fs.rmSync(STOP_FILE, { force: true });
@@ -152,12 +152,12 @@ async function cmdStatus() {
   console.log(`Data: ${DATA_DIR}`);
 }
 
-/** Tarayıcıda, anahtarsız: tek kullanımlık kodla (#signin=…) açar */
+/** In the browser, without the key: opens with a one-time code (#signin=…) */
 async function cmdOpen() {
   const p = port();
   if (!(await answering(p))) die('AI Office is not running. Start it with: ai-office start');
   let url = `http://localhost:${p}/`;
-  try { url += `#signin=${(await api('POST', '/api/local-key/code')).code}`; } catch { /* eski sürüm: giriş ekranı açılır */ }
+  try { url += `#signin=${(await api('POST', '/api/local-key/code')).code}`; } catch { /* older version: the sign-in screen opens */ }
   if (process.env.AI_OFFICE_NO_OPEN) { console.log(url.replace(/#signin=.*/, '')); return; }
   spawn(path.join(SYS32, 'cmd.exe'), ['/d', '/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
@@ -172,7 +172,7 @@ function cmdLogs(n = 80) {
   try { console.log(fs.readFileSync(LOG, 'utf8').trimEnd().split(/\r?\n/).slice(-Number(n || 80)).join('\n')); } catch { die('No log yet.'); }
 }
 
-/** Güncelleme: en yeni kurulum betiği aynı işi yapar (indir, doğrula, paketleri kur, veritabanını yedekle, yeniden başlat) */
+/** Update: the latest install script does the whole job (download, verify, install packages, back up the database, restart) */
 function cmdUpdate() {
   const url = process.env.AI_OFFICE_INSTALLER || `${RELEASES}/latest/download/install.ps1`;
   console.log(`Running the latest installer (${url})…`);
@@ -207,9 +207,9 @@ async function cmdDoctor() {
 }
 
 async function cmdUninstall() {
-  // Shared memory: Claude Code ve Codex'teki ai-office kaydı (yoksa her açılışta bağlanamadı uyarısı verirler); servis kapanmadan
+  // Shared memory: the ai-office entry in Claude Code and Codex (otherwise they warn on every start that they can't connect); before the service stops
   if (await answering() && token()) {
-    try { await api('POST', '/api/memory/search-connect', { on: false }); console.log('Shared memory removed from Claude Code and Codex.'); } catch { /* bağlı değil */ }
+    try { await api('POST', '/api/memory/search-connect', { on: false }); console.log('Shared memory removed from Claude Code and Codex.'); } catch { /* not connected */ }
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(STOP_FILE, '');
@@ -217,13 +217,13 @@ async function cmdUninstall() {
   sys('schtasks.exe', ['/Delete', '/TN', TASK, '/F']);
   fs.rmSync(STOP_FILE, { force: true });
   fs.rmSync(SERVICE_FILE, { force: true });
-  // PATH'ten bin klasörü
+  // bin folder from PATH
   const bin = path.join(ROOT, 'bin');
   const ps = `$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) { [Environment]::SetEnvironmentVariable('Path', (($p -split ';') | Where-Object { $_ -and $_ -ne '${bin.replace(/'/g, "''")}' }) -join ';', 'User') }`;
   sys(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-Command', ps]);
   console.log('AI Office service removed.');
   if (process.argv.includes('--keep-app') || !fs.existsSync(path.join(ROOT, 'app'))) { console.log(`Your data is still in ${DATA_DIR}.`); return; }
-  // Uygulama ve Node: bu komut o Node'la çalıştığı için silme, komut bittikten sonra ayrı bir süreçte
+  // App and Node: not deleted here since this command runs on that Node; removed in a separate process after the command exits
   spawn(path.join(SYS32, 'cmd.exe'), ['/d', '/c', `ping -n 3 127.0.0.1 >nul & rmdir /s /q "${ROOT}"`], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
   console.log(`The app is being removed from ${ROOT}. Your data is still in ${DATA_DIR}.`);
 }
@@ -242,19 +242,19 @@ async function cmdTelemetry(arg = 'status') {
   console.log(`Install ID: ${t.id}`);
   console.log(`Last sent: ${t.last ? new Date(t.last.at).toLocaleString() : 'never'}`);
   if (arg === 'show') console.log(JSON.stringify({ last_sent: t.last?.events || [], waiting_to_be_sent: t.pending }, null, 2));
-  else console.log('See exactly what is sent: ai-office telemetry show · Turn off: ai-office telemetry off');
+  else console.log(t.active ? 'See exactly what is sent: ai-office telemetry show · Turn off: ai-office telemetry off' : 'Turn on: ai-office telemetry on · What would be sent: README → Usage statistics');
 }
 
 /**
- * Görevin çalıştırdığı süreç: sunucuyu başlatır, çıktısını server.log'a yazar, düşerse 10 sn sonra yeniden başlatır.
- * service.stop varsa (ai-office stop) yeniden başlatmaz.
+ * Process run by the task: starts the server, writes its output to server.log, restarts it 10 s after a crash.
+ * Does not restart if service.stop exists (ai-office stop).
  */
 async function cmdService() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  try { if (fs.statSync(LOG).size > 5 * 1024 * 1024) fs.renameSync(LOG, `${LOG}.1`); } catch { /* yok */ }
+  try { if (fs.statSync(LOG).size > 5 * 1024 * 1024) fs.renameSync(LOG, `${LOG}.1`); } catch { /* none */ }
   fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, at: Date.now() }));
   const cfg = readJson(SERVICE_FILE) || {};
-  // Görevin PATH'i kullanıcınınkidir; AI Office'in Node'u ve Claude Code'un yeri öne
+  // The task's PATH is the user's; AI Office's Node and Claude Code's location go first
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'Path';
   const extra = [path.dirname(NODE), path.join(HOME, '.local', 'bin')];
   const env = { ...process.env, ...(cfg.env || {}), [pathKey]: [...extra, process.env[pathKey] || ''].join(';'), AI_OFFICE_HOME: DATA_DIR, PORT: String(cfg.port || port()) };
@@ -296,7 +296,7 @@ const COMMANDS = {
   telemetry: () => cmdTelemetry(rest[0]), service: cmdService, version: () => console.log(version()), '--version': () => console.log(version()),
   '-v': () => console.log(version()), help: cmdHelp, '--help': cmdHelp, '-h': cmdHelp,
 };
-// Testler taskXml'i içe aktarır; komut sadece doğrudan çalıştırılınca
+// Tests import taskXml; the command runs only when executed directly
 const real = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
   if (!COMMANDS[cmd]) { console.error(`Unknown command: ${cmd}`); cmdHelp(); process.exit(1); }

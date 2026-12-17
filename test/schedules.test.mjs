@@ -1,12 +1,12 @@
-// Zamanlanmış görevler: sıradaki çalışma (günlük, hafta içi, haftalık, saatlik, cron; yaz saati), kaçan çalışma kuralı, limitte erteleme,
-// görev → oturum (sahte createSession), "Only if it needs me" ile okundu işareti
+// Scheduled tasks: next run (daily, weekdays, weekly, hourly, cron; DST), missed run rule, postponing at the limit,
+// task → session (fake createSession), read mark with "Only if it needs me"
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-process.env.TZ = 'Europe/Berlin'; // yaz saati olan bir bölge (Türkiye'de artık yok)
+process.env.TZ = 'Europe/Berlin'; // a time zone with daylight saving time (Turkey no longer has it)
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-schedules-'));
 process.env.AI_OFFICE_HOME = root;
 const { db, accountsRepo, sessionsRepo } = await import('../server/db.js');
@@ -17,7 +17,7 @@ const at = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
 const fmt = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${d.toTimeString().slice(0, 5)}`; };
 
 test('every day, weekdays and weekly', () => {
-  // 2026-11-20 Cuma
+  // 2026-11-20 Friday
   assert.equal(fmt(nextRun({ kind: 'daily', time: '08:30' }, at(2026, 11, 20, 8, 0))), '2026-11-20 08:30');
   assert.equal(fmt(nextRun({ kind: 'daily', time: '08:30' }, at(2026, 11, 20, 8, 30))), '2026-11-21 08:30', 'strictly after');
   assert.equal(fmt(nextRun({ kind: 'weekdays', time: '08:30' }, at(2026, 11, 20, 9, 0))), '2026-11-23 08:30', 'Friday after → Monday');
@@ -39,7 +39,7 @@ test('cron with lists, ranges, steps and names', () => {
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '*/15 9-10 * * *' }, at(2026, 11, 20, 10, 45))), '2026-11-21 09:00');
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '30 8 1,15 * *' }, at(2026, 11, 2))), '2026-11-15 08:30');
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '0 0 * jan sun' }, at(2026, 11, 20))), '2027-01-03 00:00');
-  // Gün ve haftanın günü ikisi de kısıtlı: biri yeter (13'ü ya da cuma)
+  // Both day of month and weekday restricted: either one matches (the 13th or a Friday)
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '0 12 13 * 5' }, at(2026, 11, 21))), '2026-11-27 12:00');
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '0 6 * * 7' }, at(2026, 11, 20))), '2026-11-22 06:00', '7 is Sunday too');
   assert.equal(fmt(nextRun({ kind: 'cron', cron: '0 0 29 2 *' }, at(2026, 3, 1))), '2028-02-29 00:00');
@@ -47,7 +47,7 @@ test('cron with lists, ranges, steps and names', () => {
 });
 
 test('daylight saving time: once a day, local time', () => {
-  // Berlin: 29 Mart 2026 02:00 → 03:00 (ileri), 25 Ekim 2026 03:00 → 02:00 (geri)
+  // Berlin: 29 March 2026 02:00 → 03:00 (forward), 25 October 2026 03:00 → 02:00 (back)
   const spring = nextRun({ kind: 'daily', time: '02:30' }, at(2026, 3, 29, 0, 0));
   assert.equal(new Date(spring).getDate(), 29, 'the missing hour still runs that day');
   assert.equal(fmt(nextRun({ kind: 'daily', time: '02:30' }, spring)), '2026-03-30 02:30', 'and only once');
@@ -89,12 +89,12 @@ test('usage limit holds the run', () => {
   assert.equal(limitHold(sub({ five_hour: { utilization: 0.99, resetsAt: (t - 1000) / 1000 } }), t), null, 'window already reset');
   assert.match(limitHold(sub({ seven_day: { status: 'rejected', at: t } }), t).reason, /weekly limit reached/);
   assert.equal(limitHold(sub({ seven_day: { status: 'rejected', at: t - 6 * 3600e3 } }), t), null, 'old reading without reset time');
-  // Codex: limit kendi günlüğünden okunur
+  // Codex: the limit is read from its own log
   const codex = limitHold({ provider: 'openai', auth: 'subscription', meta: {} }, t, () => ({ five_hour: { utilization: 0.95, resetsAt: Math.round((t + 600e3) / 1000) } }));
   assert.match(codex.reason, /ChatGPT 5-hour limit at 95%/);
 });
 
-// ---------- Görev → oturum ----------
+// ---------- Task → session ----------
 accountsRepo.insert({ id: 'acc-claude', provider: 'claude', auth: 'subscription', label: 'Claude', meta: {} });
 const runs = [];
 let seq = 0;
@@ -152,7 +152,7 @@ test('missed runs: run once when the Mac wakes, or skip', async () => {
   const runOnce = createSchedule({ ...base, spec: { kind: 'daily', time: '08:30' } }, at(2026, 11, 17, 7));
   const skip = createSchedule({ ...base, name: 'Skip me', missed: 'skip', spec: { kind: 'daily', time: '08:30' } }, at(2026, 11, 17, 7));
   const before = runs.length;
-  // Mac üç gün uykudaydı: 17, 18, 19, 20 Kasım 08:30 kaçtı
+  // Mac was asleep for three days: 17, 18, 19, 20 November 08:30 were missed
   const out = await tick(deps, at(2026, 11, 20, 12));
   assert.equal(runs.length - before, 1, 'only one catch-up run');
   assert.equal(out.find((x) => x.id === runOnce.id).ran, true);
@@ -177,7 +177,7 @@ test('usage limit postpones the run and retries after the reset', async () => {
   assert.ok(row.hold_until > t);
   await tick(deps, t + 600e3);
   assert.equal(runs.length, before, 'still waiting');
-  // Pencere sıfırlandı (okuma geçersiz): hemen çalışır, "geç" sayılmaz
+  // Window reset (reading stale): runs right away, not counted as "late"
   await tick(deps, row.hold_until + 1000);
   row = schedulesRepo.get(s.id);
   assert.equal(runs.length, before + 1);

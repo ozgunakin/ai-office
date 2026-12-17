@@ -1,5 +1,5 @@
-// Organize: projesiz oturumları projelere ayırır. İki yol: By folder (modelsiz; oturumların açıldığı klasörler) ve With Claude (tek model çağrısı).
-// İkisi de sadece öneri; uygulama kullanıcı onaylayınca. Sadece AI Office'in kendi proje etiketlerini değiştirir; klasörlere, hafıza dosyalarına ve oturumlara dokunmaz.
+// Organize: sorts sessions without a project into projects. Two ways: By folder (no model; the folders sessions were opened in) and With Claude (one model call).
+// Both are only suggestions; applied when the user approves. Only changes AI Office's own project labels; never touches folders, memory files or sessions.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,23 +22,23 @@ function pickAccount() {
 }
 const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-/** Proje klasörü olamayacak yerler: ev klasörü, kök, geçici klasörler, AI Office'in sohbet klasörü */
-/** ~ açılır; tam yolsa bu sistemin biçimine (Windows'ta ~/work → C:\\Users\\x\\work); göreli ad olduğu gibi kalır (plainFolder onu almaz) */
+/** Places that cannot be a project folder: home folder, root, temp folders, AI Office's chat folder */
+/** Expands ~; an absolute path is converted to this system's form (on Windows ~/work → C:\\Users\\x\\work); a relative name stays as is (plainFolder rejects it) */
 const expandFolder = (f) => { const x = f.trim().replace(/^~(?=[\\/]|$)/, os.homedir()); return path.isAbsolute(x) ? path.resolve(x) : x; };
 function plainFolder(dir) {
   if (!dir || !path.isAbsolute(dir)) return false;
   const d = path.resolve(dir), h = os.homedir();
   if (d === h || d === path.dirname(h) || d === path.parse(d).root) return false;
-  if (IS_WIN && isTempDir(d)) return false; // Windows'ta geçici klasör ev klasörünün içinde
+  if (IS_WIN && isTempDir(d)) return false; // On Windows the temp folder is inside the home folder
   const chat = path.resolve(CHAT_DIR);
   if (d === chat || d.startsWith(`${chat}${path.sep}`)) return false;
-  if (d.startsWith(`${h}${path.sep}`)) return true; // ev klasörünün altı hiçbir zaman geçici klasör değil
+  if (d.startsWith(`${h}${path.sep}`)) return true; // anything under the home folder is never a temp folder
   const tmp = [os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders', CHAT_DIR].map((x) => path.resolve(x));
   return !tmp.some((t) => d === t || d.startsWith(`${t}${path.sep}`));
 }
 /**
- * Bir grup oturumun klasörü (AI Office'in kendi tahmini; modelin söylediği sadece yedek): en çok oturumun açıldığı klasör, en az yarısı oradaysa.
- * Değilse oturumların ortak üst klasörü (ev klasörü ve kökten derinse). Dönen: { path, n, total } (n oturum o klasörde ya da altında) ya da null.
+ * Folder for a group of sessions (AI Office's own guess; the model's answer is only a fallback): the folder most sessions were opened in, if at least half are there.
+ * Otherwise the sessions' common parent folder (if deeper than the home folder and root). Returns: { path, n, total } (n sessions in or under that folder) or null.
  */
 export function guessFolder(cwds) {
   const all = cwds.filter(Boolean).map((c) => path.resolve(c));
@@ -56,23 +56,23 @@ export function guessFolder(cwds) {
 }
 
 /**
- * Hoş geldin → Home folder önerisi (ayar yokken). Eskiden "oturumların en çok açıldığı üst klasör"dü: `~`'de açılan oturumlar /Users'ı,
- * Codex uygulamasının günlük klasörleri ~/Documents/Codex/<tarih>'i öneriyordu. Şimdi:
- * - sayılmayanlar: ev klasörünün kendisi ve dışı, gizli klasörler, sistem klasörleri, uygulamaların kendi açtığı çalışma klasörleri;
- * - aday: oturum klasörlerinin üst klasörleri (git reposu olan proje sayılır, aday olmaz; Desktop / Downloads gibi kökler olmaz);
- *   kazanan içinde en çok farklı alt klasörde oturum açılan (en az 2, ya da adı bilinen bir proje klasörü adı);
- * - yoksa diskte bulunan bilinen bir klasör (~/projects, ~/code, ~/source/repos…); o da yoksa öneri yok (kullanıcı seçer).
- * Dönen: { path, why: 'sessions' | 'known', count? } ya da null.
+ * Welcome → Home folder suggestion (when not set). The old rule ("parent folder where most sessions were opened") suggested /Users for sessions opened in `~`,
+ * and ~/Documents/Codex/<date> for the Codex app's daily folders. Now:
+ * - not counted: the home folder itself and anything outside it, hidden folders, system folders, working folders apps create themselves;
+ * - candidates: parent folders of session folders (a git repo counts as a project, not a candidate; roots like Desktop / Downloads are not);
+ *   the winner has sessions in the most distinct subfolders (at least 2, or a well-known project folder name);
+ * - otherwise a well-known folder found on disk (~/projects, ~/code, ~/source/repos…); otherwise no suggestion (the user picks).
+ * Returns: { path, why: 'sessions' | 'known', count? } or null.
  */
 const SYSTEM_DIRS = new Set(['Library', 'AppData', 'Applications', 'Application Data']);
-const APP_WORK = [['Documents', 'Codex'], ['conductor'], ['Documents', 'Claude']]; // uygulamaların oturum başına açtığı klasörler
+const APP_WORK = [['Documents', 'Codex'], ['conductor'], ['Documents', 'Claude']]; // folders apps create per session
 const NOT_HOME = new Set(['Desktop', 'Downloads', 'Pictures', 'Movies', 'Music', 'Videos', 'Public', 'OneDrive', 'Dropbox', 'iCloud Drive']);
 const KNOWN = ['projects', 'Projects', 'code', 'Code', 'dev', 'Dev', 'Developer', 'src', 'repos', 'workspace', 'Workspace', 'git', 'GitHub', 'work', 'Work',
   path.join('Documents', 'GitHub'), path.join('Documents', 'projects'), path.join('Documents', 'Projects'), path.join('source', 'repos')];
 const KNOWN_NAMES = new Set(KNOWN.map((k) => path.basename(k).toLowerCase()));
 export function suggestHomeFolder(cwds, exists = fs.existsSync) {
   const h = os.homedir();
-  const cand = new Map(); // aday -> { kids: Set, n }
+  const cand = new Map(); // candidate -> { kids: Set, n }
   for (const c of cwds) {
     if (!c || !path.isAbsolute(c)) continue;
     const d = path.resolve(c);
@@ -95,8 +95,8 @@ export function suggestHomeFolder(cwds, exists = fs.existsSync) {
 }
 
 /**
- * By folder (modelsiz): projesiz oturumlar açıldıkları klasöre göre. Her klasör bir proje adayı; çok oturumlu ya da git reposu olanlar önerilen (baştan işaretli).
- * Ev klasörü ve geçici klasörler proje olamaz: ayrı satırda sayıları (With Claude onları da gruplar).
+ * By folder (no model): sessions without a project, grouped by the folder they were opened in. Each folder is a project candidate; those with many sessions or a git repo are suggested (pre-checked).
+ * Home folder and temp folders cannot be projects: their counts go on a separate row (With Claude groups them too).
  */
 export function folderGroups() {
   const unfiled = sessionsRepo.list(5000).filter((s) => !s.archived && !s.project_id);
@@ -115,7 +115,7 @@ export function folderGroups() {
     return { path: g.path, name: path.basename(g.path), session_ids: g.ids, count: g.ids.length, last: g.last, git, exists: fs.existsSync(g.path),
       suggested: g.ids.length >= 3 || (git && g.ids.length >= 2), name_taken: taken.has(path.basename(g.path).toLocaleLowerCase()) };
   }).sort((a, b) => b.count - a.count || b.last - a.last);
-  // Başka aday klasörlerin üst klasörü (çalışma alanı gibi) baştan işaretli gelmez: proje olursa alt klasörlerde açılan oturumları da toplar
+  // A parent folder of other candidates (like a workspace) is not pre-checked: as a project it would also collect sessions opened in its subfolders
   for (const f of folders) if (folders.some((x) => x.path.startsWith(`${f.path}${path.sep}`))) { f.suggested = false; f.parent = true; }
   return { folders, loose, total: unfiled.length };
 }
@@ -131,7 +131,7 @@ Group the sessions by the real piece of work they belong to (a product, repo, cl
 Answer with JSON only, no prose, exactly in this shape:
 {"projects":[{"existing":"<existing project id or null>","name":"<project name>","folder":"<folder or null>","sessions":["s1","s2"]}],"leave":["s9"]}`;
 
-/** Öneri: projesiz oturumlar için gruplar. Hiçbir şeyi değiştirmez. */
+/** Suggestion: groups for sessions without a project. Changes nothing. */
 export async function suggestProjects() {
   const unfiled = sessionsRepo.list(1000).filter((s) => !s.archived && !s.project_id).slice(0, MAX_SESSIONS);
   if (!unfiled.length) throw new Error('Every session is already in a project');
@@ -156,7 +156,7 @@ export async function suggestProjects() {
   const json = out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1);
   let data;
   try { data = JSON.parse(json); } catch { throw new Error('Claude did not return a usable suggestion; try again'); }
-  // Doğrula: bilinmeyen anahtarları at, her oturum en fazla bir grupta, var olan proje id'si gerçek olsun
+  // Validate: drop unknown keys, each session in at most one group, existing project ids must be real
   const used = new Set();
   const groups = [];
   for (const g of Array.isArray(data.projects) ? data.projects : []) {
@@ -165,7 +165,7 @@ export async function suggestProjects() {
     sessions.forEach((k) => used.add(k));
     if (!sessions.length) continue;
     const name = existing ? projectsRepo.get(existing).name : clip(g.name, 60) || 'New project';
-    // Klasör: önce oturumların gerçekten açıldığı yer; bulunamazsa modelin söylediği (ev klasörü değilse)
+    // Folder: first where the sessions were actually opened; if not found, what the model said (unless it is the home folder)
     const guess = existing ? null : guessFolder(sessions.map((k) => keys.get(k).cwd));
     const said = !existing && typeof g.folder === 'string' && g.folder.trim() ? expandFolder(g.folder) : null;
     const folder = guess?.path || (said && plainFolder(said) ? said : null);
@@ -177,9 +177,9 @@ export async function suggestProjects() {
 }
 
 /**
- * Kullanıcının onayladığı grupları uygular: yeni projeleri oluşturur, oturumları projelere koyar.
- * Sadece hâlâ projesiz olan oturumlar taşınır (elle bir projeye konmuş oturum asla kaymaz). Klasör sadece kullanıcı işaretlediyse kaydedilir.
- * Dönen `undo` geri alma için: hangi oturum hangi projeye kondu, hangi projeler bu turda açıldı.
+ * Applies the groups the user approved: creates new projects, puts sessions into projects.
+ * Only sessions still without a project are moved (a session manually placed in a project never shifts). The folder is saved only if the user checked it.
+ * The returned `undo` is for reverting: which session went to which project, which projects were created in this run.
  */
 export function applyProjects(groups) {
   let created = 0;
@@ -201,13 +201,13 @@ export function applyProjects(groups) {
         created++;
       }
     }
-    // project_auto 0 = elle atanmış gibi: klasör kuralları bunu yeniden hesaplamaz
+    // project_auto 0 = as if assigned manually: folder rules won't recompute it
     for (const id of ids) { sessionsRepo.setFlags(id, { project_id: pid, project_auto: 0 }); undo.sessions.push([id, pid]); }
   }
   return { created, moved: undo.sessions.length, undo };
 }
 
-/** Geri al: oturum hâlâ Organize'ın koyduğu projedeyse projesiz olur; bu turda açılan proje boş kaldıysa silinir. */
+/** Undo: a session still in the project Organize put it in becomes project-less; a project created in this run is deleted if left empty. */
 export function undoProjects(undo) {
   let restored = 0;
   for (const [id, pid] of Array.isArray(undo?.sessions) ? undo.sessions : []) {

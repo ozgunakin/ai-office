@@ -9,7 +9,7 @@ import { envFor } from './accounts.js';
 import { CHAT_DIR } from './runners/claude.js';
 import { digest, identifyMessages, mergeMessages, walk, readTranscript, parseClaudeExport, timestamp } from './archive-sources.js';
 
-/** Özet yazacak Claude hesabı: varsayılan, yoksa abonelik, yoksa ilki */
+/** Claude account that writes summaries: the default, else a subscription, else the first */
 function pickAccount() {
   const list = accountsRepo.list().filter((a) => a.enabled && a.provider === 'claude');
   return list.find((a) => a.is_default) || list.find((a) => a.auth === 'subscription') || list[0] || null;
@@ -96,14 +96,14 @@ export async function syncArchive({ skip = null } = {}) {
     ...accounts.filter((a) => a.config_dir && (a.provider === 'claude' || a.provider === 'openai')).map((a) => ({ key: a.id, label: a.label, provider: a.provider, root: path.join(a.config_dir, a.provider === 'openai' ? 'sessions' : 'projects') })),
   ];
   const coverage = [];
-  // Aynı klasöre giden bağlantılar (ör. ~/.claude-api/projects → ~/.claude/projects) bir kez okunur
+  // Links to the same folder (e.g. ~/.claude-api/projects → ~/.claude/projects) are read once
   const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
   for (const source of roots.filter((s, i, xs) => xs.findIndex((x) => real(x.root) === real(s.root)) === i)) {
     let count = 0;
     try {
       for await (const file of walk(source.root, (n) => n.endsWith('.jsonl'))) {
         checkCancelled(); count++;
-        // Arayan oturumun kendi kaydı (o an yazılıyor) bu turda atlanır; sonraki eşitlemede alınır
+        // The calling session's own log (being written right now) is skipped this round; picked up on the next sync
         if (skip && path.basename(file).includes(skip)) continue;
         try {
         const signature = fileSignature(file), cacheKey = `${source.key}:${file}`;
@@ -127,7 +127,7 @@ export async function syncArchive({ skip = null } = {}) {
     try {
       for await (const file of walk(path.join(desktop, dir), (n) => /^local_.*\.json$/.test(n), 3)) {
         const audit = path.join(path.dirname(file), path.basename(file, '.json'), 'audit.jsonl');
-        // Değişmeyen kayıt yeniden okunmaz (hafıza araması her aramadan önce eşitler)
+        // Unchanged logs are not re-read (memory search syncs before every search)
         const signature = `${fileSignature(file)}|${fs.existsSync(audit) ? fileSignature(audit) : '-'}`, cacheKey = `desktop:${file}`;
         if (remembered(cacheKey, signature)) { count++; continue; }
         const meta = JSON.parse(await fs.promises.readFile(file, 'utf8'));
@@ -150,7 +150,7 @@ export async function syncArchive({ skip = null } = {}) {
   const archivedAt = db.prepare('SELECT indexed_at FROM archive_sessions WHERE office_id=?');
   for (const s of sessionsRepo.list(-1)) {
     checkCancelled();
-    // Son kopyadan beri hareket etmeyen oturum atlanır (her olay updated_at'i ilerletir)
+    // Sessions that haven't moved since the last copy are skipped (every event advances updated_at)
     if ((archivedAt.get(s.id)?.indexed_at || 0) >= s.updated_at) { count++; continue; }
     const messages = identifyMessages(mergedEvents(s.id, eventsRepo.list(s.id)).flatMap((e) => {
       const role = ({ user: 'user', text: 'assistant', tool: 'tool', tool_result: 'result' })[e.kind];
@@ -260,8 +260,8 @@ export async function analyzeArchive(generate = summarize) {
   }
 }
 /**
- * Hafıza araması için hızlı eşitleme (model yok, sadece değişen kayıtlar): aynı anda tek tane; Conversations ekranındaki iş sürüyorsa beklemez.
- * `skip`: aramayı yapan oturumun kimliği (kendi kaydı atlanır).
+ * Fast sync for memory search (no model, changed logs only): one at a time; doesn't wait if the Conversations screen job is running.
+ * `skip`: id of the session doing the search (its own log is skipped).
  */
 let quick = null;
 export function quickSync({ skip = null } = {}) {

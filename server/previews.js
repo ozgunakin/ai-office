@@ -1,7 +1,7 @@
-// Önizlemeler: Mac'te sadece localhost'ta çalışan geliştirme sunucularını (Vite, Next…) telefondan açmak.
-// Her önizleme için Tailscale adresinde, aynı port numarasında küçük bir aktarıcı açılır (internete açılmaz).
-// Aktarıcı ilk açılışta linkteki gizli anahtarı çereze çevirir; anahtarsız istek reddedilir.
-// Süre dolunca, geliştirme sunucusu kapanınca ya da ofis kapanınca aktarıcı da kapanır. Tailscale ayarına dokunulmaz.
+// Previews: open dev servers running only on localhost on the Mac (Vite, Next…) from the phone.
+// For each preview a small relay opens on the Tailscale address, same port number (not exposed to the internet).
+// On first open the relay turns the secret key in the link into a cookie; requests without the key are rejected.
+// The relay closes when time runs out, when the dev server stops or when the office shuts down. Tailscale settings are not touched.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -26,7 +26,7 @@ async function pidCwd(pid) {
   } catch { return null; }
 }
 
-/** İstek atınca HTTP cevabı veriyor mu? (veritabanı, debug portu gibi şeyleri eler) */
+/** Does it answer an HTTP request? (filters out things like databases and debug ports) */
 function isHttp(host, port) {
   return new Promise((resolve) => {
     const req = http.request({ host, port, method: 'GET', path: '/', timeout: 900, headers: { host: `localhost:${port}` } }, (res) => { res.destroy(); resolve(true); });
@@ -36,9 +36,9 @@ function isHttp(host, port) {
   });
 }
 
-/** Bu Mac'te dinleyen geliştirme sunucuları (ev klasörü altındaki projelerden, HTTP cevabı verenler). */
+/** Dev servers listening on this Mac (from projects under the home folder, ones that answer HTTP). */
 export async function listDevServers(tsIp) {
-  if (IS_WIN) return []; // lsof yok: dev sunucuları Windows'ta şimdilik kendiliğinden bulunmuyor
+  if (IS_WIN) return []; // no lsof: dev servers are not auto-detected on Windows yet
   let stdout = '';
   try { ({ stdout } = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { timeout: 6000 })); } catch (e) { stdout = e.stdout || ''; }
   const byPort = new Map();
@@ -57,16 +57,16 @@ export async function listDevServers(tsIp) {
       byPort.set(port, e);
     }
   }
-  // launchd servisleri (com.ocsbase.*): durdurulursa kendiliğinden yeniden açılır
+  // launchd services (com.ocsbase.*): restart on their own if stopped
   const services = new Set();
-  try { const { stdout: l } = await run('launchctl', ['list'], { timeout: 4000 }); for (const x of l.split('\n')) { const p = x.split('\t'); if (/^com\.ocsbase\./.test(p[2] || '') && /^\d+$/.test(p[0])) services.add(+p[0]); } } catch { /* yok */ }
+  try { const { stdout: l } = await run('launchctl', ['list'], { timeout: 4000 }); for (const x of l.split('\n')) { const p = x.split('\t'); if (/^com\.ocsbase\./.test(p[2] || '') && /^\d+$/.test(p[0])) services.add(+p[0]); } } catch { /* none */ }
   const out = [];
   await Promise.all([...byPort.values()].map(async (e) => {
     const hosts = [...e.hosts];
     const direct = hosts.some((h) => WILDCARD.has(h) || h === tsIp);
     if (!direct && !hosts.some((h) => LOOPBACK.has(h))) return;
     const cwd = await pidCwd(e.pid);
-    // Sistem servisleri ve uygulamalar değil, projeler: ev klasöründe ama ~/Library ve gizli klasörlerde (.vscode vb.) değil
+    // Projects, not system services or apps: in the home folder but not in ~/Library or hidden folders (.vscode etc.)
     if (!cwd || !cwd.startsWith(`${HOME}/`) || /^(Library|\.)/.test(cwd.slice(HOME.length + 1))) return;
     if (/Chrome|Helper|Electron/i.test(e.cmd)) return;
     const host = hosts.includes('[::1]') && !hosts.includes('127.0.0.1') && !hosts.some((h) => WILDCARD.has(h)) ? '::1' : '127.0.0.1';
@@ -83,7 +83,7 @@ function hasKey(req, a) {
   const want = Buffer.from(a.secret);
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
-/** Geliştirme sunucusu kendini localhost'ta sansın (Vite'ın adres kontrolü, CORS) ve bizim çerezimizi görmesin. */
+/** Let the dev server think it is on localhost (Vite host check, CORS) and keep our cookie from it. */
 function upstreamHeaders(req, a) {
   const h = { ...req.headers, host: `localhost:${a.target.port}` };
   if (h.origin) h.origin = `http://localhost:${a.target.port}`;
@@ -109,7 +109,7 @@ function handle(a, req, res) {
   }
   const up = http.request({ host: a.target.host, port: a.target.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a) }, (r) => {
     const headers = { ...r.headers };
-    // localhost'a yönlendirmeler telefonda çalışmaz: göreli yap
+    // redirects to localhost do not work on a phone: make them relative
     if (headers.location) headers.location = headers.location.replace(new RegExp(`^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\]):${a.target.port}`), '') || '/';
     res.writeHead(r.statusCode, headers);
     r.pipe(res);
@@ -118,7 +118,7 @@ function handle(a, req, res) {
   req.pipe(up);
 }
 
-/** WebSocket (Vite/Next canlı yenileme) olduğu gibi aktarılır. */
+/** WebSocket (Vite/Next live reload) is passed through as is. */
 function handleUpgrade(a, req, socket, head) {
   if (!hasKey(req, a)) { socket.destroy(); return; }
   const up = net.connect(a.target.port, a.target.host, () => {
@@ -145,7 +145,7 @@ export async function openPreview(dev, tsIp) {
     a.server.on('upgrade', (req, socket, head) => handleUpgrade(a, req, socket, head));
     await new Promise((resolve, reject) => {
       a.server.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `Port ${dev.port} is already taken on the Tailscale address` : e.message)));
-      a.server.listen(dev.port, tsIp, resolve); // sadece Tailscale adresi: internete ve yerel ağa açılmaz
+      a.server.listen(dev.port, tsIp, resolve); // Tailscale address only: not exposed to the internet or the local network
     });
     active.set(dev.port, a);
   }
@@ -168,7 +168,7 @@ export function previewState(port, tsIp) {
   return a ? { open: true, until: a.until, url: `http://${tsIp}:${port}/?__aio_preview=${a.secret}` } : { open: false };
 }
 
-// Süresi dolan ya da geliştirme sunucusu kapanan önizlemeleri kapat
+// Close previews that expired or whose dev server stopped
 const portAlive = (host, port) => new Promise((resolve) => {
   const s = net.connect(port, host);
   s.setTimeout(1500);

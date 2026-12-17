@@ -1,8 +1,8 @@
-// Oturumların ürettiği dosyaları (HTML, resim, PDF…) tarayıcıda açmak.
-// Link sunucunun imzaladığı süreli bir anahtar ve bir kök klasör taşır; o kökün dışı, gizli dosyalar (.env, .git, .ssh…) açılmaz, salt okunur.
-// Kök: dosya oturum klasöründeyse oturum klasörü (HTML'in göreli css/js/resimleri çalışsın); değilse ev klasöründe (~/Library ve gizli
-// klasörler hariç) ya da geçici klasörlerde (/tmp, $TMPDIR) olan dosyanın kendi klasörü. Model ekran görüntüsünü, PDF'i çoğu zaman oraya yazıyor.
-// HTML ve SVG yalıtılmış (sandbox) açılır: içindeki kod çalışır ama uygulamanın kaynağına, giriş anahtarına ve verilerine erişemez.
+// Opening files produced by sessions (HTML, images, PDF…) in the browser.
+// A link carries a time-limited key signed by the server and a root folder; nothing outside that root and no hidden files (.env, .git, .ssh…) open; read-only.
+// Root: the session folder if the file is in it (so the HTML's relative css/js/images work); otherwise the file's own folder if it's in the home folder (excluding ~/Library and hidden
+// folders) or in temp folders (/tmp, $TMPDIR). The model often writes screenshots and PDFs there.
+// HTML and SVG open isolated (sandbox): their code runs but can't reach the app's origin, sign-in key or data.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,15 +11,15 @@ import path from 'node:path';
 export const FILE_LINK_TTL = 2 * 60 * 60 * 1000;
 export const VIEWABLE = /\.(html?|svg|png|jpe?g|gif|webp|avif|pdf|md|markdown|txt|csv|tsv|json|log)$/i;
 const AS_TEXT = /\.(md|markdown|txt|csv|tsv|log)$/i;
-const INERT = /\.(png|jpe?g|gif|webp|avif|pdf)$/i; // tarayıcıda kod çalıştıramayan türler
+const INERT = /\.(png|jpe?g|gif|webp|avif|pdf)$/i; // types that can't run code in the browser
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-const real_ = real; // resolveInside içinde yerel `real` değişkeni bunu gölgeliyor
+const real_ = real; // the local `real` variable in resolveInside shadows this
 const inside = (p, root) => p === root || p.startsWith(root + path.sep);
 const hidden = (rel) => rel.split(path.sep).some((seg) => seg.startsWith('.'));
 
-/** Oturum klasörü dışında açılabilen yerler: ev klasörü (~/Library ve gizli klasörler hariç) ve geçici klasörler */
+/** Places outside the session folder that can be opened: the home folder (excluding ~/Library and hidden folders) and temp folders */
 export function openableOutside(file, home = os.homedir()) {
   const h = real(home);
   if (h && inside(file, h)) {
@@ -33,7 +33,7 @@ export function openableOutside(file, home = os.homedir()) {
 export function fileLinks(key) {
   const sign = (payload) => crypto.createHmac('sha256', typeof key === 'function' ? key() : key).update(payload).digest('base64url').slice(0, 32);
 
-  /** Oturum klasörünün içindeki gerçek dosya (sembolik linkle dışarı kaçış yok); yoksa hata. */
+  /** The real file inside the session folder (no escaping via symlinks); error otherwise. */
   function resolveInside(cwd, p) {
     const root = fs.realpathSync(cwd);
     const abs = path.resolve(root, p);
@@ -42,7 +42,7 @@ export function fileLinks(key) {
     if (real !== root && !real.startsWith(root + path.sep)) throw fail(403, 'Only files inside the session folder can be opened');
     const rel = path.relative(root, real);
     if (rel.split(path.sep).some((seg) => seg.startsWith('.'))) throw fail(403, 'Hidden files cannot be opened');
-    // ~/Library (mesajlar, tarayıcı verileri, anahtarlıklar) hiçbir kökten açılmaz
+    // ~/Library (messages, browser data, keychains) can't be opened from any root
     const h = real_(os.homedir());
     if (h && inside(real, h) && path.relative(h, real).split(path.sep)[0] === 'Library') throw fail(403, 'Files in ~/Library cannot be opened');
     if (!fs.statSync(real).isFile()) throw fail(404, 'Not a file');
@@ -50,7 +50,7 @@ export function fileLinks(key) {
   }
 
   /**
-   * Oturum için dosya linki: /files/<oturum>.<bitiş>.<kök>.<imza>/<köke göre yol>. Yol mutlak, ~/… ya da (klasörlü oturumda) oturum klasörüne göre.
+   * File link for a session: /files/<session>.<expiry>.<root>.<signature>/<path relative to root>. Path is absolute, ~/… or (for a session with a folder) relative to the session folder.
    */
   function link(session, p, home = os.homedir()) {
     const cwd = session.mode === 'agent' && session.cwd ? real(session.cwd) : null;
@@ -61,8 +61,8 @@ export function fileLinks(key) {
     if (!fs.statSync(file).isFile()) throw fail(404, 'Not a file');
     let root;
     if (cwd && inside(file, cwd)) root = cwd;
-    // Oturum klasörü dışında: dosyanın klasörü (HTML'in göreli dosyaları çalışsın); klasör ev klasörünün kendisiyse sadece o dosya
-    // (yoksa link 2 saat boyunca bütün ev klasörünü okuturdu)
+    // Outside the session folder: the file's folder (so the HTML's relative files work); if that folder is the home folder itself, only that file
+    // (otherwise the link would expose the whole home folder for 2 hours)
     else if (openableOutside(file, home)) root = path.dirname(file) === real(home) ? file : path.dirname(file);
     else throw fail(403, 'Only files in the session folder, your home folder or a temporary folder can be opened');
     const { rel } = resolveInside(root, file);
@@ -72,11 +72,11 @@ export function fileLinks(key) {
     return `/files/${token}/${rel.split(path.sep).map(encodeURIComponent).join('/')}`;
   }
 
-  /** GET /files/:token/* — HTML'in göreli bağlantıları (css, js, resim) aynı anahtarla çalışır. */
+  /** GET /files/:token/* — the HTML's relative links (css, js, images) work with the same key. */
   function serve(getSession) {
     return (req, res) => {
       const page = (status, msg) => res.status(status).set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).send(msg);
-      // Eski biçim (kök yok = oturum klasörü) 2 saat içinde açılmış linkler için duruyor
+      // Old format (no root = session folder) kept for links opened within the last 2 hours
       const m = String(req.params.token || '').match(/^([\w-]+)\.(\d+)\.(?:([\w-]+)\.)?([\w-]+)$/);
       if (!m) return page(404, 'Not found');
       const [, sid, exp, r64, sig] = m;
@@ -88,16 +88,16 @@ export function fileLinks(key) {
       const root = r64 ? Buffer.from(r64, 'base64url').toString() : s?.cwd;
       if (!s || !root) return page(404, 'Session not found');
       let file;
-      // req.params[0] Express'te zaten çözülmüş geliyor (tekrar decode etme)
+      // req.params[0] arrives already decoded in Express (don't decode again)
       try { file = resolveInside(root, req.params[0] || ''); } catch (e) { return page(e.status || 400, e.message); }
       const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
-      // Yalıtılmış köken: sayfadaki kod ofisin localStorage'ına, çerezlerine ve API'sine erişemez
-      // Resim ve PDF dışındaki her dosya yalıtılmış kökende açılır (sadece .html/.svg değil: .shtml, .xht gibi türler de sayfa olarak çalışabilir).
-      // PDF'e sandbox verilmez: tarayıcının PDF görüntüleyicisi sandbox'ta açılmıyor, PDF de uygulamanın kökeninde kod çalıştıramaz.
+      // Isolated origin: code on the page can't reach the office's localStorage, cookies or API
+      // Every file except images and PDF opens on an isolated origin (not just .html/.svg: types like .shtml, .xht can also run as pages).
+      // PDFs get no sandbox: the browser's PDF viewer won't open in a sandbox, and a PDF can't run code on the app's origin anyway.
       if (!INERT.test(file.real)) headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads';
       if (AS_TEXT.test(file.real)) headers['Content-Type'] = 'text/plain; charset=utf-8';
       res.set(headers);
-      // Gizli dosya kontrolü resolveInside'da (klasörün kendisi gizli bir yerde olabilir)
+      // Hidden file check is in resolveInside (the folder itself may be in a hidden place)
       res.sendFile(file.real, { dotfiles: 'allow' }, (e) => { if (e && !res.headersSent) page(404, 'File not found'); });
     };
   }

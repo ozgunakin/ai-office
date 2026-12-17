@@ -1,5 +1,5 @@
-// Projenin hafızası: araçların kendi dosyaları (Claude Code'un klasör hafızası, AGENTS.md / CLAUDE.md). AI Office bunları sadece okur;
-// hiçbir dosyaya yazmaz, model çağırmaz. Birleştirme ("Sync project memory") kullanıcının açtığı görünür bir oturumda modelin kendisine yaptırılır.
+// Project memory: the tools' own files (Claude Code's folder memory, AGENTS.md / CLAUDE.md). AI Office only reads them;
+// it writes no files and calls no model. Merging ("Sync project memory") is done by the model itself in a visible session the user opens.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,20 +11,20 @@ import { fromGit } from './platform.js';
 
 const HOME = os.homedir();
 const INSTR = ['AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')];
-const MAX_CARRY = 30_000; // devir notuna eklenecek en fazla metin
+const MAX_CARRY = 30_000; // max text added to the handoff note
 
 const statSafe = (f) => { try { return fs.statSync(f); } catch { return null; } };
 const realSafe = (f) => { try { return fs.realpathSync(f); } catch { return null; } };
 const readSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep);
 const isTemp = (p) => !inside(p, HOME) && /^\/(private\/)?(tmp|var\/folders)(\/|$)/.test(p);
-/** AI Office'in kendi klasörleri ve geçici klasörler bir projenin klasörü sayılmaz */
+/** AI Office's own folders and temp folders do not count as a project folder */
 const skip = (p) => !p || isTemp(p) || inside(p, DATA_DIR) || inside(p, path.join(HOME, '.ai-office')) || inside(p, path.join(HOME, '.ocs-office'));
 
-/** Claude Code'un klasör adı: yoldaki harf/rakam dışı her karakter '-' olur (~/.claude/projects/<ad>/memory) */
+/** Claude Code's folder name: every non-alphanumeric character in the path becomes '-' (~/.claude/projects/<name>/memory) */
 export const claudeSlug = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
-/** Claude hesaplarının `projects` klasörleri (sembolik linkle aynı yere çıkanlar bir kez) */
+/** The `projects` folders of Claude accounts (those resolving to the same place via symlink counted once) */
 function claudeProjectRoots() {
   const roots = [path.join(HOME, '.claude'), path.join(HOME, '.claude-api'), ...accountsRepo.list().filter((a) => a.provider === 'claude' && a.config_dir).map((a) => a.config_dir)];
   const out = [];
@@ -33,8 +33,8 @@ function claudeProjectRoots() {
 }
 
 /**
- * Claude Code hafızayı git reposu başına tutar: reponun alt klasörleri ve worktree'leri ana reponun hafızasını paylaşır.
- * Repo dışındaki klasörde hafıza klasörün kendisine bağlıdır.
+ * Claude Code keeps memory per git repo: the repo's subfolders and worktrees share the main repo's memory.
+ * Outside a repo, memory belongs to the folder itself.
  */
 const memRoots = new Map();
 export function memoryRoot(dir) {
@@ -44,13 +44,13 @@ export function memoryRoot(dir) {
     try {
       const common = fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }));
       if (common) root = path.basename(common) === '.git' ? path.dirname(common) : fromGit(execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })) || dir;
-    } catch { /* repo değil */ }
+    } catch { /* not a repo */ }
   }
   memRoots.set(dir, root);
   return root;
 }
 
-/** Bir klasör için Claude'un hafıza dosyaları (bütün hesaplarda; klasör bir repodaysa reponun hafızası) */
+/** Claude's memory files for a folder (across all accounts; the repo's memory if the folder is in a repo) */
 export function claudeMemoryFiles(dir) {
   const out = [];
   for (const root of claudeProjectRoots()) {
@@ -65,7 +65,7 @@ export function claudeMemoryFiles(dir) {
   return out;
 }
 
-/** Klasörün kendi talimat dosyaları (üst klasörlerdekiler değil: onları her oturum zaten okur) */
+/** The folder's own instruction files (not parent folders': every session reads those anyway) */
 function instructionFiles(dir) {
   if (dir === HOME) return [];
   return INSTR.map((n) => ({ name: n, path: path.join(dir, n) })).map((f) => ({ ...f, st: statSafe(f.path) }))
@@ -73,9 +73,9 @@ function instructionFiles(dir) {
 }
 
 /**
- * Projenin klasörleri ve oradaki hafıza/not dosyaları. Klasörler: ana klasör, eklenen yerler ve projenin oturumlarının açıldığı klasörler.
- * shared: oturumlarının çoğu başka bir projeye ait klasör (ev klasörü hep öyle). Oradan sadece bu projeyle ilgili notlar alınır.
- * newSince: projenin kendi klasörlerinde (ana klasör hariç) son birleştirmeden sonra değişen dosyalar (hiç birleştirilmediyse hepsi).
+ * The project's folders and the memory/note files in them. Folders: main folder, added places and folders where the project's sessions were opened.
+ * shared: a folder whose sessions mostly belong to another project (the home folder always is). Only notes about this project are taken from it.
+ * newSince: files in the project's own folders (except the main folder) changed since the last merge (all of them if never merged).
  */
 export function projectMemory(p, { main, places = [] }) {
   const dirs = [];
@@ -85,13 +85,13 @@ export function projectMemory(p, { main, places = [] }) {
   const used = db.prepare("SELECT cwd, COUNT(*) n FROM sessions WHERE project_id = ? AND mode = 'agent' AND cwd IS NOT NULL GROUP BY cwd ORDER BY n DESC").all(p.id);
   used.forEach((r) => add(r.cwd));
   const synced = p.memory_synced_at || 0;
-  // Klasörün sahibi: oradaki oturumların çoğu hangi projede (eşitlikte sahibi yok)
+  // Folder owner: the project most sessions there belong to (no owner on a tie)
   const owner = db.prepare("SELECT project_id, COUNT(*) n FROM sessions WHERE cwd = ? AND mode = 'agent' AND project_id IS NOT NULL GROUP BY project_id ORDER BY n DESC");
   const owned = (dir) => { const [a, b] = owner.all(dir); return a?.project_id === p.id && (!b || b.n < a.n); };
-  // Başka projelerin klasörleri: içinde bunlardan biri olan üst klasör (ör. ~/code) ortaktır
+  // Other projects' folders: a parent folder containing one of them (e.g. ~/code) is shared
   const others = [...db.prepare('SELECT folder f FROM projects WHERE id != ? AND folder IS NOT NULL').all(p.id), ...db.prepare('SELECT path f FROM project_places WHERE project_id != ?').all(p.id)].map((r) => r.f);
   const umbrella = (dir) => others.some((o) => o !== dir && inside(o, dir));
-  const seenMem = new Set(); // aynı repodaki klasörler tek hafızayı paylaşır: dosyalar bir kez (önce ana klasörde)
+  const seenMem = new Set(); // folders in the same repo share one memory: files listed once (main folder first)
   const folders = dirs.map((dir) => {
     const mr = memoryRoot(dir);
     const claude = seenMem.has(mr) ? [] : claudeMemoryFiles(dir);
@@ -108,8 +108,8 @@ export function projectMemory(p, { main, places = [] }) {
 }
 
 /**
- * Hiçbir projeye bağlı olmayan ama hafızası ya da not dosyası olan klasörler (oturumların açıldığı klasörlerden).
- * Ev klasörü (~) en sonda, ayrı işaretli. inProject: klasörün bir projeye ait olup olmadığı (places.js matchPath).
+ * Folders not tied to any project but with memory or note files (from folders where sessions were opened).
+ * The home folder (~) comes last, marked separately. inProject: whether the folder belongs to a project (places.js matchPath).
  */
 export function unfiledMemory(inProject) {
   const out = [], seenMem = new Set();
@@ -124,12 +124,12 @@ export function unfiledMemory(inProject) {
 }
 
 /**
- * Bütün hafıza tek listede (Memory → All): her klasör bir kez, sahibi olan grupta. Projenin kendi klasörleri (ana klasör, yerler, oturumlarının
- * çoğu o projede olanlar) projesinin altında; başka hiçbir projeye ait olmayanlar "Not in a project"te; ev klasörü ayrı (genel).
+ * All memory in one list (Memory → All): each folder once, in the group that owns it. A project's own folders (main folder, places, folders
+ * where most sessions are in that project) under the project; ones belonging to no project in "Not in a project"; home folder separate (general).
  */
 export function allMemory(projects, unfiled) {
   const seen = new Set(), seenFiles = new Set();
-  // Aynı dosya (aynı repo hafızası) bir kez: ilk göründüğü grupta
+  // Same file (same repo memory) once: in the group where it first appears
   const once = (f) => { const claude = f.claude.filter((x) => !seenFiles.has(x.path)); claude.forEach((x) => seenFiles.add(x.path)); return { ...f, claude }; };
   const groups = [];
   for (const { p, mem } of projects) {
@@ -145,8 +145,8 @@ export function allMemory(projects, unfiled) {
 }
 
 /**
- * Memory → All → By folder: notu olan her klasör bir kez, yola göre sıralı (ev klasörü en sonda), yanında onu kullanan projeler
- * (ana klasörü olan önde). Aynı repo hafızası ilk göründüğü klasörde listelenir.
+ * Memory → All → By folder: each folder with notes once, sorted by path (home folder last), with the projects using it
+ * (the one whose main folder it is first). Same repo memory is listed under the folder where it first appears.
  */
 export function folderMemory(projects, unfiled) {
   const byDir = new Map();
@@ -165,7 +165,7 @@ export function folderMemory(projects, unfiled) {
     .filter((f) => f.claude.length || f.instr.length);
 }
 
-/** Genel kuralları toplama oturumunun ilk mesajı: bütün klasörlerin hafızası sadece okunur, sadece seçilen genel dosyalara yazılır */
+/** First message of the shared-rules session: all folders' memory is read only, only the chosen general files are written */
 export function collectPrompt(folders, general, { claude, codex }) {
   const src = [];
   for (const f of folders) {
@@ -194,12 +194,12 @@ export function collectPrompt(folders, general, { claude, codex }) {
   ].join('\n');
 }
 
-/** Okunabilecek dosya mı: bir projenin klasörlerindeki hafıza/not dosyası (rastgele yol okunamaz) */
+/** Is the file readable: a memory/note file in a project's folders (arbitrary paths cannot be read) */
 export function isMemoryFile(file, folders) {
   return folders.some((f) => f.claude.some((x) => x.path === file) || f.instr.some((x) => x.path === file));
 }
 
-/** Birleştirme oturumunun ilk mesajı: kaynaklar (sadece okunur) ve hedefler (seçilenler) */
+/** First message of the merge session: sources (read only) and targets (the chosen ones) */
 export function syncPrompt(p, mem, { claude, codex }) {
   const src = [];
   for (const f of mem.folders) {
@@ -227,14 +227,14 @@ export function syncPrompt(p, mem, { claude, codex }) {
 }
 
 /**
- * Taşırken yeni modelin göremediği, o klasörde bilinenler: Claude'dan başkasına geçerken Claude'un klasör hafızası,
- * Claude'a geçerken `@AGENTS.md` ile içe aktarılmamış AGENTS.md dosyaları (Claude'un gördüğü kesin değil). Sadece okunur.
+ * When moving, what is known in that folder but the new model cannot see: Claude's folder memory when moving away from Claude,
+ * AGENTS.md files not imported with `@AGENTS.md` when moving to Claude (not certain what Claude sees). Read only.
  */
 export function carryFor(session) {
   const dir = session.mode === 'agent' ? session.cwd : null;
   if (!dir || !statSafe(dir)) return { claude: null, agents: null };
   const mem = claudeMemoryFiles(dir);
-  // Aynı klasördeki bir CLAUDE.md `@AGENTS.md` satırıyla içe aktarmıyorsa Claude'un onu gördüğünden emin olunamaz: taşımaya aday
+  // If a CLAUDE.md in the same folder does not import it with an `@AGENTS.md` line, we cannot be sure Claude sees it: candidate to carry over
   const imported = (d) => ['CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')].some((n) => /^\s*@(\.\/)?AGENTS\.md\s*$/m.test(readSafe(path.join(d, n))));
   const agents = (instructionHealth(dir)?.files || []).filter((f) => f.name === 'AGENTS.md' && !imported(path.dirname(f.path)));
   return {

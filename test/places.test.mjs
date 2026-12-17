@@ -6,16 +6,16 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
-// Sahte ev klasörü: araçların kayıtları ve projeler burada; gerçek ~/.claude ve ~/.codex okunmaz
+// Fake home folder: tool logs and projects live here; the real ~/.claude and ~/.codex are not read
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-places-test-')));
 const home = path.join(root, 'home');
 fs.mkdirSync(home, { recursive: true });
 process.env.HOME = home;
-process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
+process.env.USERPROFILE = process.env.HOME; // on Windows os.homedir() reads from here
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, accountsRepo, projectsRepo, sessionsRepo, settingsRepo } = await import('../server/db.js');
 const places = await import('../server/places.js');
-test.after(() => { places.closeOtherOffices(); db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows açık veritabanını silmez
+test.after(() => { places.closeOtherOffices(); db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows does not delete an open database
 
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -107,7 +107,7 @@ test('scan adds sessions opened elsewhere, assigns projects and never overrides 
   write(path.join(dir, 'helper.jsonl'), jsonl(claudeRows('helper', '/private/tmp/aio-title', { entrypoint: 'sdk-ts' })));
   const cond = path.join(home, 'conductor', 'workspaces', 'shop', 'lisbon');
   write(path.join(dir, 'cond.jsonl'), jsonl(claudeRows('cond', cond, { entrypoint: 'sdk-ts' })));
-  // Aynı Mac'teki başka bir AI Office'in açtığı oturum: onun kaydında var (sadece okunur)
+  // A session opened by another AI Office on the same Mac: present in its records (read only)
   fs.mkdirSync(path.join(home, '.ai-office'), { recursive: true });
   const other = new DatabaseSync(path.join(home, '.ai-office', 'office.db'));
   other.exec("CREATE TABLE sessions (provider TEXT, provider_sid TEXT, origin TEXT); INSERT INTO sessions VALUES ('claude', 'app', 'office')");

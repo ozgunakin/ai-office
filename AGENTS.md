@@ -16,6 +16,7 @@ Instructions for AI coding assistants working in this repository. README.md is f
 - Try changes on a separate server with its own data folder, not on the AI Office the user works in: `PORT=4541 AI_OFFICE_HOME=~/.ai-office-dev npm start`. Always set `AI_OFFICE_HOME` yourself: a session running inside AI Office inherits the real one. Never stop, restart or reinstall the real service (`com.ocsbase.ai-office`, port 4320) to test something; installer and service tests run in CI (`.github/workflows/macos.yml`, `windows.yml`).
 - After server changes restart that server; browser changes only need a reload. Restarting ends the sessions running in it, including an assistant session that is itself running there.
 - From a git checkout, usage statistics are off, and Shared memory / the Later list start off in the welcome guide, so a development copy does not change the real Claude Code / Codex setup.
+- Code comments are in English. Some older comments are still in Turkish; when you change such a block, translate its comment.
 - The app UI is in English. Keep form fields at 16px or larger on phones (iOS zooms otherwise). Icon buttons get a `title`; it shows as a styled tooltip right away (`aio-tip`, none on touch).
 
 ## Principles

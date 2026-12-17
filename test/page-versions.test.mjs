@@ -1,4 +1,4 @@
-// Önizleme paneli: oturumun yazdığı HTML sayfasının sürümleri (araç sonucu başarılıysa kopya, aynı içerik ikinci kez saklanmaz)
+// Preview panel: versions of the HTML page a session writes (copy if the tool result succeeded; the same content is not stored twice)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -16,7 +16,7 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(root, 'work-')));
 accountsRepo.insert({ id: 'acc', provider: 'claude', auth: 'subscription', label: 'Test' });
 const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: 'claude', account_id: 'acc', mode: 'agent', cwd: dir, title: 't' });
 const fire = (e) => { for (const h of eventHooks) h({ id: s.id }, e); };
-test.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows açık veritabanını silmez
+test.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); }); // Windows does not delete an open database
 const versions = () => db.prepare('SELECT * FROM page_versions WHERE session_id = ? ORDER BY created_at, rowid').all(s.id);
 
 test('only HTML pages written by write tools count', () => {

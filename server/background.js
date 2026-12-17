@@ -1,6 +1,6 @@
-// Arka plan: bu Mac'te ne çalışıyor? Claude Code'un başlattığı uzun süren işler (Bash "run in background"), açık Claude Code / Codex
-// süreçleri (masaüstü uygulaması, VS Code, terminal), AI Office oturumları ve servisler. Sadece okuma; durdurma yalnızca
-// Claude Code'un başlattığı işler için (Claude uygulamalarına ve sistem süreçlerine dokunulmaz).
+// Background: what's running on this Mac? Long-running jobs started by Claude Code (Bash "run in background"), open Claude Code / Codex
+// processes (desktop app, VS Code, terminal), AI Office sessions and services. Read-only; stopping is allowed only
+// for jobs Claude Code started (Claude apps and system processes are left alone).
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,16 +12,16 @@ import { IS_WIN } from './platform.js';
 const run = promisify(execFile);
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = os.homedir();
-const MIN_TASK_AGE = 30; // saniye: bundan kısa süren komutlar "arka plan işi" sayılmaz
+const MIN_TASK_AGE = 30; // seconds: commands shorter than this don't count as "background jobs"
 
-/** ps'in etime biçimi ([[dd-]hh:]mm:ss) → saniye */
+/** ps etime format ([[dd-]hh:]mm:ss) → seconds */
 function etimeSec(t) {
   const m = String(t).trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/);
   return m ? (+(m[1] || 0)) * 86400 + (+(m[2] || 0)) * 3600 + (+m[3]) * 60 + (+m[4]) : 0;
 }
 
 async function processes() {
-  // Windows'ta ps ve lsof yok: arka plan listesi şimdilik boş (süreçlerin klasörü Windows'ta kolay okunmuyor)
+  // Windows has no ps or lsof: the background list is empty for now (process folders aren't easy to read on Windows)
   if (IS_WIN) return { rows: new Map(), kids: new Map() };
   const { stdout } = await run('ps', ['-axo', 'pid=,ppid=,etime=,%cpu=,rss=,command='], { maxBuffer: 16 * 1024 * 1024 });
   const rows = new Map();
@@ -41,14 +41,14 @@ async function cwds(pids) {
     const { stdout } = await run('lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-Fpn'], { timeout: 6000 });
     let pid = 0;
     for (const l of stdout.split('\n')) { if (l[0] === 'p') pid = +l.slice(1); else if (l[0] === 'n') out.set(pid, l.slice(1)); }
-  } catch (e) { for (const l of String(e.stdout || '').split('\n')) if (l[0] === 'n') { /* kısmi sonuç */ } }
+  } catch (e) { for (const l of String(e.stdout || '').split('\n')) if (l[0] === 'n') { /* partial result */ } }
   return out;
 }
 
 const descendants = (kids, pid) => { const out = []; const st = [...(kids.get(pid) || [])]; while (st.length) { const p = st.pop(); out.push(p); st.push(...(kids.get(p) || [])); } return out; };
 const ancestors = (rows, pid) => { const out = []; let r = rows.get(pid); while (r && r.ppid > 1 && out.length < 40) { out.push(r.ppid); r = rows.get(r.ppid); } return out; };
 
-/** Claude Code / Codex sürecinin nereden açıldığı */
+/** Where a Claude Code / Codex process was opened from */
 function whereFrom(cmd) {
   if (cmd.includes(`${APP_DIR}/node_modules/@anthropic-ai/claude-agent-sdk`) || cmd.includes(`${APP_DIR}/node_modules/@openai/codex`)) return 'AI Office';
   if (cmd.includes('/Application Support/Claude/claude-code/')) return 'Claude desktop app';
@@ -58,8 +58,8 @@ function whereFrom(cmd) {
   return 'Other';
 }
 
-/** Claude Code'un Bash aracı komutları `eval '<komut>'` ile çalıştırır; gerçek komutu oradan oku */
-/** Komuttan kolay okunur ad: "Vite dev server", "npm run dev" … */
+/** Claude Code's Bash tool runs commands via `eval '<command>'`; read the real command from there */
+/** Readable name from the command: "Vite dev server", "npm run dev" … */
 export function friendlyName(command) {
   const c = command.toLowerCase();
   if (/\bvite\b/.test(c)) return 'Vite dev server';
@@ -82,16 +82,16 @@ export async function scanBackground({ serverPid = process.pid } = {}) {
   const { rows, kids } = await processes();
   const officeTree = new Set(descendants(kids, serverPid));
 
-  // 1) Claude Code'un başlattığı uzun süren işler (shell-snapshot kabukları)
+  // 1) Long-running jobs started by Claude Code (shell-snapshot shells)
   const shells = [...rows.values()].filter((r) => /\/\.claude[^/]*\/shell-snapshots\//.test(r.cmd) && r.age >= MIN_TASK_AGE && r.pid !== process.pid);
-  // İç içe kabuklarda en dıştakini al
+  // With nested shells, take the outermost
   const shellSet = new Set(shells.map((r) => r.pid));
   const topShells = shells.filter((r) => !ancestors(rows, r.pid).some((a) => shellSet.has(a)));
 
-  // 2) Açık Claude Code / Codex süreçleri (yardımcı/boşta havuz süreçleri hariç)
+  // 2) Open Claude Code / Codex processes (excluding helper/idle pool processes)
   const isAgent = (c) => {
     if (/\bbg-spare\b|--bg-pty-host|daemon run|Helper|Sparkle|Updater|SkyComputerUse|code-mode-host/.test(c)) return false;
-    return /\/(claude\.app\/Contents\/MacOS|native-binary|claude-agent-sdk-[\w-]+)\/claude\s/.test(c) // masaüstü, VS Code, AI Office
+    return /\/(claude\.app\/Contents\/MacOS|native-binary|claude-agent-sdk-[\w-]+)\/claude\s/.test(c) // desktop, VS Code, AI Office
       || /\/\.local\/share\/claude\/versions\/[\d.]+(\s|$)/.test(c) || /^claude(\s|$)/.test(c) || /\/\.local\/bin\/claude(\s|$)/.test(c) // terminal
       || /CodexCLI\.app\/Contents\/MacOS\/codex .*app-server/.test(c) || /\/codex\s+(exec|proto|resume)/.test(c); // Codex
   };
@@ -121,13 +121,13 @@ export async function scanBackground({ serverPid = process.pid } = {}) {
   const running = agents.map((r) => ({ pid: r.pid, where: officeTree.has(r.pid) ? 'AI Office' : whereFrom(r.cmd), kind: /CodexCLI\.app|\/codex\s/.test(r.cmd) ? 'Codex' : 'Claude Code', cwd: cwdMap.get(r.pid) === '/' ? '' : home(cwdMap.get(r.pid)), age: r.age, cpu: r.cpu, mem: r.mem }))
     .sort((a, b) => a.where.localeCompare(b.where) || a.age - b.age);
 
-  // 3) Servisler (launchd, com.ocsbase.*): durmuş olanlar da listelenir ki yeniden açılabilsin
+  // 3) Services (launchd, com.ocsbase.*): stopped ones are listed too so they can be started again
   const services = (await listServices()).map((x) => ({ ...x, age: x.pid ? rows.get(x.pid)?.age || 0 : 0, cwd: x.cwd ? home(x.cwd) : '' }));
 
   return { tasks, running, daemons, services, scheduled: await scheduledJobs(), at: Date.now() };
 }
 
-// ---------- Zamanlanmış işler: crontab, kullanıcı launchd ajanları (aralıklı/takvimli), Claude masaüstü zamanlanmış görevleri ----------
+// ---------- Scheduled jobs: crontab, user launchd agents (interval/calendar), Claude desktop scheduled tasks ----------
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function every(sec) { return sec % 86400 === 0 ? `every ${sec / 86400} d` : sec % 3600 === 0 ? `every ${sec / 3600} h` : sec % 60 === 0 ? `every ${sec / 60} min` : `every ${sec} s`; }
 function calendar(c) {
@@ -143,7 +143,7 @@ async function plistJson(file) {
 }
 export async function scheduledJobs() {
   const out = [];
-  if (IS_WIN) return out; // crontab ve launchd sadece Mac'te
+  if (IS_WIN) return out; // crontab and launchd only on Mac
   // crontab
   try {
     const { stdout } = await run('crontab', ['-l'], { timeout: 4000 });
@@ -153,18 +153,18 @@ export async function scheduledJobs() {
       const m = t.match(/^(@\w+|(?:\S+\s+){4}\S+)\s+(.*)$/);
       out.push({ source: 'crontab', name: (m ? m[2] : t).slice(0, 200), schedule: m ? m[1] : '', enabled: true });
     }
-  } catch { /* crontab yok */ }
-  // Kullanıcı launchd ajanları (sadece zamanlı olanlar; sürekli açık servisler "Services"te)
+  } catch { /* no crontab */ }
+  // User launchd agents (scheduled ones only; always-on services are under "Services")
   const dir = path.join(HOME, 'Library', 'LaunchAgents');
   let files = [];
-  try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.plist')); } catch { /* yok */ }
+  try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.plist')); } catch { /* missing */ }
   for (const f of files) {
     const d = await plistJson(path.join(dir, f));
     if (!d || (!d.StartInterval && !d.StartCalendarInterval)) continue;
     const prog = d.Program || (d.ProgramArguments || [])[0] || '';
     out.push({ source: 'launchd', name: d.Label || f, schedule: d.StartInterval ? every(d.StartInterval) : calendar(d.StartCalendarInterval), detail: path.basename(prog), enabled: !d.Disabled });
   }
-  // Claude masaüstü uygulamasının zamanlanmış görevleri
+  // Scheduled tasks of the Claude desktop app
   const base = path.join(HOME, 'Library', 'Application Support', 'Claude');
   for (const kind of ['claude-code-sessions', 'local-agent-mode-sessions']) {
     let a = [];
@@ -190,22 +190,22 @@ export async function scheduledJobs() {
   return out;
 }
 
-/** Önizleme listesindeki bir geliştirme sunucusunu durdurur. Claude Code başlattıysa onun kabuğuyla birlikte; servisleri (launchd) durdurmaz. */
+/** Stops a dev server from the preview list. If Claude Code started it, together with its shell; doesn't stop services (launchd). */
 export async function stopDevServer(pid) {
   const { rows, kids } = await processes();
   const r = rows.get(pid);
   if (!r) throw new Error('That server is no longer running');
   const shell = ancestors(rows, pid).map((a) => rows.get(a)).find((x) => x && /\/\.claude[^/]*\/shell-snapshots\//.test(x.cmd));
   if (shell) return stopTask(shell.pid);
-  // Kendi başlattığın (ör. terminalde npm run dev): sunucu ve alt süreçleri; üstteki npm/yarn kendisi kapanır
+  // Started by you (e.g. npm run dev in a terminal): the server and its children; the parent npm/yarn exits by itself
   const tree = [...descendants(kids, pid)].reverse();
-  for (const p of [...tree, pid]) { try { process.kill(p, 'SIGTERM'); } catch { /* bitmiş */ } }
+  for (const p of [...tree, pid]) { try { process.kill(p, 'SIGTERM'); } catch { /* finished */ } }
   return { stopped: tree.length + 1 };
 }
 
-// ---------- Servisler (launchd) ----------
+// ---------- Services (launchd) ----------
 const AGENTS_DIR = path.join(HOME, 'Library', 'LaunchAgents');
-export const SELF_LABEL = 'com.ocsbase.ai-office'; // bu uygulama: durdurulamaz
+export const SELF_LABEL = 'com.ocsbase.ai-office'; // this app: can't be stopped
 const NAMES = { 'com.ocsbase.ai-office': 'AI Office' };
 export async function listServices() {
   if (IS_WIN) return [];
@@ -213,9 +213,9 @@ export async function listServices() {
   try {
     const { stdout } = await run('launchctl', ['list'], { timeout: 5000 });
     for (const l of stdout.split('\n')) { const p = l.split('\t'); if (/^com\.ocsbase\./.test(p[2] || '')) loaded.set(p[2], { pid: /^\d+$/.test(p[0]) ? +p[0] : null, lastExit: +p[1] || 0 }); }
-  } catch { /* launchctl yok */ }
+  } catch { /* no launchctl */ }
   let files = [];
-  try { files = fs.readdirSync(AGENTS_DIR).filter((f) => /^com\.ocsbase\..*\.plist$/.test(f)); } catch { /* yok */ }
+  try { files = fs.readdirSync(AGENTS_DIR).filter((f) => /^com\.ocsbase\..*\.plist$/.test(f)); } catch { /* missing */ }
   const out = [];
   for (const f of files) {
     const label = f.replace(/\.plist$/, '');
@@ -226,7 +226,7 @@ export async function listServices() {
   }
   return out.sort((a, b) => (a.self ? 1 : 0) - (b.self ? 1 : 0) || a.name.localeCompare(b.name));
 }
-/** Servisi durdur (bir sonraki girişe ya da Start'a kadar açılmaz) / yeniden başlat. Bu uygulamanın kendisi hariç. */
+/** Stop a service (stays off until next login or Start) / restart it. Except this app itself. */
 export async function serviceControl(label, action) {
   if (!/^com\.ocsbase\.[\w.-]+$/.test(label)) throw new Error('Unknown service');
   if (label === SELF_LABEL) throw new Error('This is AI Office itself; stopping it would close the app');
@@ -239,12 +239,12 @@ export async function serviceControl(label, action) {
   return { ok: true };
 }
 
-/** Sadece Claude Code'un başlattığı bir işi (shell-snapshot kabuğu) ve alt süreçlerini durdurur. */
+/** Stops only a job started by Claude Code (shell-snapshot shell) and its children. */
 export async function stopTask(pid) {
   const { rows, kids } = await processes();
   const r = rows.get(pid);
   if (!r || !/\/\.claude[^/]*\/shell-snapshots\//.test(r.cmd)) throw new Error('Only background tasks started by Claude Code can be stopped here');
   const tree = [...descendants(kids, pid)].reverse();
-  for (const p of [...tree, pid]) { try { process.kill(p, 'SIGTERM'); } catch { /* bitmiş */ } }
+  for (const p of [...tree, pid]) { try { process.kill(p, 'SIGTERM'); } catch { /* finished */ } }
   return { stopped: tree.length + 1 };
 }

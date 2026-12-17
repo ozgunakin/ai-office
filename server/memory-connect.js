@@ -1,8 +1,8 @@
-// Hafıza aramasını Claude Code ve Codex'e bağlama (Memory → Session search → Connect). Sadece kullanıcı basınca çalışır.
-// Zorunlu tek değişiklik: aracın kendi `mcp add` komutuyla kullanıcı düzeyinde HTTP MCP kaydı (~/.claude.json, ~/.codex/config.toml).
-// Süreç açılmaz; araçlar doğrudan http://127.0.0.1:<port>/mcp adresine bağlanır, ayar dosyalarına anahtar yazılmaz.
-// İsteğe bağlı (varsayılan kapalı): Claude'un izin listesinde bu salt okunur araçlar (sormadan çalışsın) ve genel kural dosyalarında kısa bir hatırlatma.
-// Disconnect hepsini geri alır.
+// Connect memory search to Claude Code and Codex (Memory → Session search → Connect). Runs only when the user presses it.
+// The one required change: a user-level HTTP MCP entry via the tool's own `mcp add` command (~/.claude.json, ~/.codex/config.toml).
+// No process is spawned; tools connect directly to http://127.0.0.1:<port>/mcp, no key is written to settings files.
+// Optional (off by default): these read-only tools in Claude's allow list (run without asking) and a short reminder in the general rule files.
+// Disconnect undoes all of it.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,16 +19,16 @@ const HOME = os.homedir();
 export const MCP_NAME = 'ai-office';
 export const mcpUrl = (port) => `http://127.0.0.1:${port}/mcp`;
 
-// Claude Code: SDK'nın getirdiği ikili (her zaman var), yoksa kullanıcınınki
+// Claude Code: the binary bundled with the SDK (always present), else the user's own
 const CLAUDE = (() => {
   try {
     const p = path.join(path.dirname(require.resolve(`@anthropic-ai/claude-agent-sdk-darwin-${process.arch === 'x64' ? 'x64' : 'arm64'}/package.json`)), 'claude');
     if (fs.existsSync(p)) return p;
-  } catch { /* başka platform */ }
+  } catch { /* other platform */ }
   return CLAUDE_BIN;
 })();
 
-/** Bağlanacak yerler: varsayılan Claude ve Codex ayarları + kendi klasörü olan ek hesaplar */
+/** Places to connect: default Claude and Codex settings + extra accounts that have their own folder */
 export function memoryTargets() {
   const out = [{ tool: 'claude', dir: null, label: 'Claude Code' }, { tool: 'codex', dir: null, label: 'Codex' }];
   for (const a of accountsRepo.list()) {
@@ -51,7 +51,7 @@ const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); }
 const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 const ALLOW_RULE = `mcp__${MCP_NAME}`;
 
-/** Bir yerin durumu: kayıt var mı, bu AI Office'in adresini mi gösteriyor; Claude'da izin satırı var mı */
+/** Status of a place: is there an entry, does it point to this AI Office's address; is there a permission line in Claude */
 export function targetState(t, url) {
   if (t.tool === 'claude') {
     const s = readJson(claudeJson(t))?.mcpServers?.[MCP_NAME];
@@ -66,7 +66,7 @@ export function targetState(t, url) {
 async function cli(t, args) {
   return run(t.tool === 'claude' ? CLAUDE : CODEX_BIN, args, { env: envFor(t), timeout: 30_000, cwd: HOME });
 }
-/** Claude'un izin listesine (settings.json) salt okunur araçları ekle / çıkar; dosya yoksa oluşturulur */
+/** Add / remove the read-only tools in Claude's allow list (settings.json); the file is created if missing */
 function setAllowed(t, on, write) {
   const f = claudeSettings(t);
   const d = readJson(f) || (fs.existsSync(f) ? null : {});
@@ -77,7 +77,7 @@ function setAllowed(t, on, write) {
   write(f, `${JSON.stringify(d, null, 2)}\n`);
 }
 
-// ---------- Genel kural dosyalarında hatırlatma (isteğe bağlı) ----------
+// ---------- Reminder in general rule files (optional) ----------
 const OPEN = '<!-- ai-office:memory -->', CLOSE = '<!-- /ai-office:memory -->';
 export const MEMORY_RULE = `${OPEN}
 ## Past work
@@ -99,19 +99,19 @@ function setRules(on, write) {
     const cur = readText(r.path);
     if (on ? cur.includes(MEMORY_RULE) : !hasMemoryRule(cur)) continue;
     const next = withRule(cur, on);
-    // Dosyayı sadece bu blok için açtıysak (ör. ~/.codex/AGENTS.md) boş bırakmak yerine kaldır
+    // If we created the file only for this block (e.g. ~/.codex/AGENTS.md), delete it instead of leaving it empty
     if (!next.trim()) fs.rmSync(r.path, { force: true });
     else write(r.path, next);
   }
 }
 
-/** İsteğe bağlı iki ayar (bağlıyken de değişir; MCP kaydına dokunmaz). `write`: yedekli yazma (index.js writeBacked) */
+/** Two optional settings (can change while connected; does not touch the MCP entry). `write`: backed-up write (index.js writeBacked) */
 export function setMemoryOptions({ allow, remind }, write) {
   if (allow !== undefined) for (const t of memoryTargets().filter((x) => x.tool === 'claude')) setAllowed(t, !!allow, write);
   if (remind !== undefined) setRules(!!remind, write);
 }
 
-/** Bağla / kopar. Hata olan yer atlanır, diğerleri yapılır; sonuç yer yer döner. Kopunca isteğe bağlı ayarlar da geri alınır. */
+/** Connect / disconnect. A place that fails is skipped, the rest are done; the result is returned per place. Disconnecting also reverts the optional settings. */
 export async function setMemoryConnection(on, { port, write, allow = false, remind = false }) {
   const url = mcpUrl(port);
   const results = [];
@@ -135,8 +135,8 @@ export async function setMemoryConnection(on, { port, write, allow = false, remi
 }
 
 /**
- * Bağlıyken adres eskidiyse (port değişti) yeniden bağlanmak için seçenekler, gerek yoksa null. Açılışta çağrılır (git kopyasında değil).
- * Seçenekler dosyalardan okunur; hatırlatma metni eski sürümdeyse de "açık" sayılır (kapatılmasın).
+ * If the address went stale while connected (port changed), the options for reconnecting; null if not needed. Called at startup (not in a git checkout).
+ * Options are read from the files; a reminder with old text also counts as "on" (so it is not turned off).
  */
 export function staleConnection(st) {
   if (!st.on || !st.targets.some((t) => t.on && !t.current)) return null;

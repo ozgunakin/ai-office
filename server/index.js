@@ -1,4 +1,4 @@
-// AI Office sunucusu: hesaplar, oturumlar, canlı akış. Yalnızca localhost ve Tailscale IP'sini dinler.
+// AI Office server: accounts, sessions, live stream. Listens only on localhost and the Tailscale IP.
 import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ import { activeRuns, runRoutes } from './run.js';
 import { fileLinks, VIEWABLE } from './files.js';
 import { cleanupUploads, dropUpload, getUpload, MAX_UPLOAD, saveUpload, takeUploads } from './attachments.js';
 import { chooseOnMac, isLocalRequest, listFolders, makeFolder } from './folders.js';
-import { completePairing, deviceFor, devicesRepo, localSignInGuard, makeSigninCode, pairingState, samePeerUser, startPairing, useSigninCode } from './devices.js';
+import { completePairing, deviceFor, devicesRepo, localSignInGuard, makeSigninCode, pairingState, sameLocalUser, samePeerUser, startPairing, useSigninCode } from './devices.js';
 import { tokenUsage } from './tokens.js';
 import { isSkillFile, registerSkillRoutes } from './skills.js';
 import { discoverExternal, mergedEvents } from './external.js';
@@ -54,15 +54,15 @@ import { GEMINI_MODES, GeminiLive, geminiModels } from './runners/gemini.js';
 import { KIMI_MODES, KimiLive, kimiModels } from './runners/kimi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Git kopyasından çalışıyor (geliştirme): Claude Code / Codex'teki shared memory bağlantısına kendiliğinden dokunulmaz (asıl AI Office'in bağlantısı bozulmasın)
+// Running from a git checkout (development): the shared memory link in Claude Code / Codex isn't touched automatically (so the installed AI Office's link isn't broken)
 const FROM_GIT = fs.existsSync(path.join(__dirname, '..', '.git'));
 const PORT = Number(process.env.PORT || 4320);
 const execFileP = promisify(execFile);
-/** Bu Mac'in sahibinin görünen adı (macOS tam adı; yoksa kullanıcı adı) — menünün altında gösterilir */
+/** Display name of this Mac's owner (macOS full name; else the user name) — shown at the bottom of the menu */
 const OWNER = (() => { if (IS_WIN) return os.userInfo().username; try { return execFileSync('id', ['-F'], { encoding: 'utf8' }).trim() || os.userInfo().username; } catch { return os.userInfo().username; } })();
 const TOKEN_FILE = path.join(DATA_DIR, 'token');
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
-let TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); // Settings → Security → Change sign-in key değiştirir
+let TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); // changed by Settings → Security → Change sign-in key
 
 function tailscaleIp() {
   if (process.env.TAILSCALE_IP) return process.env.TAILSCALE_IP;
@@ -78,25 +78,54 @@ let TS_IP = tailscaleIp();
 
 await ensureDefaults();
 
-// Sunucu yeniden başladıysa yarım kalan oturumları "kapalı" say
+// If the server restarted, treat half-finished sessions as "closed"
 for (const s of sessionsRepo.list(1000)) if (['running', 'waiting'].includes(s.status)) sessionsRepo.update(s.id, { status: 'closed' }, { touch: false });
 
 const app = express();
 app.disable('x-powered-by');
 app.use((req, res, next) => req.path === '/api/archive/import' ? next() : express.json({ limit: '2mb' })(req, res, next));
 
-const MAGIC_DNS = /^([a-z0-9-]+|[a-z0-9.-]+\.ts\.net)(:\d+)?$/i;
-const hostGuard = (port) => (req, res, next) => {
-  const h = req.headers.host || '';
-  if (h === `localhost:${port}` || h === `127.0.0.1:${port}` || (TS_IP && h === `${TS_IP}:${port}`) || MAGIC_DNS.test(h)) return next();
-  res.status(421).send('Unknown host');
-};
+// Host check against DNS rebinding: only this computer's own names, on the right port. Any other name (even one that
+// resolves to 127.0.0.1) is refused, so a web page that rebinds its own name to this computer can't talk to AI Office.
+// Names: localhost, the Tailscale IP, this computer's host names, and its Tailscale (MagicDNS) names, read from the
+// Tailscale CLI when it is there and otherwise guessed the way Tailscale makes them from the computer name.
+const hostNames = new Set();
+const dnsLabel = (s, fold = false) => String(s || '').normalize(fold ? 'NFKD' : 'NFC').replace(/[^\x00-\x7f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+function localHostNames() {
+  const names = [os.hostname(), os.hostname().split('.')[0]];
+  if (!IS_WIN) for (const k of ['LocalHostName', 'ComputerName']) { try { names.push(execFileSync('scutil', ['--get', k], { encoding: 'utf8', timeout: 2000 }).trim()); } catch { /* not set */ } }
+  for (const n of names) if (n) [n.toLowerCase(), dnsLabel(n), dnsLabel(n, true)].forEach((x) => hostNames.add(x)); // Tailscale drops non-ASCII letters ("Café" → "Caf")
+  hostNames.delete('');
+}
+localHostNames();
+const TS_CLI = IS_WIN ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')]
+  : ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'];
+function readTailscaleNames() {
+  const bin = TS_CLI.find((p) => fs.existsSync(p));
+  if (!bin) return;
+  execFile(bin, ['status', '--json'], { timeout: 5000, maxBuffer: 8 << 20 }, (e, out) => {
+    if (e) return;
+    try {
+      const self = JSON.parse(out).Self || {};
+      const dns = String(self.DNSName || '').replace(/\.$/, '').toLowerCase();
+      if (dns) { hostNames.add(dns); hostNames.add(dns.split('.')[0]); }
+      if (self.HostName) hostNames.add(dnsLabel(self.HostName));
+    } catch { /* older CLI */ }
+  });
+}
+function hostAllowed(host, port) {
+  const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(String(host || ''));
+  if (!m || Number(m[2]) !== port) return false;
+  const name = m[1].toLowerCase().replace(/\.$/, '');
+  return name === 'localhost' || name === '127.0.0.1' || name === '[::1]' || (!!TS_IP && name === TS_IP) || hostNames.has(name);
+}
+const hostGuard = (port) => (req, res, next) => (hostAllowed(req.headers.host, port) ? next() : res.status(421).send('Unknown host'));
 app.use(hostGuard(PORT));
-// Taslaklar (public/_mockups, repoda yok) kişisel veri taşıyabilir: sadece bu Mac'ten (localhost ya da Mac'in kendi adresi, Tailscale dahil)
-// ya da giriş yapmış tarayıcıdan (çerez /api girişinde verilir). Çerez adrese bağlı: localhost'ta giriş yapan tarayıcı Tailscale adını tanımaz.
+// Mockups (public/_mockups, not in the repo) may hold personal data: only from this Mac (localhost or the Mac's own address, including Tailscale)
+// or a signed-in browser (the cookie is set at /api sign-in). The cookie is per address: a browser signed in on localhost isn't recognised on the Tailscale name.
 const viewCookie = () => crypto.createHmac('sha256', TOKEN).update('aio-view-v1').digest('base64url');
 const hasViewCookie = (req) => (req.headers.cookie || '').split(/;\s*/).some((c) => c === `aio_view=${viewCookie()}`);
-// Çerez yoksa: bu adreste kayıtlı giriş anahtarı varsa çerezi alıp yeniler (bir kez); yoksa girişe gönderir, girişten sonra taslağa döner.
+// No cookie: if a sign-in key is saved for this address, get the cookie and refresh (once); otherwise send to sign-in and return to the mockup afterwards.
 const MOCKUP_GATE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AI Office</title>
 <body style="font:15px system-ui,sans-serif;background:#040a30;color:#f6f8fc;display:grid;place-items:center;min-height:90vh;margin:0;padding:20px;text-align:center">
 <div id="m">Opening…</div><script>
@@ -104,22 +133,38 @@ const back = location.pathname + location.search + location.hash, t = localStora
 const ask = () => { localStorage.setItem('aio-return', back); document.getElementById('m').innerHTML = 'Sign in to AI Office in this browser first.<br><br><a href="/" style="color:#f6f8fc;font-weight:700">Sign in</a> and this page opens again.'; };
 if (t && !tried) { sessionStorage.setItem('aio-gate', back); fetch('/api/ping', { headers: { Authorization: 'Bearer ' + t } }).then((r) => (r.ok ? location.reload() : ask()), ask); } else ask();
 </script>`;
-const mockupGate = (req, res, next) => (isLocalRequest(req) || hasViewCookie(req) ? next() : res.status(403).type('html').send(MOCKUP_GATE));
-// Taslaklar önce veri klasöründen (~/.ai-office/mockups): Homebrew güncellemesi kurulum klasörünü değiştirir, burası kalır; yoksa public/_mockups
+const mockupGate = async (req, res, next) => (hasViewCookie(req) || (await sameLocalUser(req, isLocalRequest(req))) ? next() : res.status(403).type('html').send(MOCKUP_GATE));
+// Mockups from the data folder first (~/.ai-office/mockups): a Homebrew update replaces the install folder, this one stays; otherwise public/_mockups
 const mockupFiles = express.static(path.join(DATA_DIR, 'mockups'));
-app.use('/_mockups', mockupGate, mockupFiles);
+// Mockups are pages written by sessions, so they may carry content an agent picked up somewhere. They never run on the app's
+// own origin (where the sign-in key is): after the gate, the main port sends them to the pages port (PAGES_PORT, below).
+// If the pages port is down they are served sandboxed (no access to this origin), like /files.
+const SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+const hostOnly = (req) => String(req.headers.host || '').replace(/:\d+$/, '');
+app.use('/_mockups', mockupGate, (req, res, next) => {
+  if (pagesUp) return res.redirect(302, `http://${hostOnly(req)}:${PAGES_PORT}/_mockups${req.url}`);
+  res.setHeader('Content-Security-Policy', SANDBOX);
+  next();
+}, mockupFiles);
+// A git checkout has public/_mockups as a link to the mockups folder: don't let encoded paths (/%5Fmockups/…) reach it around the gate
+app.use((req, res, next) => {
+  let p = req.path; try { p = decodeURIComponent(p); } catch { return res.status(400).send('Bad path'); }
+  return /^\/_mockups(\/|$)/i.test(p) ? res.status(404).send('Not found') : next();
+});
+// The app itself: no framing by other sites (clickjacking the Allow buttons), no plugins, no <base> tricks
+app.use((req, res, next) => { res.setHeader('Content-Security-Policy', "frame-ancestors 'self'; object-src 'none'; base-uri 'self'"); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); next(); });
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
-// Oturum dosyaları: imzalı, süreli linkle (giriş anahtarı linke girmez); bkz. files.js
+// Session files: via a signed, time-limited link (the sign-in key isn't in the link); see files.js
 const files = fileLinks(() => crypto.createHmac('sha256', TOKEN).update('aio-files-v1').digest());
-// 'addon': eklentinin verdiği dosya linki (bir oturuma ait değil; kök klasör imzalı linkin içinde, bkz. addons.js fileLink)
+// 'addon': file link given by an add-on (not tied to a session; the root folder is inside the signed link, see addons.js fileLink)
 const ADDON_FILES = { id: 'addon', mode: 'agent', cwd: null };
 const serveFile = files.serve((id) => (id === 'addon' ? ADDON_FILES : sessionsRepo.get(id)));
 app.get('/files/:token/*', serveFile);
 
-// Preview paneli için sayfalar ayrı kökenden (bir sonraki port): aynı kökendeki sayfa sandbox'ta allow-same-origin'siz açılmak zorundaydı,
-// orada localStorage ve fetch çalışmıyor, taslaklar boş kalıyordu. Ayrı portta panel sayfayı kısıtlamadan açar; sayfa AI Office'in
-// verisine (localStorage'daki anahtar, /api) yine ulaşamaz. Sadece taslaklar ve imzalı dosya linkleri; port alınamazsa panel eski hali.
+// Pages for the Preview panel from a separate origin (the next port): a same-origin page had to open in a sandbox without allow-same-origin,
+// where localStorage and fetch don't work, so mockups came up empty. On a separate port the panel opens the page unrestricted; the page still can't reach
+// AI Office's data (the key in localStorage, /api). Only mockups and signed file links; if the port can't be taken, the panel works as before.
 const PAGES_PORT = Number(process.env.PAGES_PORT || PORT + 1);
 const pages = express();
 pages.disable('x-powered-by');
@@ -129,11 +174,11 @@ pages.get('/files/:token/*', serveFile);
 pages.use((req, res) => res.status(404).send('Not found'));
 let pagesUp = false;
 
-// Bu Mac'te açılan tarayıcı anahtar sormadan girer: ana anahtarı buradan alır. Şartlar localSignInGuard ve samePeerUser'da (devices.js).
+// A browser opened on this Mac signs in without asking for the key: it gets the main key here. Conditions are in localSignInGuard and samePeerUser (devices.js).
 app.post('/api/local-key', async (req, res) => {
   const bad = localSignInGuard({ local: isLocalRequest(req), host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'], headers: req.headers });
   if (bad) return res.status(bad[0]).json({ error: bad[1] });
-  // ai-office open'ın verdiği tek kullanımlık kod (Windows) ya da Mac'te karşı ucun aynı kullanıcı olduğu
+  // the single-use code from ai-office open (Windows), or on Mac the peer being the same user
   const code = typeof req.body?.code === 'string' ? req.body.code : '';
   if (code ? !useSigninCode(code) : !(await samePeerUser(req.socket?.remoteAddress, req.socket?.remotePort))) {
     return res.status(403).json({ error: code ? 'That sign-in link expired or was already used. Run ai-office open again.' : `Only for the ${MACHINE} user running AI Office` });
@@ -141,8 +186,8 @@ app.post('/api/local-key', async (req, res) => {
   res.json({ token: TOKEN });
 });
 
-// Cihaz bağlama: QR'daki ya da elle yazılan tek kullanımlık kod cihaza ait bir anahtarla değişir (giriş gerektirmez; kod 2 dakika geçerli, bir kez kullanılır)
-// Hatalı deneme sınırı adres başına (tek sayaç olsaydı ağdaki biri herkesin eşleştirmesini kilitleyebilirdi)
+// Device pairing: a single-use code from the QR or typed by hand is exchanged for a device key (no sign-in needed; code valid 2 minutes, used once)
+// Failed-attempt limit per address (a single counter would let anyone on the network lock everyone's pairing)
 const pairFails = new Map();
 app.post('/api/pair', (req, res) => {
   const ip = req.socket?.remoteAddress || '?';
@@ -167,15 +212,15 @@ app.use('/api', (req, res, next) => {
   if (!hasViewCookie(req)) res.append('Set-Cookie', `aio_view=${viewCookie()}; Path=/_mockups; HttpOnly; SameSite=Lax; Max-Age=2592000`);
   next();
 });
-// ai-office open (Windows): tarayıcıyı anahtarsız açmak için tek kullanımlık kod. Sadece ana anahtarla (komut anahtarı dosyadan okur).
+// ai-office open (Windows): single-use code to open the browser without the key. Main key only (the command reads the key from the file).
 app.post('/api/local-key/code', (req, res) => {
   if (req.device) return res.status(403).json({ error: 'Only with the sign-in key' });
   res.json({ code: makeSigninCode() });
 });
-// Giriş anahtarını değiştir: eski anahtar, bağlı telefonlar ve dosya linkleri geçersiz olur; bu tarayıcı yeni anahtarla devam eder.
-// Sadece ana anahtarla (telefon anahtarıyla değil).
-// Ana anahtarı göster (Settings → Security): sadece ana anahtarla gelen tarayıcıya (bu Mac). Bağlı cihaz göremez;
-// görebilseydi cihazı kaldırmak yetmezdi, anahtar da değiştirilmeliydi.
+// Change the sign-in key: the old key, connected phones and file links stop working; this browser continues with the new key.
+// Main key only (not a phone key).
+// Show the main key (Settings → Security): only to a browser that came with the main key (this Mac). A connected device can't see it;
+// if it could, removing the device wouldn't be enough, the key would have to be changed too.
 app.get('/api/token', (req, res) => {
   if (req.device) return res.status(403).json({ error: 'The sign-in key is shown only on your Mac.' });
   res.json({ token: TOKEN });
@@ -196,7 +241,7 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
 });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-// ---------- Yardımcılar ----------
+// ---------- Helpers ----------
 function publicAccount(a) {
   return {
     id: a.id, provider: a.provider, auth: a.auth, label: a.label, is_default: a.is_default, enabled: a.enabled,
@@ -206,17 +251,17 @@ function publicAccount(a) {
 function publicSession(s) {
   const l = live.get(s.id);
   if (!l && s.status === 'error' && latestTurnHasLimit(eventsRepo.recent(s.id))) s = { ...s, status: 'limited' };
-  const { touched, ...rest } = s; // dokunulan dosyalar sadece proje bulmak için
+  const { touched, ...rest } = s; // touched files only for finding the project
   const pend = l ? l.pendingPermissions() : [];
   return { ...rest, live: l ? l.status : null, pending: pend.length, ask: firstAsk(pend), act: l?.act || null, title_full: fullTitle(s), ...queueInfo(s.id) };
 }
-/** War Room kartında pencere açmadan cevaplanacak ilk onay; seçenekli sorular (AskUserQuestion) pencerede cevaplanır */
+/** First approval that can be answered on the War Room card without opening a window; questions with options (AskUserQuestion) are answered in the window */
 function firstAsk(pend) {
   const p = pend[0];
   return p ? { reqId: p.reqId, choice: p.toolName === 'AskUserQuestion' } : null;
 }
-/** Ad ilk mesajdan üretildiyse (titleFrom; eski oturumlarda 80 karakter + "…") mesajın tamamı (en çok 400 karakter); War Room penceresi başlıkta gösterir.
- *  Kullanıcının verdiği ya da sonradan değiştirdiği adda null. */
+/** Full message (at most 400 characters) if the name was generated from the first message (titleFrom; 80 characters + "…" in old sessions); the War Room window shows it in the header.
+ *  null for a name the user gave or changed later. */
 function fullTitle(s) {
   if (!s.title) return null;
   const raw = eventsRepo.firstUserText(s.id);
@@ -228,8 +273,8 @@ function fullTitle(s) {
 }
 
 /**
- * Araçların kayıtlarını tara (dışarıda açılan oturumlar) ve projeleri kurallara göre ata. Tek seferde bir tarama;
- * değişmeyen dosyalar okunmaz. Yeni oturum ya da proje değişikliği olursa panolar tazelenir.
+ * Scan the tools' logs (sessions opened outside) and assign projects by rules. One scan at a time;
+ * unchanged files aren't read. Boards refresh if there's a new session or a project change.
  */
 async function runScan() {
   if (scanState.running) return;
@@ -243,7 +288,7 @@ async function runScan() {
   finally { Object.assign(scanState, { running: false, at: Date.now() }); }
 }
 const scanSoon = (maxAge = 60_000) => { if (Date.now() - scanState.at > maxAge) runScan(); };
-/** Kural değişince (proje klasörü, yer, kök klasör) projeleri yeniden ata */
+/** Reassign projects when rules change (project folder, place, root folder) */
 function reassign() { if (assignProjects()) broadcastBoard({ type: 'new' }); }
 
 async function ensureLive(session) {
@@ -259,7 +304,7 @@ async function ensureLive(session) {
   if (s.provider === 'kimi') return new KimiLive(s, account, env);
   return new CodexLive(s, account, env);
 }
-/** Ajan oturumunun izin ayarı: Claude, Gemini ve Kimi izin modu, Codex sandbox; geçersizse sağlayıcının varsayılanı */
+/** Permission setting for an agent session: permission mode for Claude, Gemini and Kimi, sandbox for Codex; provider default if invalid */
 function agentPermission(provider, permission) {
   if (provider === 'claude') return CLAUDE_MODES.includes(permission) ? permission : 'default';
   if (provider === 'gemini') return GEMINI_MODES.includes(permission) ? permission : 'default';
@@ -267,7 +312,7 @@ function agentPermission(provider, permission) {
   return CODEX_SANDBOXES.includes(permission) ? permission : 'workspace-write';
 }
 
-/** "~/x" → mutlak yol; boşsa null. Göreli yol kabul edilmez. */
+/** "~/x" → absolute path; null if empty. Relative paths aren't accepted. */
 function expandPath(input, what = 'Folder') {
   const raw = String(input ?? '').trim();
   if (!raw) return null;
@@ -275,7 +320,7 @@ function expandPath(input, what = 'Folder') {
   if (!path.isAbsolute(p)) throw fail(400, `${what} must be a full path, like ~/work or ${IS_WIN ? 'C:\\Users\\you\\work' : '/Users/you/work'}`);
   return path.resolve(p).replace(/\/+$/, '') || '/';
 }
-/** Oturum klasörü. Varsayılan çalışma klasörünün içindeyse ve yoksa oluşturulur (proje klasörleri ilk oturumda açılır). */
+/** Session folder. Created if it's inside the default work folder and missing (project folders are created on the first session). */
 function resolveCwd(cwd) {
   const p = expandPath(cwd);
   if (!p) throw fail(400, 'Pick a folder for the agent');
@@ -288,7 +333,7 @@ function resolveCwd(cwd) {
 }
 
 
-// Claude oturum dosyasını başka bir hesabın ayar klasörüne kopyala (aynı oturuma başka hesapla devam etmek için)
+// Copy the Claude session file to another account's config folder (to continue the same session with another account)
 function claudeProjectDir(configDir, cwd) {
   return path.join(configDir || path.join(os.homedir(), '.claude'), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
 }
@@ -302,9 +347,9 @@ function copyClaudeTranscript(fromAcc, toAcc, session) {
   return true;
 }
 
-/** Bir oturumdan devir notu: başka bir modele/hesaba taşırken ilk mesaj olarak gider. */
+/** Handoff note from a session: sent as the first message when moving to another model/account. */
 function handoffBrief(session, { history = true, busy = false, carry = null, copy = false, before = null } = {}) {
-  // before: geri almada (Rewind, Gemini/Kimi) o mesajdan önceki konuşma
+  // before: the conversation before that message, for rewind (Rewind, Gemini/Kimi)
   const evs = mergedEvents(session.id, eventsRepo.list(session.id)).filter((e) => ['user', 'text', 'tool'].includes(e.kind) && (!before || !e.seq || e.seq < before));
   const lines = [`I'm handing over a task from another assistant. Continue from where it left off.`, '', `# Task: ${session.title}`];
   if (session.cwd && session.mode === 'agent') lines.push(`Working directory: ${session.cwd}`);
@@ -321,11 +366,11 @@ function handoffBrief(session, { history = true, busy = false, carry = null, cop
     }
     lines.push(...parts);
   }
-  // Önceki modelin bu klasörde bildikleri (kullanıcı taşırken seçtiyse): Claude'un hafızası ya da AGENTS.md. Dosyaya yazılmaz, sadece bu mesajda gider.
+  // What the previous model knew about this folder (if the user chose it when moving): Claude's memory or AGENTS.md. Not written to a file, only sent in this message.
   if (carry) lines.push('', `# ${carry.title}`, carry.text);
-  // Son soru cevapsız kaldıysa (aktarım cevap beklerken yapıldı) yeni oturum onu cevaplasın; yoksa soru kaybolmuş gibi oluyordu
+  // If the last question went unanswered (the move happened while waiting for an answer), the new session should answer it; otherwise the question seemed lost
   const last = evs.filter((e) => e.kind === 'user' || e.kind === 'text').at(-1);
-  // Kopya: asıl oturum ayrıca devam ediyor; yarım kalan isteği iki oturum birden yapmasın
+  // Copy: the original session also continues; the two sessions must not both run the unfinished request
   if (copy) lines.push('', 'This is a copy: the original session goes on separately. Do not continue its last request on your own. Briefly confirm the current state and wait for the user\'s next message.');
   else if (busy) lines.push('', "The previous assistant was still working on the user's last message when the handover happened. Pick up that request and finish it.");
   else if (last?.kind === 'user') lines.push('', "The user's last message above has not been answered yet. Answer it now.");
@@ -335,16 +380,16 @@ function handoffBrief(session, { history = true, busy = false, carry = null, cop
 
 // ---------- API ----------
 app.get('/api/ping', (req, res) => res.json({ ok: true, host: os.hostname() }));
-// Giriş ekranı da makinenin adını bilsin ("this Mac" / "this PC"); anahtar istemez, başka bilgi vermez
+// The sign-in screen also knows the machine name ("this Mac" / "this PC"); needs no key, reveals nothing else
 app.get('/hello.json', (req, res) => res.json({ machine: MACHINE }));
 
-// ---------- Cihazlar (Settings → Devices) ----------
-// Tailscale o an açık mı (açılıştan sonra kapatılmış olabilir); kurulu değilse arayüz indirme bağlantısını gösterir
+// ---------- Devices (Settings → Devices) ----------
+// Whether Tailscale is on right now (it may have been turned off after start); if not installed the UI shows a download link
 const tailscaleApp = tailscaleInstalled;
 app.get('/api/devices', (req, res) => res.json({ devices: devicesRepo.list(), current: req.device || null, tailscale: !!ensureTsListen(), tailscale_app: tailscaleApp() }));
 app.post('/api/devices/pair', wrap(async (req, res) => {
   if (!ensureTsListen()) throw fail(409, 'Tailscale is off on this Mac, so other devices cannot reach it. Turn Tailscale on and try again.');
-  // Kim ekledi (Settings → Devices'ta görünür): bağlı bir cihaz, bu Mac ya da ana anahtarla giren bir tarayıcı
+  // Who added it (shown in Settings → Devices): a connected device, this Mac or a browser signed in with the main key
   const by = req.device ? devicesRepo.get(req.device)?.name || 'device' : isLocalRequest(req) ? 'mac' : 'key';
   const { code, expires } = startPairing({ by });
   const url = `http://${TS_IP}:${PORT}/#pair=${code}`;
@@ -358,7 +403,7 @@ app.delete('/api/devices/:id', (req, res) => {
 });
 
 app.get('/api/overview', wrap(async (req, res) => {
-  // Codex limitleri yerel günlükten okunuyor; her özet isteğinde tazele (birkaç küçük dosya)
+  // Codex limits are read from the local log; refresh on every overview request (a few small files)
   for (const a of accountsRepo.list()) {
     if (a.provider !== 'openai') continue;
     const limits = readCodexLimits(a);
@@ -368,7 +413,7 @@ app.get('/api/overview', wrap(async (req, res) => {
   const sessions = sessionsRepo.list(500).map(publicSession);
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
   const today = sessions.filter((s) => s.updated_at >= dayStart.getTime());
-  // Bugün harcanan: oturumların toplam maliyeti değil, bugünkü turların maliyeti (hesap = oturumun şimdiki hesabı)
+  // Spent today: not the sessions' total cost but the cost of today's turns (account = the session's current account)
   const spent = sessionsRepo.costSince(dayStart.getTime());
   const costTodayByAccount = {};
   for (const s of sessions) if (spent[s.id]) costTodayByAccount[s.account_id] = (costTodayByAccount[s.account_id] || 0) + spent[s.id];
@@ -379,8 +424,8 @@ app.get('/api/overview', wrap(async (req, res) => {
     addons: publicAddons(),
     sessions,
     owner: OWNER,
-    home: os.homedir(), // hoş geldin → Home folder önerisi (ev klasörü proje klasörü olmaz)
-    machine: MACHINE, // arayüzde "this Mac" / "this PC"
+    home: os.homedir(), // welcome → Home folder suggestion (the user's home directory itself is never suggested)
+    machine: MACHINE, // "this Mac" / "this PC" in the UI
     hosts: [{ id: 'local', name: os.hostname().replace(/\.local$/, ''), via: TS_IP ? `Tailscale · ${TS_IP}` : 'local only', status: 'online', agents: ['Claude Code', 'Codex', 'Gemini CLI', 'Kimi Code'] }],
     stats: {
       apiCostToday: Object.entries(costTodayByAccount).filter(([id]) => accountsRepo.get(id)?.auth === 'api').reduce((n, [, c]) => n + c, 0),
@@ -393,7 +438,7 @@ app.get('/api/overview', wrap(async (req, res) => {
   });
 }));
 
-// Overview sayfası: son 14 gün (yerel gün), bu hafta (7 gün), bu ay
+// Overview page: last 14 days (local days), this week (7 days), this month
 app.get('/api/usage', wrap(async (req, res) => {
   const start = (d) => { d.setHours(0, 0, 0, 0); return d.getTime(); };
   const days = new Date(); days.setDate(days.getDate() - 13);
@@ -402,7 +447,7 @@ app.get('/api/usage', wrap(async (req, res) => {
   res.json(sessionsRepo.usage(start(days), start(week), start(month)));
 }));
 
-// Harcanan tokenler: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); sonuç 60 sn saklanır, değişmeyen dosya yeniden okunmaz
+// Tokens spent: from Claude Code's and Codex's own logs (no model call); result cached for 60 s, unchanged files aren't re-read
 let tokensCache = { at: 0, data: null };
 app.get('/api/tokens', wrap(async (req, res) => {
   if (!tokensCache.data || Date.now() - tokensCache.at > 60_000) {
@@ -422,7 +467,7 @@ app.get('/api/board/stream', (req, res) => {
   req.on('close', () => { clearInterval(ka); off(); });
 });
 
-// Hesaplar
+// Accounts
 const statusCache = new Map();
 app.get('/api/accounts', wrap(async (req, res) => res.json(accountsRepo.list().map(publicAccount))));
 app.get('/api/accounts/:id/status', wrap(async (req, res) => {
@@ -482,8 +527,8 @@ app.get('/api/accounts/:id/login', wrap(async (req, res) => {
   res.json({ state: loginState(a), command: a.config_dir ? loginCommand(a) : null });
 }));
 
-// Ayarlar
-// Home folder önerisi (hoş geldin sihirbazı; ayar yokken): oturum klasörlerinden ya da bilinen klasörlerden, bkz. organize.js. 60 sn önbellekli
+// Settings
+// Home folder suggestion (welcome wizard; when unset): from session folders or well-known folders, see organize.js. Cached for 60 s
 let homeGuess = { at: 0, value: null };
 function workDirSuggest() {
   if (Date.now() - homeGuess.at > 60_000) homeGuess = { at: Date.now(), value: suggestHomeFolder(sessionsRepo.list(5000).filter((s) => s.mode !== 'chat').map((s) => s.cwd)) };
@@ -494,12 +539,12 @@ function publicSettings() {
   return {
     work_dir: st.work_dir || null, work_dir_exists: st.work_dir ? fs.existsSync(st.work_dir) : null, telemetry: telemetryState(),
     work_dir_suggest: st.work_dir ? null : workDirSuggest(),
-    // Hoş geldin penceresi bir kez (telemetri notlu eski pencereyi görenler de görmüş sayılır)
-    // Daha önce AI Office'te oturum açılmışsa (ADIN sürümünden geçiş, eski kurulum) pencere çıkmaz; dışarıdan bulunan oturumlar sayılmaz
+    // Welcome window once (those who saw the old window with the telemetry note count as having seen it)
+    // If sessions were already opened in AI Office (an older install), the window doesn't show; sessions found from outside don't count
     welcomed: st.welcomed === '1' || st.telemetry_welcomed === '1' || !!db.prepare("SELECT 1 FROM sessions WHERE origin = 'office' LIMIT 1").get(),
     from_git: FROM_GIT,
-    pages_port: pagesUp ? PAGES_PORT : null, // Preview panelinin sayfaları açtığı port (yukarıda, PAGES_PORT)
-    mockups_dir: path.join(DATA_DIR, 'mockups'), // buraya yazılan sayfaları panel /_mockups adresinden açar (gizli klasör, dosya linki verilmez)
+    pages_port: pagesUp ? PAGES_PORT : null, // Port the Preview panel opens pages from (above, PAGES_PORT)
+    mockups_dir: path.join(DATA_DIR, 'mockups'), // pages written here are opened by the panel from /_mockups (hidden folder, no file link is given)
   };
 }
 app.get('/api/settings', wrap(async (req, res) => res.json(publicSettings())));
@@ -509,30 +554,30 @@ app.patch('/api/settings', wrap(async (req, res) => {
   if (req.body?.telemetry_welcomed || req.body?.welcomed) { settingsRepo.set('welcomed', '1'); markWelcomed(); }
   res.json(publicSettings());
 }));
-// Anonim kullanım istatistiği (bkz. telemetry.js): Settings → Security & privacy ve arayüzün sayfa sayacı
+// Anonymous usage statistics (see telemetry.js): Settings → Security & privacy and the UI's page counter
 app.get('/api/telemetry', (req, res) => res.json(telemetryInfo()));
 app.post('/api/telemetry/reset-id', (req, res) => { resetInstallId(); res.json(telemetryInfo()); });
 app.post('/api/usage', (req, res) => { trackPage(String(req.body?.page || ''), { minute: !!req.body?.minute, phone: !!req.device }); res.status(204).end(); });
 
-// Mesaja eklenen dosyalar (resim, PDF): önce yüklenir, mesajla id'leri gelir; bkz. attachments.js
+// Files attached to a message (images, PDFs): uploaded first, their ids come with the message; see attachments.js
 app.post('/api/uploads', express.raw({ type: () => true, limit: MAX_UPLOAD }), wrap(async (req, res) => {
   let name = '';
-  try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { /* bozuk ad */ }
+  try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { /* broken name */ }
   res.json(saveUpload(Buffer.isBuffer(req.body) ? req.body : null, name));
 }));
 app.get('/api/uploads/:id', wrap(async (req, res) => {
   const u = getUpload(req.params.id);
   if (!u) throw fail(404, 'File not found');
-  // Resim ve PDF olduğu sniff ile kesin; yine de tarayıcı türü tahmin etmesin, içindeki kod çalışmasın
+  // Sniffing already confirms image/PDF; still, keep the browser from guessing the type or running code inside
   res.set({ 'Content-Type': u.mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox',
     'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(u.name)}` });
-  res.sendFile(u.path, { dotfiles: 'allow' }); // veri klasörü gizli (~/.ai-office)
+  res.sendFile(u.path, { dotfiles: 'allow' }); // data folder is hidden (~/.ai-office)
 }));
 app.delete('/api/uploads/:id', wrap(async (req, res) => res.json({ ok: dropUpload(req.params.id) })));
 cleanupUploads();
 setInterval(() => cleanupUploads(), 6 * 3600 * 1000).unref();
 
-// Oturumun yazdığı dosyalar için açma linkleri (sadece oturum klasörünün içindekiler)
+// Open links for files the session wrote (only those inside the session folder)
 app.post('/api/sessions/:id/file-links', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   if (!s) throw fail(404, 'Session not found');
@@ -544,12 +589,12 @@ app.post('/api/sessions/:id/file-links', wrap(async (req, res) => {
   res.json({ links });
 }));
 
-// Diff & review, tur geri alma (changes.js)
+// Diff & review, turn rewind (changes.js)
 registerChanges(app, { wrap, fail, ensureLive });
-// Önizleme panelindeki HTML sürümleri (page-versions.js)
+// HTML versions in the preview panel (page-versions.js)
 registerPageVersions(app, { wrap, fail, files });
 
-// Klasörü bu Mac'te (Windows'ta bu PC'de) VS Code'da, Terminal'de ya da dosya yöneticisinde aç (sadece klasör açar; komut çalıştırmaz)
+// Open the folder on this Mac (this PC on Windows) in VS Code, Terminal or the file manager (only opens the folder; runs no command)
 app.post('/api/open-in', wrap(async (req, res) => {
   const appName = OPEN_IN_NAMES[req.body?.app];
   if (!appName) throw fail(400, 'Unknown app');
@@ -558,10 +603,10 @@ app.post('/api/open-in', wrap(async (req, res) => {
   res.json({ ok: true, path: dir });
 }));
 
-// Klasör seçici: alt klasörleri listele, yeni klasör aç, Mac'te sistem penceresiyle seç (server/folders.js)
+// Folder picker: list subfolders, create a folder, pick with the system dialog on Mac (server/folders.js)
 app.get('/api/browse', wrap(async (req, res) => {
   const dir = expandPath(req.query.path) || os.homedir();
-  // Sistemin klasör penceresi (Choose on Mac…) sadece Mac'te; Windows'ta liste yeterli
+  // The system folder dialog (Choose on Mac…) is Mac only; on Windows the list is enough
   res.json({ ...listFolders(dir, { hidden: req.query.hidden === '1' }), home: os.homedir(), local: !IS_WIN && isLocalRequest(req) });
 }));
 app.post('/api/browse/folder', wrap(async (req, res) => {
@@ -572,8 +617,8 @@ app.post('/api/browse/choose', wrap(async (req, res) => {
   res.json({ path: await chooseOnMac(expandPath(req.body?.path)) });
 }));
 
-// Hafıza dosyaları listesi (sadece okuma, model yok): 10 dakikada bir ve Memory açılınca (son tarama 2 dakikadan eskiyse) taranır.
-const quietRescan = (maxAge) => { const last = Number(settingsRepo.all().library_refreshed || 0); if (Date.now() - last > maxAge) { try { startLibraryRefresh({ quiet: true }); } catch { /* başka tarama sürüyor */ } } };
+// Memory file list (read-only, no model): scanned every 10 minutes and when Memory opens (if the last scan is older than 2 minutes).
+const quietRescan = (maxAge) => { const last = Number(settingsRepo.all().library_refreshed || 0); if (Date.now() - last > maxAge) { try { startLibraryRefresh({ quiet: true }); } catch { /* another scan is running */ } } };
 setInterval(() => quietRescan(9 * 60_000), 10 * 60_000).unref();
 setTimeout(() => quietRescan(10 * 60_000), 60_000).unref();
 app.get('/api/library', wrap(async (req,res)=>{ quietRescan(2 * 60_000); res.json(libraryList(req.query)); }));
@@ -598,11 +643,11 @@ app.get('/api/archive/:id', wrap(async (req, res) => {
   const r = archiveDetail(req.params.id); if (!r) throw fail(404, 'Conversation not found'); res.json(r);
 }));
 
-// Arka plan: bu Mac'te ne çalışıyor (Claude Code'un başlattığı işler, açık Claude Code / Codex'ler, AI Office oturumları, servisler)
+// Background: what is running on this Mac (jobs started by Claude Code, open Claude Code / Codex instances, AI Office sessions, services)
 app.get('/api/background', wrap(async (req, res) => {
   const scan = await scanBackground();
   const sessions = [...live.values()].map((l) => ({ id: l.id, title: sessionsRepo.get(l.id)?.title || '', status: l.status, provider: l.session.provider, lastActivity: l.lastActivity }));
-  // Çalışan ajanlar: hangi projede, hangi repo ve branch'te; aynı repoda birden çok ajan varsa işaretli
+  // Running agents: which project, repo and branch; flagged when several agents share a repo
   res.json({ ...scan, running: annotateRunning(scan.running), sessions, runs: activeRuns(), scheduled: [...backgroundSchedules(), ...(scan.scheduled || [])] });
 }));
 app.post('/api/services/:label/:action(stop|start)', wrap(async (req, res) => {
@@ -612,7 +657,7 @@ app.post('/api/background/:pid/stop', wrap(async (req, res) => {
   try { res.json(await stopTask(Number(req.params.pid))); } catch (e) { throw fail(400, e.message); }
 }));
 
-// Önizlemeler: localhost'taki geliştirme sunucularını Tailscale üzerinden telefona aç
+// Previews: expose localhost dev servers to the phone over Tailscale
 app.get('/api/previews', wrap(async (req, res) => {
   const items = (await listDevServers(TS_IP)).map((d) => ({ ...d, ...previewState(d.port, TS_IP), ...(d.direct && TS_IP ? { url: `http://${TS_IP}:${d.port}/` } : {}) }));
   res.json({ tailscale: TS_IP, items });
@@ -624,20 +669,20 @@ app.post('/api/previews/:port/open', wrap(async (req, res) => {
   try { res.json(await openPreview(dev, TS_IP)); } catch (e) { throw fail(400, e.message); }
 }));
 app.post('/api/previews/:port/close', wrap(async (req, res) => res.json({ ok: closePreview(Number(req.params.port)) })));
-/** Geliştirme sunucusunu durdur (paylaşım da kapanır). launchd servisleri (ör. claude-hub) durdurulmaz: kendiliğinden yeniden açılırlar. */
+/** Stop a dev server (sharing stops too). launchd services are not stopped: they would restart on their own. */
 app.post('/api/previews/:port/stop', wrap(async (req, res) => {
   const port = Number(req.params.port);
   const dev = (await listDevServers(TS_IP)).find((d) => d.port === port);
   if (!dev) throw fail(404, 'No dev server is running on that port');
   closePreview(port);
   try {
-    // Servis (launchd) ise servis olarak durdurulur; yoksa süreç
+    // A launchd service is stopped as a service; otherwise the process
     if (dev.service) { const svc = (await listServices()).find((x) => x.pid === dev.pid); if (!svc) throw new Error('Service not found'); return res.json(await serviceControl(svc.label, 'stop')); }
     res.json(await stopDevServer(dev.pid));
   } catch (e) { throw fail(400, e.message); }
 }));
 
-// Organize: projesiz oturumlara Claude ile proje önerisi (tek çağrı, istenince), onaylananı uygulama ve geri alma
+// Organize: project suggestions for sessions without a project via Claude (one call, on request), applying the approved ones and undo
 let organizing = false;
 app.post('/api/organize/suggest', wrap(async (req, res) => {
   if (organizing) throw fail(409, 'A suggestion is already being prepared');
@@ -648,7 +693,7 @@ app.get('/api/organize/folders', wrap(async (req, res) => res.json(folderGroups(
 app.post('/api/organize/apply', wrap(async (req, res) => { const r = applyProjects(req.body?.groups); broadcastBoard({ type: 'new' }); res.json(r); }));
 app.post('/api/organize/undo', wrap(async (req, res) => { const r = undoProjects(req.body?.undo); broadcastBoard({ type: 'new' }); res.json(r); }));
 
-// Projeler
+// Projects
 const PROJECT_COLORS = ['#253955', '#2f7a86', '#c2456b', '#1d7a54', '#7a52c7', '#4b536c', '#a23f8c', '#3b4fb0'];
 app.post('/api/projects', wrap(async (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 60);
@@ -661,7 +706,7 @@ app.post('/api/projects', wrap(async (req, res) => {
   reassign();
   res.json(p);
 }));
-// Proje arşivi: sadece AI Office'teki görünüm değişir (klasörler, dosyalar, oturumların kendi arşiv durumu aynı kalır)
+// Project archive: only the view in AI Office changes (folders, files and the sessions' own archive state stay the same)
 app.post('/api/projects/:id/archive', wrap(async (req, res) => {
   if (!projectsRepo.setArchived(req.params.id, !!req.body?.on)) throw fail(404, 'Project not found');
   broadcastBoard({ type: 'new' });
@@ -676,10 +721,10 @@ app.patch('/api/projects/:id', wrap(async (req, res) => {
   if (taken) throw fail(409, `That folder is already ${taken.name}'s main folder. Each project needs its own, or their notes would mix.`);
   const p = projectsRepo.update(req.params.id, { name, color, folder });
   if (!p) throw fail(404, 'Project not found');
-  if (folder !== undefined || name !== undefined) reassign(); // ad, kök klasörün altındaki klasör adıyla eşleşebilir
+  if (folder !== undefined || name !== undefined) reassign(); // the name may match a folder name under the root folder
   res.json(p);
 }));
-// Proje sırası (Channels'ta sürükle-bırak / ↑↓): her cihazda ve her listede aynı
+// Project order (drag and drop / ↑↓): the same on every device and in every list
 app.put('/api/projects/order', wrap(async (req, res) => {
   const ids = [].concat(req.body?.ids || []).map(String).filter((id) => projectsRepo.get(id));
   projectsRepo.reorder([...new Set(ids)]);
@@ -692,21 +737,21 @@ app.delete('/api/projects/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// Projenin yerleri: klasörü + eklenen klasörler/repolar (isteğe bağlı branch). Bu yerlerde nerede açılırsa açılsın oturumlar projeye düşer.
+// Project places: its folder + added folders/repos (optional branch). Sessions opened anywhere in these places land in the project.
 const placeView = (pid) => {
   const p = projectsRepo.get(pid);
   const added = placesRepo.list(pid);
-  // Projenin evi: kendi klasörü; yoksa ve hiç yeri yoksa kök klasör + proje adı. Hiçbiri yoksa ev seçilmez, aday klasörler önerilir.
+  // Project home: its own folder; if missing and it has no places, root folder + project name. If none, no home is chosen and candidate folders are suggested.
   const { path: homeDir, src } = projectHome(p);
   const home = src === 'place' ? null : homeDir;
   const list = [
     ...(home ? [{ path: home, branch: '', kind: src, exists: fs.existsSync(home) }] : []),
     ...added.map((x) => ({ ...x, kind: 'place', exists: fs.existsSync(x.path) })),
   ];
-  // Her yerde hangi talimat dosyaları var ve hangi araç AGENTS.md'yi görüyor (sadece okuma)
+  // Which instruction files exist in each place and which tool sees AGENTS.md (read-only)
   return { places: list.map((x) => ({ ...x, health: x.exists ? instructionHealth(x.path) : null })), suggest: homeDir ? [] : folderSuggestions(pid) };
 };
-/** Projenin evi = ana klasörü (yeni oturumlar ve hafıza birleştirme burada): kendi klasörü → ilk yeri → kök klasör + proje adı; yoksa yok (kullanıcı seçer) */
+/** Project home = main folder (new sessions and memory merges happen here): own folder → first place → root folder + project name; else none (user picks) */
 function projectHome(p) {
   const root = settingsRepo.all().work_dir || null;
   if (p.folder) return { path: p.folder, src: 'folder' };
@@ -715,8 +760,8 @@ function projectHome(p) {
   if (root) return { path: path.join(root, slug(p.name)), src: 'root' };
   return { path: null, src: null };
 }
-/** Projenin hafızası: klasörlerindeki Claude hafızası ve not dosyaları, son birleştirme (sadece okuma) */
-/** Bir klasör başka bir projenin ana klasörüyse o proje (iki projenin hafızası aynı yere yazılıp karışmasın) */
+/** Project memory: Claude memory and note files in its folders, last merge (read-only) */
+/** If a folder is another project's main folder, return that project (so two projects' memory is not written to the same place and mixed) */
 const folderTaken = (dir, pid) => (dir ? projectsRepo.list().find((x) => x.id !== pid && (x.folder || projectHome(x).path) === dir) : null);
 const memView = (p) => projectMemory(p, { main: projectHome(p).path, places: placesRepo.list(p.id).map((x) => x.path) });
 app.get('/api/projects/:id/places', wrap(async (req, res) => {
@@ -742,13 +787,13 @@ app.get('/api/projects/:id/memory', wrap(async (req, res) => {
   const p = projectsRepo.get(req.params.id);
   if (!p) throw fail(404, 'Project not found');
   const m = memView(p), h = projectHome(p);
-  // main_src: folder = projenin kendi klasörü, root = Projects folder + proje adı (henüz oluşturulmamış olabilir), place = ilk yeri
+  // main_src: folder = the project's own folder, root = Projects folder + project name (may not exist yet), place = first place
   res.json({ ...m, main_src: h.src, main_exists: !!m.main && fs.existsSync(m.main), work_dir: settingsRepo.all().work_dir || null,
     suggest: m.main ? [] : folderSuggestions(p.id), places: placesRepo.list(p.id).map((x) => x.path) });
 }));
 /**
- * Projenin klasörünü oluştur: sadece kullanıcı isteyince, Settings → Projects folder'ın altında, boş klasör (içine dosya yazılmaz).
- * Klasör zaten varsa üzerine bir şey yapılmaz: use_existing ile sadece projeye bağlanır.
+ * Create the project folder: only on user request, under Settings → Projects folder, empty (no files are written into it).
+ * If the folder already exists nothing is done to it: with use_existing it is just linked to the project.
  */
 app.post('/api/projects/:id/folder', wrap(async (req, res) => {
   const p = projectsRepo.get(req.params.id);
@@ -767,11 +812,11 @@ app.post('/api/projects/:id/folder', wrap(async (req, res) => {
   reassign();
   res.json({ path: dir, created: !exists });
 }));
-/** Hafıza işleri için seçilen model (arayüz varsayılanı hafif model: Sonnet / küçük Codex modeli); boşsa hesabın varsayılanı */
+/** Model chosen for memory tasks (UI default is a light model: Sonnet / a small Codex model); empty means the account default */
 const pickedModel = (m) => (m ? String(m).slice(0, 80) : null);
 /**
- * "Sync project memory": ana klasörde görünür bir oturum açılır, ilk mesajı birleştirme isteğidir. Dosyaları model yazar (kullanıcı izler);
- * AI Office sadece oturumu açar ve birleştirme zamanını not eder.
+ * "Sync project memory": opens a visible session in the main folder whose first message is the merge request. The model writes the files (the user watches);
+ * AI Office only opens the session and records the merge time.
  */
 app.post('/api/projects/:id/sync', wrap(async (req, res) => {
   const p = projectsRepo.get(req.params.id);
@@ -791,15 +836,15 @@ app.post('/api/projects/:id/sync', wrap(async (req, res) => {
   broadcastBoard({ type: 'new', id: s.id });
   res.json({ id: s.id });
 }));
-// Her oturuma giden genel notlar: her aracın kendi kullanıcı dosyası
+// General notes sent to every session: each tool's own user file
 const GENERAL_NOTES = () => [
   { tool: 'Claude', path: path.join(os.homedir(), '.claude', 'CLAUDE.md') },
   { tool: 'Codex', path: path.join(os.homedir(), '.codex', 'AGENTS.md') },
   { tool: 'Gemini', path: path.join(os.homedir(), '.gemini', 'GEMINI.md') },
 ];
-// Memory özeti: genel notlar ve her projenin hafızası (ana klasör, kaç klasörde not var, son birleştirme). Sadece okuma.
+// Memory summary: general notes and each project's memory (main folder, how many folders have notes, last merge). Read-only.
 app.get('/api/memory/overview', wrap(async (req, res) => {
-  const general = GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null, size: st?.size || 0 }; });
+  const general = GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* none */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null, size: st?.size || 0 }; });
   const projects = projectsRepo.list().map((p) => {
     const m = memView(p);
     return { id: p.id, name: p.name, color: p.color, home: m.main, suggest: m.main ? null : folderSuggestions(p.id).find((x) => x.owned) || null, home_exists: !!m.main && fs.existsSync(m.main),
@@ -807,8 +852,8 @@ app.get('/api/memory/overview', wrap(async (req, res) => {
   });
   res.json({ general, projects });
 }));
-// Memory Graph (bkz. memory-graph.js): kullanıcı Build / Refresh'e basınca tek model çağrısı; arka planda görev olarak sürer (sayfadan ayrılınca kesilmez).
-// Sonuç settings'te saklanır (memory_graph); Clear siler. Girdi: not dosyaları her zaman, konuşmalar sadece Shared memory açıkken.
+// Memory Graph (see memory-graph.js): one model call when the user presses Build / Refresh; runs as a background task (not cut off when leaving the page).
+// The result is stored in settings (memory_graph); Clear deletes it. Input: note files always, conversations only when Shared memory is on.
 const graphJob = { running: false, status: '', started: null, error: null };
 function graphSources() {
   const home = os.homedir(), projects = projectsRepo.list().filter((p) => !p.archived_at), seen = new Set(), notes = [];
@@ -817,7 +862,7 @@ function graphSources() {
     let text = ''; try { text = fs.readFileSync(f.path, 'utf8').slice(0, 20_000); } catch { return; }
     if (text.trim()) notes.push({ path: f.path, label: label || f.path.replace(home, '~'), text, mtime: f.mtime || null, project });
   };
-  for (const g of GENERAL_NOTES()) { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } if (st) read({ path: g.path, mtime: Math.round(st.mtimeMs) }, null, `${g.path.replace(home, '~')} (shared rules)`); }
+  for (const g of GENERAL_NOTES()) { let st = null; try { st = fs.statSync(g.path); } catch { /* none */ } if (st) read({ path: g.path, mtime: Math.round(st.mtimeMs) }, null, `${g.path.replace(home, '~')} (shared rules)`); }
   for (const p of projects) for (const f of memView(p).folders) for (const x of [...f.instr, ...f.claude]) read(x, p.name);
   for (const f of unfiled()) for (const x of [...f.instr, ...f.claude]) read(x, null);
   notes.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
@@ -835,7 +880,7 @@ app.get('/api/memory/graph', wrap(async (req, res) => {
   const archive = db.prepare('SELECT count(*) n FROM archive_sessions WHERE updated_at > ?').get(g?.built_at || 0).n;
   res.json({ graph: g, shared: memoryOn(), new_since: g && memoryOn() ? archive : 0, job: graphJob });
 }));
-// Kurmadan önce: ne okunacağı ve yaklaşık boyut (model çağrılmaz)
+// Before building: what will be read and the approximate size (no model call)
 app.get('/api/memory/graph/estimate', wrap(async (req, res) => { const { counts } = graphSources(); res.json({ ...counts, tokens: Math.round(counts.chars / 3.5) + 2500 }); }));
 app.post('/api/memory/graph/build', wrap(async (req, res) => {
   if (graphJob.running) throw fail(409, 'The map is already being built');
@@ -849,7 +894,7 @@ app.post('/api/memory/graph/build', wrap(async (req, res) => {
     try {
       const input = graphSources();
       if (!input.counts.notes && !input.counts.conversations) throw new Error('There is nothing to map yet: no notes, and shared memory is off');
-      // Hesabın adı değil model adı ("Adin.ai" gibi bir hesap adı şirkete soruluyormuş gibi okunur)
+      // Model name, not account name (an account named after a company reads as if the company were being asked)
       const who = `${{ claude: 'Claude', openai: 'ChatGPT' }[a.provider] || a.provider}${model ? ` ${model.replace(/^claude-/, '').replace(/^\w/, (c) => c.toUpperCase())}` : ''}`;
       graphJob.status = `Asking ${who} to map ${input.counts.notes} notes${input.counts.conversations ? ` and ${input.counts.conversations} conversations` : ''}…`;
       const r = await askMemory({ account: a, model, prompt: input.prompt, system: GRAPH_SYSTEM });
@@ -862,24 +907,24 @@ app.post('/api/memory/graph/build', wrap(async (req, res) => {
   })();
 }));
 app.delete('/api/memory/graph', wrap(async (req, res) => { settingsRepo.set('memory_graph', ''); res.json({ ok: true }); }));
-// Artifacts (bkz. artifacts.js): claude.ai'de yayınlananlar, Preview'ın sakladığı yerel sayfalar ve içe aktarılan claude.ai sohbetlerindekiler;
-// model yok. Önbellek 60 sn (sohbet artifact'lerinin içeriği de; önizleme oradan).
+// Artifacts (see artifacts.js): published on claude.ai, local pages saved by Preview, and those in imported claude.ai chats;
+// no model. 60 s cache (also for chat artifact content; the preview reads from it).
 let artCache = { at: 0, data: null, chat: new Map() };
 const AGENT_NAME = { claude: 'Claude Code', openai: 'Codex', gemini: 'Gemini CLI', kimi: 'Kimi Code' };
 function artifactsAll() {
   if (artCache.data && Date.now() - artCache.at < 60_000) return artCache.data;
   const ctx = rulesContext(), streams = [];
-  // AI Office oturumları: olaylardan (araç çağrısı + sonucu, kimlikle eşleşir)
+  // AI Office sessions: from events (tool call + result, matched by id)
   const sids = db.prepare(`SELECT DISTINCT session_id FROM events WHERE kind = 'tool' AND data LIKE '%"name":"Artifact"%'`).all().map((r) => r.session_id);
   for (const sid of sids) {
     const s = sessionsRepo.get(sid); if (!s) continue;
     const steps = db.prepare("SELECT data FROM events WHERE session_id = ? AND kind IN ('tool', 'tool_result') ORDER BY seq").all(sid).map((r) => {
-      let d = {}; try { d = JSON.parse(r.data); } catch { /* bozuk */ }
+      let d = {}; try { d = JSON.parse(r.data); } catch { /* broken */ }
       return d.kind === 'tool' ? { name: d.name, input: d.input, id: d.id, ts: d.ts } : { text: d.text, toolUseId: d.toolUseId, ts: d.ts };
     });
     streams.push({ session: { kind: 'office', id: s.id, office_id: s.id, title: s.title, tool: s.mode === 'agent' ? AGENT_NAME[s.provider] || s.provider : 'Chat', project: s.project_id || null, updated_at: s.updated_at }, steps });
   }
-  // Başka yerde açılmış oturumlar: Shared memory'nin konuşma kopyası (AI Office oturumları yukarıda sayıldı)
+  // Sessions opened elsewhere: Shared memory's conversation copy (AI Office sessions are counted above)
   for (const r of db.prepare(`SELECT id, provider, title, cwd, project_id, office_id, sources, messages, updated_at FROM archive_sessions WHERE office_id IS NULL AND messages LIKE '%claude.ai/artifact/%' AND messages LIKE '%Artifact\\n%'`).all()) {
     let msgs = []; try { msgs = JSON.parse(r.messages); } catch { continue; }
     const steps = msgs.filter((m) => m.role === 'tool' || m.role === 'result').map((m) => {
@@ -889,7 +934,7 @@ function artifactsAll() {
     streams.push({ session: { kind: 'archive', id: r.id, office_id: null, title: r.title, tool: sourceLabel(r).split(', ')[0], project: projectOfRecord(r, ctx), updated_at: r.updated_at }, steps });
   }
   const claude = collectClaudeArtifacts(streams);
-  // Yerel sayfalar: oturum + dosya başına son sürüm
+  // Local pages: latest version per session + file
   const pages = db.prepare(`SELECT v.id vid, v.session_id sid, v.path, v.content, v.created_at at, x.n, x.first FROM page_versions v
     JOIN (SELECT session_id, path, MAX(created_at) last, MIN(created_at) first, COUNT(*) n FROM page_versions GROUP BY session_id, path) x
     ON x.session_id = v.session_id AND x.path = v.path AND x.last = v.created_at`).all().map((r) => {
@@ -897,10 +942,10 @@ function artifactsAll() {
     return { vid: r.vid, sid: r.sid, path: r.path, at: r.at, first_at: r.first, versions: r.n, title: htmlTitle(r.content),
       session: s ? { kind: 'office', id: s.id, office_id: s.id, title: s.title, tool: s.mode === 'agent' ? AGENT_NAME[s.provider] || s.provider : 'Chat', project: s.project_id || null, updated_at: s.updated_at } : { kind: 'office', id: r.sid, office_id: r.sid, title: 'Session', project: null } };
   });
-  // claude.ai sohbetleri: Memory → Conversations → Add claude.ai chats ile içe aktarılan dışa aktarım
+  // claude.ai chats: the export imported via Memory → Conversations → Add claude.ai chats
   const chatRows = db.prepare(`SELECT id, provider, provider_sid, title, cwd, project_id, office_id, sources, messages, updated_at FROM archive_sessions WHERE sources LIKE '%"key":"claude-export"%' AND (messages LIKE '%"text":"artifacts\\n%' OR messages LIKE '%<antArtifact%')`).all();
   const chats = collectChatArtifacts(chatRows.map((r) => {
-    let msgs = []; try { msgs = JSON.parse(r.messages); } catch { /* bozuk */ }
+    let msgs = []; try { msgs = JSON.parse(r.messages); } catch { /* broken */ }
     const steps = msgs.filter((m) => m.role === 'tool' || m.role === 'assistant').map((m) => {
       if (m.role === 'assistant') return { text: m.text, ts: m.ts };
       const i = String(m.text || '').indexOf('\n'); return { name: i > 0 ? m.text.slice(0, i) : m.text, input: i > 0 ? m.text.slice(i + 1) : '', ts: m.ts };
@@ -913,11 +958,11 @@ function artifactsAll() {
   return items;
 }
 app.get('/api/artifacts', wrap(async (req, res) => {
-  if (req.query.fresh) artCache.at = 0; // Refresh düğmesi önbelleği atlar
+  if (req.query.fresh) artCache.at = 0; // the Refresh button bypasses the cache
   const all = artifactsAll(), pid = String(req.query.project || '');
   res.json({ items: pid ? all.filter((a) => a.session?.project === pid) : all, total: all.length, shared: memoryOn(), chats_imported: artCache.imported || 0 });
 }));
-// claude.ai sohbetindeki artifact'in son içeriği (önizleme için; dışa aktarımdan)
+// latest content of an artifact in a claude.ai chat (for the preview; from the export)
 app.get('/api/artifacts/chat', wrap(async (req, res) => {
   const key = String(req.query.key || '');
   let a = artCache.chat.get(key);
@@ -925,19 +970,19 @@ app.get('/api/artifacts/chat', wrap(async (req, res) => {
   if (!a) throw fail(404, 'This artifact is no longer in your imported chats');
   res.json({ title: a.title, type: a.type, language: a.language, content: a.content, url: a.url });
 }));
-// Hiçbir projeye bağlı olmayan, hafızası olan klasörler (Memory → Not in a project). Sadece okuma.
+// Folders with memory that belong to no project (Memory → Not in a project). Read-only.
 const unfiled = () => { const ctx = rulesContext(); return unfiledMemory((dir) => !!matchPath(dir, null, ctx)); };
 app.get('/api/memory/unfiled', wrap(async (req, res) => res.json(unfiled())));
-const generalNotes = () => GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* yok */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null }; });
-// Memory → All: bütün klasörler projeye göre gruplu; General: genel kural dosyaları + ev klasörünün hafızası. Sadece okuma.
+const generalNotes = () => GENERAL_NOTES().map((g) => { let st = null; try { st = fs.statSync(g.path); } catch { /* none */ } return { ...g, exists: !!st, mtime: st ? Math.round(st.mtimeMs) : null }; });
+// Memory → All: every folder grouped by project; General: general rule files + the home folder's memory. Read-only.
 app.get('/api/memory/all', wrap(async (req, res) => res.json(allMemory(projectsRepo.list().map((p) => ({ p, mem: memView(p) })), unfiled()))));
 app.get('/api/memory/folders', wrap(async (req, res) => res.json(folderMemory(projectsRepo.list().map((p) => ({ p, mem: memView(p) })), unfiled()))));
 app.get('/api/memory/general', wrap(async (req, res) => {
   res.json({ general: generalNotes(), home: unfiled().find((f) => f.home) || null, collected_at: Number(settingsRepo.all().general_collected_at) || null });
 }));
 /**
- * "Collect general rules": ev klasöründe görünür bir oturum açılır; model bütün klasörlerin hafızasından projeye özel olmayan kuralları
- * seçilen genel dosyalara yazar (~/.claude/CLAUDE.md ve/veya ~/.codex/AGENTS.md). AI Office dosya yazmaz.
+ * "Collect general rules": opens a visible session in the home folder; the model takes the non-project-specific rules from all folders' memory
+ * and writes them to the chosen general files (~/.claude/CLAUDE.md and/or ~/.codex/AGENTS.md). AI Office writes no files.
  */
 app.post('/api/memory/collect', wrap(async (req, res) => {
   const claude = !!req.body?.claude, codex = !!req.body?.codex;
@@ -954,11 +999,11 @@ app.post('/api/memory/collect', wrap(async (req, res) => {
   broadcastBoard({ type: 'new', id: s.id });
   res.json({ id: s.id });
 }));
-// Kurulum yardımcısı (Models & hosts → Set up): bağlanma yolları ve bu Mac'te ne var. Sadece okuma.
+// Setup helper (Models & hosts → Set up): ways to connect and what is on this Mac. Read-only.
 app.get('/api/setup', wrap(async (req, res) => res.json(detectSetup())));
 /**
- * "Set up with Claude / ChatGPT": ev klasöründe görünür bir oturum açılır, ilk mesajı kurulum isteğidir. Komutları model çalıştırır
- * (her adımda normal onay); AI Office bir şey kurmaz.
+ * "Set up with Claude / ChatGPT": opens a visible session in the home folder whose first message is the setup request. The model runs the commands
+ * (normal approval at each step); AI Office installs nothing.
  */
 app.post('/api/setup/:provider/session', wrap(async (req, res) => {
   const info = detectSetup();
@@ -971,7 +1016,7 @@ app.post('/api/setup/:provider/session', wrap(async (req, res) => {
   broadcastBoard({ type: 'new', id: s.id });
   res.json({ id: s.id });
 }));
-/** Ask memory'nin okuyacağı dosyalar: bir proje, General (genel kural dosyaları + ev klasörünün hafızası) ya da All (hepsi, her dosya bir kez) */
+/** Files Ask memory will read: one project, General (general rule files + the home folder's memory) or All (everything, each file once) */
 function askScope(scope) {
   const fromFolder = (f) => [...f.claude, ...f.instr];
   const general = () => { const h = unfiled().find((f) => f.home); return [...generalNotes().filter((g) => g.exists), ...(h ? fromFolder(h) : [])]; };
@@ -989,10 +1034,10 @@ function askScope(scope) {
   return { name, files: files.filter((f) => f?.path && !seen.has(f.path) && seen.add(f.path)) };
 }
 /**
- * "Ask memory": hafızaya soru; oturum açılmaz, dosya yazılmaz. Cevap satır başına bir JSON olarak akar:
+ * "Ask memory": a question to memory; no session is opened, no file is written. The answer streams as one JSON per line:
  * {t:'start', mode, files} · {t:'status', text} · {t:'sources', items} · {t:'delta', text} · {t:'done', cost} · {t:'error', error}.
- * mode 'notes': Shared memory kapalı, kapsamın notlarının tamamı modele. mode 'shared': açık (konuşmalar kopyalanıyor), önce arama (bkz. askShared).
- * İstemci bağlantıyı kapatırsa model çağrısı kesilir.
+ * mode 'notes': Shared memory off, all notes in scope go to the model. mode 'shared': on (conversations are copied), search first (see askShared).
+ * If the client closes the connection the model call is aborted.
  */
 app.post('/api/memory/ask', wrap(async (req, res) => {
   const question = String(req.body?.question || '').trim().slice(0, 4000);
@@ -1023,8 +1068,8 @@ app.post('/api/memory/ask', wrap(async (req, res) => {
   res.end();
 }));
 /**
- * Shared memory yolu: sorudan arama kelimeleri (küçük çağrı), sonra MCP'nin search_memory'siyle aynı arama (notlar + konuşmalar),
- * konuşmalarda isabetin çevresi okunur. Kapsam küçükse (tek proje / General) onun notları da tam verilir. Kaynaklar istemciye ayrıca gider.
+ * Shared memory path: search terms from the question (small call), then the same search as the MCP search_memory (notes + conversations),
+ * reading around the hits in conversations. If the scope is small (one project / General) its notes are included in full. Sources go to the client separately.
  */
 const ASK_FULL_NOTES = 60_000, ASK_CONV_CHARS = 4000;
 async function askShared({ a, model, scope, name, notes, question, out, signal }) {
@@ -1032,7 +1077,7 @@ async function askShared({ a, model, scope, name, notes, question, out, signal }
   const kw = await askMemory({ account: a, model, prompt: question, system: KEYWORDS_SYSTEM, signal });
   const searches = parseSearches(kw.text, question);
   out({ t: 'status', text: `Searching notes and past conversations: ${searches.join(' · ')}` });
-  await Promise.race([quickSync(), new Promise((r) => setTimeout(r, 1500))]); // yeni konuşmalar da girsin (en çok 1,5 sn beklenir)
+  await Promise.race([quickSync(), new Promise((r) => setTimeout(r, 1500))]); // include new conversations too (waits at most 1.5 s)
   const pid = projectsRepo.get(scope) ? scope : null;
   const noteHits = new Map(), convHits = new Map();
   for (const q of searches) {
@@ -1041,7 +1086,7 @@ async function askShared({ a, model, scope, name, notes, question, out, signal }
   }
   const noteList = [...noteHits.values()].slice(0, 8);
   const convList = [...convHits.values()].slice(0, 6).map((c) => ({ ...c, text: '' }));
-  for (const c of convList) { // isabetin çevresi (read_session ile aynı; sırlar maskeli)
+  for (const c of convList) { // context around the hit (same as read_session; secrets masked)
     const t = await callTool('read_session', { id: c.id, ...(c.msg ? { around: c.msg } : {}), count: 6 }, memDeps, { client: 'Ask memory' });
     c.text = t.length > ASK_CONV_CHARS ? `${t.slice(0, ASK_CONV_CHARS)}…` : t;
   }
@@ -1053,8 +1098,8 @@ async function askShared({ a, model, scope, name, notes, question, out, signal }
   const prompt = sharedPrompt({ scopeName: name, notes: full, notesFiles: noteList, convs: convList, searches, question });
   return { prompt, cost: kw.cost || 0 };
 }
-// Bir hafıza/not dosyasını oku: genel notlar, projelerin yerlerindeki talimat dosyaları ya da projelerin hafıza dosyaları (rastgele yol okunamaz)
-/** Okunabilir/düzenlenebilir dosya mı: genel kural dosyaları, projelerin yerlerindeki talimat dosyaları, projelerin ya da projesiz klasörlerin hafıza dosyaları */
+// Read a memory/note file: general notes, instruction files in project places or project memory files (arbitrary paths cannot be read)
+/** Is the file readable/editable: general rule files, instruction files in project places, memory files of projects or of folders without a project */
 function knownFile(file) {
   if (!file) return false;
   if (GENERAL_NOTES().some((g) => g.path === file)) return true;
@@ -1062,7 +1107,7 @@ function knownFile(file) {
     if (placeView(p.id).places.some((x) => x.health?.files.some((f) => f.path === file))) return true;
     if (isMemoryFile(file, memView(p).folders)) return true;
   }
-  return isMemoryFile(file, unfiled()) || isSkillFile(file); // skill dosyaları da (Skills sayfasındaki Edit)
+  return isMemoryFile(file, unfiled()) || isSkillFile(file); // skill files too (Edit on the Skills page)
 }
 const mtimeOf = (f) => { try { return Math.round(fs.statSync(f).mtimeMs); } catch { return null; } };
 app.get('/api/places/file', wrap(async (req, res) => {
@@ -1071,8 +1116,8 @@ app.get('/api/places/file', wrap(async (req, res) => {
   res.json({ path: file, name: path.basename(file), content: fs.readFileSync(file, 'utf8').slice(0, 300_000), mtime: mtimeOf(file) });
 }));
 /**
- * Bir hafıza/not dosyasını kaydet: sadece kullanıcı Save'e basınca, sadece listelenen dosyalar (genel kural dosyası yoksa oluşturulur).
- * Açıldığından beri diskte değiştiyse yazmaz (409). Önceki hali AI Office'in kendi klasörüne yedeklenir; Undo onu geri koyar.
+ * Save a memory/note file: only when the user presses Save, only listed files (a missing general rule file is created).
+ * If it changed on disk since it was opened, nothing is written (409). The previous version is backed up to AI Office's own folder; Undo restores it.
  */
 const FILE_BACKUPS = path.join(DATA_DIR, 'backups', 'files');
 app.put('/api/places/file', wrap(async (req, res) => {
@@ -1084,11 +1129,11 @@ app.put('/api/places/file', wrap(async (req, res) => {
   if (cur !== null && cur !== (req.body?.mtime ?? null)) throw fail(409, 'This file changed since you opened it (maybe a session updated it). Open it again, then edit.');
   res.json(writeBacked(file, content));
 }));
-// ---------- Hafıza araması (MCP): Claude Code / Codex oturumları her klasörden geçmiş konuşmalarda ve notlarda arar ----------
-// Sadece okur, model çağırmaz. Araçlar POST /mcp'ye bağlanır; sadece bu Mac'ten (Tailscale'den gelen istek reddedilir).
+// ---------- Memory search (MCP): Claude Code / Codex sessions search past conversations and notes from any folder ----------
+// Read-only, no model calls. Tools connect to POST /mcp; only from this Mac (requests via Tailscale are rejected).
 const PKG_VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version; } catch { return '0'; } })();
 let noteFilesCache = { at: 0, all: null };
-/** Aranacak not dosyaları (projeye göre etiketli; her dosya bir kez): projelerin klasörleri, genel kurallar, projesiz klasörler */
+/** Note files to search (labelled by project; each file once): project folders, general rules, folders without a project */
 function memoryNoteFiles(pid) {
   if (pid) { const p = projectsRepo.get(pid); return p ? askScope(pid).files.map((f) => ({ path: f.path, project: p.name })) : []; }
   if (noteFilesCache.all && Date.now() - noteFilesCache.at < 60_000) return noteFilesCache.all;
@@ -1106,7 +1151,7 @@ const memDeps = {
   projects: () => projectsRepo.list().map((p) => ({ id: p.id, name: p.name, folder: memView(p).main })),
 };
 app.get('/api/memory/find', wrap(async (req, res) => { trackFeature('memory_search'); res.json(await findMemory(req.query.q, memDeps)); }));
-// Shared memory → Search conversations: oturumların kullandığı konuşma aramasının aynısı (model yok). Shared memory açıksa önce yeni konuşmalar kopyalanır (en çok 1 sn).
+// Shared memory → Search conversations: the same conversation search sessions use (no model). If Shared memory is on, new conversations are copied first (at most 1 s).
 app.get('/api/memory/conversations', wrap(async (req, res) => {
   const total = db.prepare('SELECT count(*) n FROM archive_sessions').get().n;
   const q = String(req.query.q || '').trim().slice(0, 300);
@@ -1115,11 +1160,12 @@ app.get('/api/memory/conversations', wrap(async (req, res) => {
   trackFeature('memory_search');
   res.json({ items: searchConversations({ query: q, limit: 30 }), total });
 }));
-// Claude Code ve Codex doğrudan buraya bağlanır (HTTP MCP, süreç açılmaz). Anahtarsız: şartlar mcpGuard'da (sadece bu Mac, doğru Host, Origin yok, JSON).
-// Cevap tek JSON (akış yok); istemcinin açmaya çalıştığı GET akışına ve DELETE'e 405.
+// Claude Code and Codex connect here directly (HTTP MCP, no process spawned). No key: the conditions are in mcpGuard (this Mac only, correct Host, no Origin, JSON).
+// Single JSON response (no streaming); 405 for the GET stream the client tries to open and for DELETE.
 app.post('/mcp', async (req, res) => {
   const bad = mcpGuard({ remote: req.socket?.remoteAddress, host: req.headers.host, origin: req.headers.origin, contentType: req.headers['content-type'] }, PORT);
   if (bad) return res.status(bad[0]).json({ error: bad[1] });
+  if (!(await sameLocalUser(req, true))) return res.status(403).json({ error: 'Memory search answers only to programs of the user running AI Office' });
   const ctx = { client: clientOf(req.headers['user-agent']) };
   for (const m of [].concat(req.body || [])) if (m?.method === 'tools/call') trackFeature('memory_tool', { tool: m.params?.name });
   try {
@@ -1139,27 +1185,27 @@ app.get('/api/memory/search-state', wrap(async (req, res) => {
   const a = db.prepare('SELECT count(*) n, max(indexed_at) at FROM archive_sessions').get();
   res.json({ ...memoryConnectionState(memConn()), stats: mcpStats(7), archive: { sessions: a.n, synced_at: Number(settingsRepo.all().archive_synced) || a.at || null } });
 }));
-// Bağla / kopar: sadece kullanıcı basınca; Claude Code ve Codex'in kendi `mcp add/remove` komutlarıyla, ayar dosyaları yedekli
+// Connect / disconnect: only when the user presses it; via Claude Code's and Codex's own `mcp add/remove` commands, settings files backed up
 app.post('/api/memory/search-connect', wrap(async (req, res) => {
   const on = !!req.body?.on;
   const results = await setMemoryConnection(on, { ...memConn(), write: writeBacked, allow: !!req.body?.allow, remind: !!req.body?.remind });
   if (on) quickSync().catch(() => {});
   res.json({ results, ...memoryConnectionState(memConn()) });
 }));
-// İsteğe bağlı iki ayar (bağlıyken de değişir): Claude sormadan arasın (settings.json) · oturumlara hatırlatma (genel kural dosyaları)
+// Two optional settings (can change while connected): Claude searches without asking (settings.json) · reminder for sessions (general rule files)
 app.post('/api/memory/search-options', wrap(async (req, res) => {
   const b = req.body || {};
   setMemoryOptions({ allow: 'allow' in b ? !!b.allow : undefined, remind: 'remind' in b ? !!b.remind : undefined }, writeBacked);
   res.json(memoryConnectionState(memConn()));
 }));
-// Arayüzden deneme: oturumun göreceği cevabın aynısı (kayda "AI Office" olarak geçer)
+// Test from the UI: the same answer a session would see (logged as "AI Office")
 app.post('/api/memory/search-try', wrap(async (req, res) => {
   const query = String(req.body?.query || '').trim();
   if (!query) throw fail(400, 'Write a few keywords');
   res.json({ text: await callTool('search_memory', { query }, memDeps, { client: 'AI Office (try)' }) });
 }));
 
-/** Dosyayı yaz, önceki halini AI Office'in klasörüne yedekle (Undo: /api/places/file/undo). Dosya yoksa oluşturulur. */
+/** Write the file and back up its previous version to AI Office's folder (Undo: /api/places/file/undo). A missing file is created. */
 function writeBacked(file, content) {
   const cur = mtimeOf(file);
   let backup = null;
@@ -1173,8 +1219,8 @@ function writeBacked(file, content) {
 }
 const readSafe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 
-// Later: projelerin not dosyalarındaki "## Later" bölümleri (sadece projenin kendi klasörleri; ev klasörü ve ortak üst klasörler değil).
-// Asıl liste dosyada; ekleme/silme sadece kullanıcı isteyince, yedekli (Undo).
+// Later: "## Later" sections in project note files (only the project's own folders; not the home folder or shared parent folders).
+// The real list lives in the file; adding/removing only on user request, backed up (Undo).
 const laterFiles = (p) => memView(p).folders.filter((f) => !f.shared).flatMap((f) => f.instr.map((x) => x.path));
 app.get('/api/later', wrap(async (req, res) => {
   const items = [], seen = new Set();
@@ -1187,7 +1233,7 @@ app.get('/api/later', wrap(async (req, res) => {
   }
   res.json({ items, rule_text: LATER_RULE, rule: GENERAL_NOTES().map((g) => { const t = readSafe(g.path); return { tool: g.tool, path: g.path, on: hasRule(t), current: ruleCurrent(t) }; }) });
 }));
-// Elle ekleme: projenin ana klasöründeki CLAUDE.md'ye (yoksa AGENTS.md'ye; ikisi de yoksa CLAUDE.md açılır)
+// Manual add: to CLAUDE.md in the project's main folder (else AGENTS.md; if neither exists CLAUDE.md is created)
 app.post('/api/later', wrap(async (req, res) => {
   const p = projectsRepo.get(req.body?.project_id);
   if (!p) throw fail(404, 'Project not found');
@@ -1206,8 +1252,8 @@ app.post('/api/later/remove', wrap(async (req, res) => {
   if (next === null) throw fail(409, 'This item is not in the file anymore');
   res.json(writeBacked(file, next));
 }));
-// To-do: kullanıcının kendi basit işleri (sadece elle; veritabanında, dosyalara yazılmaz)
-// Zamanlanmış görevler (War Room → Scheduled; bkz. schedules.js)
+// To-do: the user's own simple tasks (manual only; stored in the database, never written to files)
+// Scheduled tasks (War Room → Scheduled; see schedules.js)
 scheduleRoutes(app, { wrap, fail, createSession: (...a) => createSession(...a) });
 
 app.get('/api/todos', (req, res) => res.json({ items: todosRepo.list(), done_days: DONE_DAYS }));
@@ -1228,8 +1274,8 @@ app.delete('/api/todos/:id', wrap(async (req, res) => {
   if (!row) throw fail(404, 'Not found');
   res.json(row);
 }));
-// Push'lanmamış iş: projelerin ana klasörü ve son 14 günde oturum açılan klasörlerinin depoları; commit'lenmemiş dosya / uzağa gitmemiş commit.
-// Sadece okur; sonuç bir dakika saklanır (War Room sık yeniden çizilir). Ev klasörü ve geçici klasörler sayılmaz.
+// Unpushed work: repos of project main folders and of folders with sessions in the last 14 days; uncommitted files / commits not on the remote.
+// Read-only; the result is kept for a minute (War Room redraws often). Home folder and temp folders are skipped.
 let gitCache = { at: 0, data: null, busy: null };
 async function scanGit() {
   const home = os.homedir();
@@ -1252,7 +1298,7 @@ app.get('/api/git-state', wrap(async (req, res) => {
     gitCache.busy ||= scanGit().then((d) => { gitCache = { at: Date.now(), data: d, busy: null }; return d; }).finally(() => { gitCache.busy = null; });
     await gitCache.busy;
   }
-  // Kullanıcının gizlediği uyarılar: depo aynı durumdaysa (sig) gösterilmez; dosya ya da commit değişince yine çıkar
+  // Warnings the user dismissed: hidden while the repo is in the same state (sig); shown again when files or commits change
   const hidden = gitDismissed();
   res.json(Object.fromEntries(Object.entries(gitCache.data).map(([pid, l]) => [pid, l.filter((r) => hidden[r.root] !== r.sig)]).filter(([, l]) => l.length)));
 }));
@@ -1265,7 +1311,7 @@ app.post('/api/git-state/dismiss', wrap(async (req, res) => {
   settingsRepo.set('git_dismissed', Object.keys(d).length ? JSON.stringify(d) : null);
   res.json({ ok: true });
 }));
-// "Turn on/off": genel kural dosyalarına tek bloğu ekler ya da sadece o bloğu siler (seçilen araçlarınkine)
+// "Turn on/off": adds the single block to the general rule files or removes only that block (for the selected tools)
 app.post('/api/later/rule', wrap(async (req, res) => {
   const tools = Array.isArray(req.body?.tools) ? req.body.tools : [];
   const changed = [];
@@ -1275,7 +1321,7 @@ app.post('/api/later/rule', wrap(async (req, res) => {
   }
   res.json({ changed });
 }));
-/** Son kaydı geri al: yedeği geri koy (yeni oluşturulan dosyaysa sil). Kayıttan sonra dosya yine değiştiyse dokunmaz. */
+/** Undo the last save: restore the backup (delete it if the file was newly created). If the file changed again after the save, leave it. */
 app.post('/api/places/file/undo', wrap(async (req, res) => {
   const file = String(req.body?.path || '');
   if (!knownFile(file)) throw fail(404, 'File not found');
@@ -1287,17 +1333,17 @@ app.post('/api/places/file/undo', wrap(async (req, res) => {
   } else fs.rmSync(file, { force: true });
   res.json({ path: file, mtime: mtimeOf(file) });
 }));
-// "Projesi olmayan yer" önerisi: bir daha sorma
+// "Place without a project" suggestion: don't ask again
 app.post('/api/places/dismiss', wrap(async (req, res) => { dismissPlace(expandPath(req.body?.path, 'Folder')); res.json({ ok: true }); }));
 
-// Skills: araçların (Claude Code, Codex, Gemini CLI, Kimi Code) kendi skill klasörleri (server/skills.js; sadece okur, yazma sadece kullanıcı basınca)
+// Skills: the tools' own skill folders (Claude Code, Codex, Gemini CLI, Kimi Code) (server/skills.js; read-only, writes only when the user presses)
 registerSkillRoutes(app, { wrap, fail,
   dirs: () => { const accts = accountsRepo.list(), of = (prov, defs) => [...new Set([...defs, ...accts.filter((a) => a.provider === prov && a.config_dir).map((a) => a.config_dir)])].filter((d) => fs.existsSync(d));
     return { claude: of('claude', [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.claude-api')]), codex: of('openai', [process.env.CODEX_HOME || path.join(os.homedir(), '.codex')]),
       gemini: of('gemini', [path.join(os.homedir(), '.gemini')]), kimi: of('kimi', [process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code')]) }; },
   projects: () => projectsRepo.list().filter((p) => !p.archived_at).map((p) => ({ id: p.id, name: p.name, folders: [...new Set([projectHome(p).path, ...placesRepo.list(p.id).map((x) => x.path)].filter(Boolean))] })) });
 
-// Oturumlar
+// Sessions
 app.patch('/api/sessions/:id', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   if (!s) throw fail(404, 'Session not found');
@@ -1308,14 +1354,14 @@ app.patch('/api/sessions/:id', wrap(async (req, res) => {
   if ('project_id' in req.body) {
     const pid = req.body.project_id || null;
     if (pid && !projectsRepo.get(pid)) throw fail(400, 'Unknown project');
-    // Elle atama: kurallar bu oturumun projesini bir daha değiştirmez. Oturumun yeri projeye bağlı değilse kural önerilir.
+    // Manual assignment: rules never change this session's project again. If the session's place is not linked to the project, a rule is suggested.
     patch.project_id = pid;
-    patch.project_auto = pid ? 0 : -1; // -1: bilerek projesiz bırakıldı
+    patch.project_auto = pid ? 0 : -1; // -1: deliberately left without a project
 
     suggest = ruleSuggestion(s, pid);
   }
   sessionsRepo.setFlags(s.id, patch);
-  // Oturumun klasörü hiçbir projeye bağlı değilse projeye eklenir: o klasörde (hangi uygulamadan olursa olsun) açılan sonraki oturumlar da buraya gelir
+  // If the session's folder belongs to no project, it is added to the project: later sessions opened in that folder (from any app) land here too
   let placed = null;
   if (suggest && canAutoPlace(suggest.path, patch.project_id)) { placesRepo.add(patch.project_id, suggest.path); reassign(); placed = suggest.path; suggest = null; }
   broadcastBoard({ type: 'session', id: s.id, status: s.status });
@@ -1368,7 +1414,7 @@ app.post('/api/sessions/import', wrap(async (req, res) => {
 app.get('/api/sessions/:id', wrap(async (req, res) => {
   let s = sessionsRepo.get(req.params.id);
   if (!s) throw fail(404, 'Session not found');
-  // Uygulama dışında (Terminal, VS Code, masaüstü) yazılanları sağlayıcının geçmiş dosyasından bul
+  // Find what was written outside the app (Terminal, VS Code, desktop) in the provider's history file
   if (!live.get(s.id) && s.provider_sid) { if (await discoverExternal(s).catch(() => 0)) s = sessionsRepo.get(s.id); }
   const l = live.get(s.id);
   const events = mergedEvents(s.id, eventsRepo.list(s.id));
@@ -1377,9 +1423,9 @@ app.get('/api/sessions/:id', wrap(async (req, res) => {
 
 app.post('/api/sessions', wrap(async (req, res) => res.json(await createSession(req.body || {}))));
 /**
- * Yeni oturum açar ve ilk mesajı gönderir: arayüz, zamanlanmış görevler ve Compare aynı yolu kullanır.
- * after(s): oturum kaydedildikten sonra, mesajdan önce (Compare gruba bağlar); quiet: panoyu çağıran tazeler;
- * schedule_id: görevden açıldı (War Room'da ⏱).
+ * Opens a new session and sends the first message: the UI, scheduled tasks and Compare use the same path.
+ * after(s): after the session is saved, before the message (Compare links it to the group); quiet: the caller refreshes the board;
+ * schedule_id: opened from a task (⏱ in War Room).
  */
 async function createSession(body, { after = null, quiet = false, schedule_id = null } = {}) {
   const { account_id, mode = 'chat', cwd, permission, text, project_id, model, title } = body;
@@ -1410,17 +1456,17 @@ app.post('/api/sessions/:id/messages', wrap(async (req, res) => {
   if (!msg && !atts.length) throw fail(400, 'Empty message');
   res.json({ seq: await sendToSession(s, msg, atts) });
 }));
-/** Normal mesaj yolu (mesaj kutusu ve kuyruk aynı yerden gönderir) */
+/** Normal message path (the message box and the queue send from the same place) */
 async function sendToSession(s, msg, atts = []) {
-  // Uygulama devralıyor: dışarıda en son yazılanları da kaydet (bağlam zaten sağlayıcıda)
+  // The app takes over: also record the latest messages written outside (the context is already with the provider)
   if (!live.get(s.id) && s.provider_sid) await discoverExternal(s).catch(() => 0);
   const l = await ensureLive(s);
   return l.send(msg, atts);
 }
-// Mesaj kuyruğu (server/queue.js): ajan çalışırken yazılanlar tur bitince sırayla gider
+// Message queue (server/queue.js): messages written while the agent runs are sent in order when the turn ends
 queueRoutes(app, { wrap, fail, takeUploads, send: (id, msg, atts) => sendToSession(sessionsRepo.get(id), msg, atts) });
 
-// Aynı oturuma başka bir hesapla devam (aynı sağlayıcı içinde)
+// Continue the same session with another account (within the same provider)
 app.post('/api/sessions/:id/account', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   const to = accountsRepo.get(req.body?.account_id);
@@ -1431,7 +1477,7 @@ app.post('/api/sessions/:id/account', wrap(async (req, res) => {
   if (s.provider === 'claude' && s.provider_sid && (from.config_dir || null) !== (to.config_dir || null)) copyClaudeTranscript(from, to, s);
   const ownDir = s.provider === 'openai' || s.provider === 'kimi';
   if (ownDir && (from.config_dir || null) !== (to.config_dir || null)) {
-    // Codex thread'leri ve Kimi oturumları hesap klasöründe durur: yeni hesapta yeni thread, bağlamı devir notuyla taşı
+    // Codex threads and Kimi sessions live in the account folder: new thread on the new account, carry context over with a handoff note
     sessionsRepo.update(s.id, { provider_sid: null });
   }
   sessionsRepo.update(s.id, { account_id: to.id, status: 'closed' });
@@ -1444,20 +1490,20 @@ app.post('/api/sessions/:id/account', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// Bağlamı başka bir modele/hesaba taşı: yeni oturum, ilk mesajı devir notu.
-// New version (varsayılan): eski oturum yeni sürüme bağlanır (moved_to), listelerde son sürüm görünür.
-// Copy (`copy: true`): eski oturum olduğu gibi kalır ve çalışmayı sürdürür; yeni oturum ayrı, sürüm zincirine girmez.
+// Move the context to another model/account: new session whose first message is the handoff note.
+// New version (default): the old session is linked to the new version (moved_to); lists show the latest version.
+// Copy (`copy: true`): the old session stays as is and keeps working; the new session is separate and not part of the version chain.
 app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   const to = accountsRepo.get(req.body?.account_id);
   if (!s || !to) throw fail(404, 'Session or account not found');
   const mode = req.body.mode || s.mode;
   const copy = !!req.body.copy;
-  // Eski oturum o an çalışıyorsa durdur: aynı işi iki oturum yapmasın; yarım kalan istek devir notunda yeni oturuma geçer
+  // If the old session is running, stop it: two sessions should not do the same work; the unfinished request moves to the new session in the handoff note
   const old = live.get(s.id), busy = !copy && ['running', 'waiting'].includes(old?.status);
   if (!copy) queueStopped(s.id, 'moved');
   if (busy) await old.interrupt().catch(() => {});
-  // Aynı model (oturum büyüyünce yeni oturuma geçiş): modeli ve izin modunu koru
+  // Same model (moving to a new session when it grows large): keep the model and permission mode
   const same = to.provider === s.provider && mode === s.mode;
   const perm = same ? s.permission : mode === 'agent' ? agentPermission(to.provider) : null;
   const ns = sessionsRepo.insert({ id: crypto.randomUUID(), provider: to.provider, account_id: to.id, mode, cwd: mode === 'agent' ? (s.cwd || resolveCwd(req.body.cwd)) : null, title: copy ? `${s.title} (copy)` : `${s.title}`, permission: perm, project_id: s.project_id, model: same ? s.model : null });
@@ -1467,13 +1513,13 @@ app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
     : same ? 'Continued from a longer session: this one starts with a handover note instead of the full history.' : `Taken over from ${from}.`;
   eventsRepo.add(ns.id, { seq: seq0, ts: Date.now(), kind: 'info', text: intro, from: s.id, ...(copy ? { copied: true } : {}) });
   if (!copy) {
-    // Eski oturuma "nerede devam etti" notu; canlıysa sıra numarası çakışmasın diye kendi akışından
+    // "Continued in" note on the old session; if live, from its own stream so sequence numbers don't clash
     const moved = { kind: 'info', text: 'Continued in a new session.', next: ns.id };
     sessionsRepo.setFlags(s.id, { moved_to: ns.id });
     if (live.get(s.id)) live.get(s.id).emit(moved); else eventsRepo.add(s.id, { seq: eventsRepo.nextSeq(s.id), ts: Date.now(), ...moved });
   }
   const l = await ensureLive(ns);
-  // İsteğe bağlı: yeni modelin göremediği klasör notları (Claude → başkası: Claude'un hafızası; başkası → Claude: AGENTS.md)
+  // Optional: folder notes the new model cannot see (Claude → other: Claude's memory; other → Claude: AGENTS.md)
   let carry = null;
   if (req.body.carry && mode === 'agent') {
     const c = carryFor(s);
@@ -1485,7 +1531,7 @@ app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
   res.json({ id: ns.id });
 }));
 
-// Taşırken yeni modelin göremediği, bu klasörde bilinenler (Claude'un klasör hafızası / Claude'un okumadığı AGENTS.md). Sadece okuma.
+// When moving: what is known in this folder that the new model cannot see (Claude's folder memory / AGENTS.md, which Claude does not read). Read-only.
 app.get('/api/sessions/:id/carry', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   if (!s) throw fail(404, 'Session not found');
@@ -1493,22 +1539,22 @@ app.get('/api/sessions/:id/carry', wrap(async (req, res) => {
 }));
 
 /**
- * 4'lü görünümün ortak akışı: birden çok oturumun olayları tek bağlantıda ({sid, ev}). Tarayıcı aynı adrese ~6 sürekli bağlantı açabildiği için
- * her bölmenin ayrı akışı iki sekmede sınırı aşar. Sonradan canlanan oturum (bölmeden mesaj gönderilince) kendiliğinden eklenir.
- * ?s=<oturum>:<son görülen seq>,…
+ * Shared stream for the 4-pane view: events from several sessions over one connection ({sid, ev}). Browsers allow only ~6 persistent connections
+ * per host, so a separate stream per pane would exceed the limit with two tabs. A session that comes alive later (message sent from a pane) is added automatically.
+ * ?s=<session>:<last seen seq>,…
  */
 app.get('/api/streams', (req, res) => {
   const want = new Map(String(req.query.s || '').split(',').filter(Boolean).slice(0, 8).map((x) => { const [id, after] = x.split(':'); return [id, Number(after) || 0]; }));
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   const tag = (id, line) => (line.startsWith('data: ') ? `data: {"sid":${JSON.stringify(id)},"ev":${line.slice(6).trimEnd()}}\n\n` : line);
   const send = (id, ev) => res.write(`data: ${JSON.stringify({ sid: id, ev })}\n\n`);
-  const attached = new Map(); // oturum -> canlı oturumun istemci listesine eklenen vekil
+  const attached = new Map(); // session -> proxy added to the live session's client list
   const attach = (l, after) => {
     if (attached.has(l.id)) return;
     for (const e of eventsRepo.list(l.id, after)) send(l.id, e);
     if (l.lastPermissionEvents) for (const e of l.lastPermissionEvents()) send(l.id, e);
     send(l.id, { kind: 'status', status: l.status });
-    // Vekil: oturumun yayını bu bağlantıya etiketlenerek gider; oturum kapanınca sadece vekil düşer, ortak bağlantı açık kalır
+    // Proxy: the session's broadcast goes to this connection tagged; when the session closes only the proxy drops, the shared connection stays open
     const proxy = { write: (line) => res.write(tag(l.id, line)), end: () => { attached.delete(l.id); send(l.id, { kind: 'status', status: 'closed' }); } };
     l.clients.add(proxy);
     attached.set(l.id, { l, proxy });
@@ -1526,7 +1572,7 @@ app.get('/api/sessions/:id/stream', (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   const after = Number(req.query.after) || 0;
   for (const e of eventsRepo.list(l.id, after)) res.write(`data: ${JSON.stringify(e)}\n\n`);
-  // Bekleyen onaylar kalıcı değil; yeniden bağlanana tekrar gönder
+  // Pending approvals are not persisted; resend them on reconnect
   if (l.lastPermissionEvents) for (const e of l.lastPermissionEvents()) res.write(`data: ${JSON.stringify(e)}\n\n`);
   res.write(`data: ${JSON.stringify({ kind: 'status', status: l.status })}\n\n`);
   l.clients.add(res);
@@ -1543,7 +1589,7 @@ app.post('/api/sessions/:id/permission', wrap(async (req, res) => {
 app.post('/api/sessions/:id/interrupt', wrap(async (req, res) => {
   const l = live.get(req.params.id);
   if (!l) throw fail(404, 'Session is not live');
-  queueStopped(l.id); // Stop'tan sonra sıradaki kendiliğinden gitmesin
+  queueStopped(l.id); // After Stop, the next queued message should not go out on its own
   await l.interrupt();
   res.json({ ok: true });
 }));
@@ -1575,7 +1621,7 @@ app.post('/api/sessions/:id/rename', wrap(async (req, res) => {
   sessionsRepo.update(req.params.id, { title });
   res.json({ ok: true });
 }));
-/** Terminal'de devam betiği (zsh, .command): API anahtarı betiğe yazılmaz, Keychain'den okunur */
+/** Continue-in-Terminal script (zsh, .command): the API key is not written into the script, it is read from the Keychain */
 function terminalScriptMac(s, a) {
   const q = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
   const lines = ['#!/bin/zsh', `cd ${q(s.cwd)} || exit 1`];
@@ -1593,7 +1639,7 @@ function terminalScriptMac(s, a) {
   } else throw fail(400, 'Not supported for this model yet');
   return lines;
 }
-/** Aynı betiğin PowerShell hali (.ps1): anahtar betiğe yazılmaz, kullanıcıya şifreli dosyadan okunur */
+/** PowerShell version of the same script (.ps1): the key is not written into the script, it is read from a file encrypted for the user */
 function terminalScriptWin(s, a) {
   const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
   const lines = [`Set-Location -LiteralPath ${q(s.cwd)}`];
@@ -1612,9 +1658,9 @@ function terminalScriptWin(s, a) {
   return lines;
 }
 /**
- * Oturumu bu Mac'te Terminal'de devam ettir: oturum klasöründe ve aynı hesapla `claude --resume <id>` / `codex resume <id>`.
- * Aynı oturum iki yerde birden yazmasın diye uygulamadaki canlı bağlantı kapatılır. API anahtarı komuta yazılmaz; Terminal'de Keychain'den okunur.
- * AppleScript izni gerekmesin diye kısa ömürlü bir .command dosyasıyla açılır.
+ * Continue the session in Terminal on this Mac: `claude --resume <id>` / `codex resume <id>` in the session folder with the same account.
+ * The app's live connection is closed so the same session isn't written from two places. The API key is not put in the command; Terminal reads it from the Keychain.
+ * Opened through a short-lived .command file so no AppleScript permission is needed.
  */
 app.post('/api/sessions/:id/terminal', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
@@ -1634,7 +1680,7 @@ app.post('/api/sessions/:id/terminal', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-/** Konuşmayı sıkıştır (Claude Code /compact): sonraki mesajlarda daha az token gider */
+/** Compact the conversation (Claude Code /compact): later messages use fewer tokens */
 app.post('/api/sessions/:id/compact', wrap(async (req, res) => {
   const s = sessionsRepo.get(req.params.id);
   if (!s) throw fail(404, 'Session not found');
@@ -1653,12 +1699,12 @@ app.post('/api/sessions/:id/close', wrap(async (req, res) => {
 
 app.get('/api/folders', wrap(async (req, res) => {
   const set = new Set(sessionsRepo.list(500).map((s) => s.cwd).filter(Boolean));
-  try { for (const s of await listClaudeCodeSessions(accountsRepo.get('claude-main'), 100)) if (s.cwd) set.add(s.cwd); } catch { /* yok */ }
+  try { for (const s of await listClaudeCodeSessions(accountsRepo.get('claude-main'), 100)) if (s.cwd) set.add(s.cwd); } catch { /* none */ }
   res.json([...set].slice(0, 60));
 }));
 
-// ---------- Eklentiler (kişinin ya da şirketin kendi sayfaları; kod bir git reposunda ya da klasörde, bkz. addons.js) ----------
-/** Eklentinin açtığı oturum: görünür bir ajan oturumu, ilk mesajla (Pipelines → Fix gibi) */
+// ---------- Add-ons (a person's or company's own pages; code in a git repo or folder, see addons.js) ----------
+/** Session opened by an add-on: a visible agent session with a first message (e.g. Pipelines → Fix) */
 async function addonSession({ account_id, model, permission, cwd, title, text, project_id = null }) {
   const a = accountsRepo.get(account_id);
   if (!a || !a.enabled) throw fail(400, 'Pick an enabled account');
@@ -1667,40 +1713,41 @@ async function addonSession({ account_id, model, permission, cwd, title, text, p
   const l = await ensureLive(s);
   if (text) l.send(String(text));
   broadcastBoard({ type: 'new', id: s.id });
-  setTimeout(reassign, 2000); // klasöre göre projeye yerleşsin
+  setTimeout(reassign, 2000); // let it land in a project by folder
   return { id: s.id };
 }
 initAddons(app, { wrap, fail, broadcast: broadcastBoard, startSession: addonSession, fileLink: (root, file) => files.link({ ...ADDON_FILES, cwd: root }, file) });
 addonRoutes(app, { wrap });
 
-// ---------- Başlat ----------
+// ---------- Start ----------
 function listenOn(h) {
   app.listen(PORT, h, () => console.log(`ai-office: http://${h}:${PORT}`)).on('error', (e) => console.error(`${h}:${PORT} → ${e.message}`));
   pages.listen(PAGES_PORT, h, () => { if (h === '127.0.0.1') pagesUp = true; }).on('error', (e) => console.error(`preview pages ${h}:${PAGES_PORT} → ${e.message}`));
 }
 listenOn('127.0.0.1');
 // Conversation scanning is opt-in from the separate Conversations screen.
-// Tailscale adresi canlı izlenir: sonradan açılırsa o adreste de dinlenir, kapatılırsa TS_IP boşalır (cihaz bağlama "Tailscale'i aç" der)
+// The Tailscale address is watched live: if it comes up later we listen there too; if turned off TS_IP is cleared (device pairing says "turn on Tailscale")
 let tsListening = null;
 function ensureTsListen() {
   TS_IP = tailscaleIp();
+  if (TS_IP) readTailscaleNames();
   if (TS_IP && TS_IP !== tsListening) { tsListening = TS_IP; listenOn(TS_IP); }
   return TS_IP;
 }
 ensureTsListen();
 setInterval(ensureTsListen, 30_000).unref();
 console.log(`Sign-in key: ${TOKEN_FILE}`);
-setTimeout(runScan, 3000); // dışarıda açılmış oturumlar (değişmeyen kayıtlar okunmaz)
-startMemorySync(); // hafıza araması bağlıysa: açılışta ve saatte bir konuşma kopyası (model yok)
-// Shared memory bağlıyken port değiştiyse Claude Code / Codex'teki adresi güncelle (eskiden Memory'de Update'e basmak gerekiyordu)
+setTimeout(runScan, 3000); // sessions opened elsewhere (unchanged records are not read)
+startMemorySync(); // if memory search is connected: copy conversations at startup and hourly (no model)
+// If the port changed while Shared memory is connected, update the address in Claude Code / Codex (previously required pressing Update in Memory)
 if (!FROM_GIT) {
   const opts = staleConnection(memoryConnectionState(memConn()));
   if (opts) setMemoryConnection(true, { ...memConn(), write: writeBacked, ...opts })
     .then((r) => console.log(`shared memory: address updated to port ${PORT}${r.some((x) => !x.ok) ? ` (failed: ${r.filter((x) => !x.ok).map((x) => x.label).join(', ')})` : ''}`))
     .catch((e) => console.error('shared memory update:', e.message));
 }
-loadEnabled().catch((e) => console.error('add-ons:', e.message)); // açık eklentilerin sunucu tarafı
-startTelemetry(); // anonim kullanım sayıları: biten günler saatte bir kontrolde gider (kapatılabilir)
+loadEnabled().catch((e) => console.error('add-ons:', e.message)); // server side of enabled add-ons
+startTelemetry(); // anonymous usage counts: finished days are sent at the hourly check (can be turned off)
 
 const shutdown = () => { for (const l of live.values()) l.close(); process.exit(0); };
 process.on('SIGINT', shutdown);

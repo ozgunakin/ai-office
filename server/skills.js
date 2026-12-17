@@ -1,9 +1,9 @@
-// Skills: araçların (Claude Code, Codex, Gemini CLI, Kimi Code) kendi skill klasörlerini okur ve gösterir. AI Office kendi skill'ini tutmaz, oturumlara bir şey eklemez.
-// Biçim hepsinde aynı (klasör + SKILL.md); farkı okudukları klasör ve çağrı biçimi (SKILL_TOOLS). Kaynaklar: kullanıcı klasörleri (~/.claude/skills,
-// ~/.codex/skills, ~/.gemini/skills, ~/.kimi-code/skills, ortak ~/.agents/skills), claude.ai'den gelen skill ve eklentiler (skills/synced, plugins/synced),
-// Claude Code'a kurulu eklentiler (plugins/installed_plugins.json), projelerin klasörlerindeki .claude/.agents/.codex/.gemini/.kimi-code skills.
-// Yazma sadece kullanıcı basınca: bir aracı açmak o aracın klasörüne asıl skill'e bağlantı koyar, kapatmak bağlantıyı siler (ayrı sürümü Çöp'e taşır; Undo'lu).
-// Kullanım sayısı oturum kayıtlarından (model yok): Claude'da Skill aracı ve /komut, Codex'te SKILL.md'yi okuyan araç çağrısı.
+// Skills: reads and shows the tools' (Claude Code, Codex, Gemini CLI, Kimi Code) own skill folders. AI Office keeps no skills of its own and adds nothing to sessions.
+// The format is the same everywhere (folder + SKILL.md); they differ in the folder they read and the call syntax (SKILL_TOOLS). Sources: user folders (~/.claude/skills,
+// ~/.codex/skills, ~/.gemini/skills, ~/.kimi-code/skills, shared ~/.agents/skills), skills and plugins from claude.ai (skills/synced, plugins/synced),
+// plugins installed in Claude Code (plugins/installed_plugins.json), .claude/.agents/.codex/.gemini/.kimi-code skills in project folders.
+// Writes only when the user clicks: enabling a tool puts a link to the original skill in that tool's folder, disabling removes the link (moves a separate version to the Trash; with Undo).
+// Usage counts come from session logs (no model): the Skill tool and /command in Claude, a tool call reading SKILL.md in Codex.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,8 +22,8 @@ const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch {
 const readHead = (f, n = 200_000) => { try { return fs.readFileSync(f, 'utf8').slice(0, n); } catch { return ''; } };
 
 /**
- * Araçlar. Yeni bir araç gelince buraya bir satır (ve index.js dirs() içinde ayar klasörleri): proj = projede okuduğu klasör,
- * shared = ~/.agents/skills'i (projede .agents/skills) okuyor mu, call = mesaj kutusuna yazılan çağrı.
+ * Tools. When a new tool arrives, add a row here (and its config folders in index.js dirs()): proj = folder it reads in a project,
+ * shared = whether it reads ~/.agents/skills (.agents/skills in a project), call = invocation typed into the message box.
  */
 export const SKILL_TOOLS = [
   { id: 'claude', name: 'Claude', proj: '.claude', shared: false, call: (it) => `/${it.qname}` },
@@ -33,7 +33,7 @@ export const SKILL_TOOLS = [
 ];
 const TOOL_IDS = SKILL_TOOLS.map((t) => t.id);
 const SHARED = SKILL_TOOLS.filter((t) => t.shared).map((t) => t.id);
-/** Araçların kendi genel skill klasörleri (açınca bağlantı buraya konur) */
+/** The tools' own global skill folders (enabling puts the link here) */
 export const toolHomes = (home = os.homedir()) => ({
   claude: path.join(home, '.claude', 'skills'),
   openai: path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'skills'),
@@ -42,8 +42,8 @@ export const toolHomes = (home = os.homedir()) => ({
 });
 
 /**
- * Skill'in başka araçta karşılığı olmayan bir şey kullanıp kullanmadığı (içerikten, model yok). Varsa o araçta açarken AI Office o aracın kendi
- * sürümünü yazdırmayı önerir; yoksa aynı skill bağlanır.
+ * Whether the skill uses something with no equivalent in another tool (from its content, no model). If so, when enabling it in that tool AI Office
+ * offers to have that tool write its own version; otherwise the same skill is linked.
  */
 export function toolOnly(text, tool) {
   const t = String(text || ''), out = [];
@@ -57,7 +57,7 @@ export function toolOnly(text, tool) {
   return out;
 }
 
-/** SKILL.md'nin başındaki YAML: name, description (tek satır, tırnaklı ya da > / | ile çok satır) */
+/** YAML at the top of SKILL.md: name, description (single line, quoted, or multi-line with > / |) */
 export function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ''));
   const out = {};
@@ -65,9 +65,9 @@ export function parseFrontmatter(text) {
   const lines = m[1].split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const mm = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[i]);
-    if (!mm) continue;
+    if (!mm || mm[1] === '__proto__') continue;
     let v = mm[2].trim();
-    if (/^[>|][+-]?$/.test(v)) { // çok satırlı değer: girintili satırlar
+    if (/^[>|][+-]?$/.test(v)) { // multi-line value: indented lines
       const acc = [];
       while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || !lines[i + 1].trim())) acc.push(lines[++i].trim());
       v = acc.join(v.startsWith('|') ? '\n' : ' ').trim();
@@ -76,7 +76,7 @@ export function parseFrontmatter(text) {
   }
   return out;
 }
-/** Ön bilgiyi atılmış SKILL.md gövdesi (okuyucuda gösterilir) */
+/** SKILL.md body with the front matter stripped (shown in the reader) */
 export const stripFrontmatter = (text) => String(text || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
 
 /** Claude Code'a kurulu eklentiler: installed_plugins.json (v2: { plugins: { "ad@market": [{ installPath }] } }, v1: nesne) */
@@ -91,10 +91,10 @@ function installedPlugins(configDir) {
 }
 
 /**
- * Taranacak skill klasörleri. claudeDirs / codexDirs: hesapların ayar klasörleri (varsayılanlar dahil);
- * projects: [{ id, name, folders: [ana klasör, yerler] }]. Aynı klasör (sembolik bağlantı) bir kez.
+ * Skill folders to scan. claudeDirs / codexDirs: the accounts' config folders (including defaults);
+ * projects: [{ id, name, folders: [main folder, places] }]. The same folder (symlink) once.
  */
-/** Eklentinin adı (plugin.json displayName / name); claude.ai'den gelen klasör adı çoğu zaman kimlik (UUID) */
+/** The plugin's name (plugin.json displayName / name); the folder name from claude.ai is often an id (UUID) */
 function pluginInfo(dir) {
   try { const j = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8')); return { id: j.name || path.basename(dir), title: j.displayName || j.name || path.basename(dir) }; } catch { return { id: path.basename(dir), title: path.basename(dir) }; }
 }
@@ -103,10 +103,10 @@ export function skillSources({ home = os.homedir(), claudeDirs = [], codexDirs =
   const one = (tool, more) => ({ tool, tools: [tool], ...more });
   for (const d of claudeDirs) {
     src.push(one('claude', { kind: 'user', dir: path.join(d, 'skills'), scope: 'general', label: 'Mine' }));
-    // claude.ai'den eşitlenen skill'ler (Claude Code'da "anthropic-skills:<ad>") ve eklentiler ("<eklenti>:<ad>")
+    // Skills synced from claude.ai ("anthropic-skills:<name>" in Claude Code) and plugins ("<plugin>:<name>")
     for (const org of subdirs(path.join(d, 'skills', 'synced'))) src.push(one('claude', { kind: 'synced', plugin: 'anthropic-skills', dir: org, scope: 'general', label: 'claude.ai' }));
     for (const org of subdirs(path.join(d, 'plugins', 'synced'))) {
-      // Aynı eklentinin eski kopyası da durabiliyor: kullanılanı (.in_use) seç
+      // An old copy of the same plugin may also exist: pick the one in use (.in_use)
       const pls = subdirs(org).map((pl) => ({ pl, ...pluginInfo(pl), used: fs.existsSync(path.join(pl, '.in_use')) }));
       for (const x of pls) {
         if (!x.used && pls.some((y) => y !== x && y.id === x.id && y.used)) continue;
@@ -136,9 +136,9 @@ export function skillSources({ home = os.homedir(), claudeDirs = [], codexDirs =
 const MANAGED = ['synced', 'plugin', 'system'];
 const SRC_OF = { user: 'mine', project: 'project', synced: 'claudeai', plugin: 'plugin', system: 'builtin' };
 /**
- * Bütün skill'ler. Aynı kapsamda aynı adlı skill (ör. asıl claude.ai skill'i ve ChatGPT'ye konan bağlantısı) tek satır.
- * Her satırda: origin (asıl kopya), avail (araç → original | same | own, klasör, çağrı), toolOnly (asılın aracına özgü kullandıkları),
- * connector (eklentinin bağlayıcısı var mı), source (mine | project | claudeai | plugin | builtin), group (bölüm başlığı).
+ * All skills. Skills with the same name in the same scope (e.g. the original claude.ai skill and its link placed for ChatGPT) are one row.
+ * Each row has: origin (original copy), avail (tool → original | same | own, folder, call), toolOnly (what it uses that is specific to the original's tool),
+ * connector (whether the plugin has a connector), source (mine | project | claudeai | plugin | builtin), group (section heading).
  */
 export function listSkills(opts = {}) {
   const byKey = new Map();
@@ -151,7 +151,7 @@ export function listSkills(opts = {}) {
       const name = String(fm.name || path.basename(dir)).trim();
       const qname = s.plugin ? `${s.plugin}:${name}` : name;
       const copy = { tool: s.tool, tools: s.tools, kind: s.kind, plugin: s.plugin || null, dir, file, root: s.root || null, label: s.label, mtime: Math.round(st.mtimeMs), link: isLink(dir) };
-      // Eşitlenen / eklenti skill'inin başka araca konan bağlantısı (adı eklentisiz) asılın satırına katılır
+      // A link to a synced / plugin skill placed in another tool (name without the plugin) joins the original's row
       let key = `${s.scope}|${qname}`;
       if (!s.plugin && !byKey.has(key)) { const r = real(dir); const host = [...byKey.values()].find((x) => x.scope === s.scope && x.name === name && x.copies.some((c) => real(c.dir) === r)); if (host) key = host.key; }
       const it = byKey.get(key);
@@ -164,24 +164,24 @@ export function listSkills(opts = {}) {
       }
     }
   }
-  // Asılı başka araçta olan bir kopyanın (ayrı sürüm) satırı, adı eşleşen eklenti/claude.ai skill'ine katılır (bağlantı değilse de)
+  // A copy (separate version) whose original is in another tool joins the plugin/claude.ai skill with the matching name (even if not a link)
   const items = [...byKey.values()];
   for (const it of items.filter((x) => x.qname === x.name)) {
     const host = items.find((x) => x !== it && x.scope === it.scope && x.name === it.name && x.qname !== x.name);
-    // Aynı araçta ikisi de varsa (ör. kendi ~/.claude/skills/pdf'in ve claude.ai'nin pdf'i) ayrı skill'lerdir: katılmaz
+    // If both exist in the same tool (e.g. your own ~/.claude/skills/pdf and claude.ai's pdf) they are separate skills: not joined
     const overlap = host && it.copies.some((c) => host.copies.some((h) => h.tools.some((t) => c.tools.includes(t))));
     if (host && !overlap && !it.copies.some((c) => MANAGED.includes(c.kind))) { host.copies.push(...it.copies); host.mtime = Math.max(host.mtime, it.mtime); it.merged = true; }
   }
   const out = items.filter((x) => !x.merged);
   for (const it of out) {
-    // Asıl: bağlantı olmayan ilk kopya (araçların yönettikleri önde)
+    // Original: the first copy that is not a link (tool-managed ones first)
     const origin = it.copies.find((c) => MANAGED.includes(c.kind) && !c.link) || it.copies.find((c) => !c.link) || it.copies[0];
     const oreal = real(origin.dir), ohash = hash(readHead(origin.file));
     it.avail = {};
     for (const c of it.copies) {
       const kind = c === origin ? 'original' : real(c.dir) === oreal || hash(readHead(c.file)) === ohash ? 'same' : 'own';
       for (const t of c.tools) {
-        const k = c === origin && t !== origin.tool ? 'same' : kind; // ortak klasördeki asıl: diğer araçlar için "aynı skill"
+        const k = c === origin && t !== origin.tool ? 'same' : kind; // original in the shared folder: "same skill" for the other tools
         if (!it.avail[t] || it.avail[t].kind === 'same') it.avail[t] = { kind: k, dir: c.dir, file: c.file, root: c.root, call: SKILL_TOOLS.find((x) => x.id === t).call(it) };
       }
     }
@@ -191,13 +191,13 @@ export function listSkills(opts = {}) {
     it.group = origin.label;
     it.toolOnly = toolOnly(readHead(origin.file), origin.tool);
     it.connector = origin.kind === 'plugin' && fs.existsSync(path.join(path.dirname(path.dirname(origin.dir)), '.mcp.json'));
-    // Eşitlenen / eklenti / yerleşik skill'leri araçlar günceller: burada düzenlenmez
+    // Synced / plugin / built-in skills are updated by the tools: not edited here
     it.readonly = MANAGED.includes(origin.kind);
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Skill klasöründeki dosyalar (gizliler ve node_modules hariç, en çok 80) */
+/** Files in the skill folder (excluding hidden ones and node_modules, at most 80) */
 export function skillFiles(dir) {
   const out = [];
   const walk = (d, depth) => {
@@ -207,7 +207,7 @@ export function skillFiles(dir) {
       if (out.length >= 80 || e.name.startsWith('.') || e.name === 'node_modules') continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 3) walk(p, depth + 1); continue; }
-      let size = 0; try { size = fs.statSync(p).size; } catch { /* silindi */ }
+      let size = 0; try { size = fs.statSync(p).size; } catch { /* deleted */ }
       out.push({ path: p, rel: path.relative(dir, p), size });
     }
   };
@@ -215,14 +215,14 @@ export function skillFiles(dir) {
   return out;
 }
 
-/** Dosya bir skill klasörünün içinde mi (okuma/düzenleme izni için; gizli dosyalar hariç) */
+/** Is the file inside a skill folder (for read/edit permission; hidden files excluded) */
 export function inSkill(file, items) {
   const r = real(file) || path.resolve(String(file || ''));
   if (!r || path.basename(r).startsWith('.')) return false;
   return items.some((it) => it.copies.some((c) => { const d = real(c.dir); return d && r.startsWith(`${d}${path.sep}`); }));
 }
 
-/** Bir aracı açınca bağlantının konacağı yer: aracın kendi klasörü (genel) ya da aynı projede aracın okuduğu klasör */
+/** Where the link goes when enabling a tool: the tool's own folder (global) or the folder the tool reads in the same project */
 export function enableTarget(it, to, { home = os.homedir(), homes = toolHomes(home) } = {}) {
   const t = SKILL_TOOLS.find((x) => x.id === to);
   if (!t || it.avail?.[to]) return null;
@@ -231,8 +231,8 @@ export function enableTarget(it, to, { home = os.homedir(), homes = toolHomes(ho
   const root = it.copies.find((c) => c.root)?.root;
   return root ? path.join(root, t.proj, 'skills', folder) : null;
 }
-const made = new Map(); // açarken oluşturulan üst klasörler (kapatınca boşsa silinir) ve Çöp'e taşınanlar (Undo)
-/** Aracı aç: asıl skill klasörüne bağlantı (kopya yok; asıl değişince o araç da yeni halini görür) */
+const made = new Map(); // parent folders created when enabling (removed on disable if empty) and items moved to the Trash (Undo)
+/** Enable the tool: a link to the original skill folder (no copy; the tool sees changes to the original) */
 export function enableSkill(it, to, opts = {}) {
   const dest = enableTarget(it, to, opts);
   if (!dest) throw Object.assign(new Error(it.avail?.[to] ? 'Already there' : 'There is nowhere to put this skill'), { status: 400 });
@@ -245,19 +245,19 @@ export function enableSkill(it, to, opts = {}) {
   return { to: dest };
 }
 /**
- * Aracı kapat: bağlantıysa silinir; ayrı bir sürümse (kendi klasörü) Çöp'e taşınır (Undo geri getirir). Asıl kapatılamaz.
- * Ortak klasördeki (~/.agents/skills) kopya birden çok aracı kapsar: hepsi birlikte kapanır (also).
+ * Disable the tool: a link is removed; a separate version (its own folder) is moved to the Trash (Undo brings it back). The original cannot be disabled.
+ * A copy in the shared folder (~/.agents/skills) covers several tools: they are all disabled together (also).
  */
 export function disableSkill(it, to, { home = os.homedir() } = {}) {
   const a = it.avail?.[to];
   if (!a) throw Object.assign(new Error('Not there'), { status: 400 });
-  // Asıl hiç silinmez; ortak klasördeki asıl (~/.agents/skills) onu okuyan bütün araçların asılıdır
+  // The original is never deleted; the original in the shared folder (~/.agents/skills) is the original for every tool that reads it
   if (a.kind === 'original' || a.dir === it.origin.dir) throw Object.assign(new Error(a.kind === 'original' ? 'This is where the skill comes from' : `This skill lives in a folder ${it.tools.filter((t) => it.avail[t].dir === a.dir).map((t) => SKILL_TOOLS.find((x) => x.id === t).name).join(', ')} all read; it can’t be turned off for one of them`), { status: 400 });
   const c = it.copies.find((x) => x.dir === a.dir);
   const also = (c?.tools || [to]).filter((t) => t !== to && it.avail[t]?.dir === a.dir);
   if (isLink(a.dir)) {
     removeLink(a.dir);
-    for (const d of made.get(a.dir)?.dirs || []) { try { fs.rmdirSync(d); } catch { break; } } // boş değilse dokunmaz
+    for (const d of made.get(a.dir)?.dirs || []) { try { fs.rmdirSync(d); } catch { break; } } // leave it alone if not empty
     made.delete(a.dir);
     return { removed: a.dir, also };
   }
@@ -269,8 +269,8 @@ export function disableSkill(it, to, { home = os.homedir() } = {}) {
   return { trashed: dest, from: a.dir, also };
 }
 /**
- * Skill ekle: SKILL.md'li bir klasör (ya da içinde skill klasörleri olan bir klasör) hedef skill klasörüne. AI Office diski taramaz;
- * başka yerdeki skill'ler böyle tanıtılır. link: bağlantı (asıl yerinde kalır, güncellenince yenisi görülür; kütüphane), değilse kopya (proje: klasörle birlikte gider).
+ * Add a skill: a folder with SKILL.md (or a folder containing skill folders) into the target skill folder. AI Office does not scan the disk;
+ * skills elsewhere are introduced this way. link: a link (original stays in place, updates are seen; library), otherwise a copy (project: travels with the folder).
  */
 export function importSkill(from, destDir, { home = os.homedir(), link = false } = {}) {
   const src = path.resolve(String(from || '').replace(/^~(?=$|[\\/])/, home));
@@ -290,7 +290,7 @@ export function importSkill(from, destDir, { home = os.homedir(), link = false }
   if (!added.length) throw Object.assign(new Error(`${skipped.join(', ')} ${skipped.length === 1 ? 'is' : 'are'} already there`), { status: 409 });
   return { added, skipped };
 }
-/** Kapatmayı geri al: Çöp'e taşınan sürüm yerine döner (sadece burada taşınanlar, bir gün içinde) */
+/** Undo a disable: the version moved to the Trash returns to its place (only ones moved from here, within a day) */
 export function restoreSkill(trashed) {
   const m = made.get(trashed);
   if (!m?.from || Date.now() - m.at > 864e5) throw Object.assign(new Error('Only a skill moved to the Trash here in the last day can be restored'), { status: 404 });
@@ -300,20 +300,20 @@ export function restoreSkill(trashed) {
   return { restored: m.from };
 }
 
-// ---------- Kullanım: son 30 günün oturum kayıtları (değişmeyen dosya yeniden okunmaz) ----------
-const usageFiles = new Map(); // dosya -> { size, mtime, hits: [{ tool, name, ts }] }
-// Klasör gezintisi de beklemeli: ilk tarama (binlerce kayıt) sunucunun diğer isteklerini kilitlemesin
+// ---------- Usage: session logs of the last 30 days (unchanged files are not re-read) ----------
+const usageFiles = new Map(); // file -> { size, mtime, hits: [{ tool, name, ts }] }
+// The folder walk must yield too: the first scan (thousands of logs) must not block the server's other requests
 async function walkJsonl(dir, since, out) {
   let list;
   try { list = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of list) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) await walkJsonl(p, since, out);
-    else if (e.name.endsWith('.jsonl')) { try { const st = await fs.promises.stat(p); if (st.mtimeMs >= since) out.push({ p, st }); } catch { /* silindi */ } }
+    else if (e.name.endsWith('.jsonl')) { try { const st = await fs.promises.stat(p); if (st.mtimeMs >= since) out.push({ p, st }); } catch { /* deleted */ } }
   }
   return out;
 }
-/** Claude Code kaydı: Skill aracı (input.skill) ve kullanıcının yazdığı /komut (<command-name>) */
+/** Claude Code log: the Skill tool (input.skill) and /command typed by the user (<command-name>) */
 export function parseClaudeUsage(text) {
   const hits = [];
   for (const l of String(text).split('\n')) {
@@ -328,7 +328,7 @@ export function parseClaudeUsage(text) {
   }
   return hits;
 }
-/** Codex kaydı: skill'in SKILL.md'sini okuyan araç çağrısı (oturum başına bir kez; talimatlardaki skill listesi sayılmaz) */
+/** Codex log: a tool call reading the skill's SKILL.md (once per session; the skill list in the instructions does not count) */
 export function parseCodexUsage(text) {
   const seen = new Map();
   for (const l of String(text).split('\n')) {
@@ -350,7 +350,7 @@ export async function skillUsage({ claudeDirs = [], codexDirs = [], now = Date.n
   const add = async (d, sub, kind) => { const r = real(path.join(d, sub)); if (!r || seenDir.has(r)) return; seenDir.add(r); (await walkJsonl(r, since, [])).forEach((f) => list.push({ ...f, kind })); };
   for (const d of claudeDirs) await add(d, 'projects', 'claude');
   for (const d of codexDirs) await add(d, 'sessions', 'codex');
-  const out = { claude: {}, openai: {} };
+  const out = { claude: Object.create(null), openai: Object.create(null) }; // keys are skill names read from transcripts (could be "__proto__")
   for (const { p, st, kind } of list) {
     let c = usageFiles.get(p);
     if (!c || c.size !== st.size || c.mtime !== st.mtimeMs) {
@@ -371,8 +371,8 @@ export async function skillUsage({ claudeDirs = [], codexDirs = [], now = Date.n
 }
 
 /**
- * Sunucu uçları (index.js'ten tek satırla). deps: { wrap, fail, dirs() → { claude, codex }, projects() → [{ id, name, folders }] }.
- * Liste 20 sn, kullanım 5 dk saklanır.
+ * Server endpoints (wired from index.js in one line). deps: { wrap, fail, dirs() → { claude, codex }, projects() → [{ id, name, folders }] }.
+ * List cached 20 s, usage 5 min.
  */
 let listCache = { at: 0, items: null };
 let usageCache = { at: 0, data: null, busy: null };
@@ -383,7 +383,7 @@ export function skillItems(fresh = false) {
   if (fresh || !listCache.items || Date.now() - listCache.at > 20_000) listCache = { at: Date.now(), items: listSkills(optsOf(depsRef)) };
   return listCache.items;
 }
-/** knownFile (index.js) için: bir skill'in klasöründeki dosya mı */
+/** For knownFile (index.js): is it a file in a skill's folder */
 export const isSkillFile = (file) => !!file && inSkill(file, skillItems());
 
 export function registerSkillRoutes(app, deps) {
@@ -401,17 +401,17 @@ export function registerSkillRoutes(app, deps) {
   }));
   app.get('/api/skills/:id', wrap(async (req, res) => {
     const it = find(req.params.id);
-    // Gösterilen / düzenlenen: asıl kopya (araçların yönettiği asıl sadece okunur)
+    // Shown / edited: the original copy (a tool-managed original is read only)
     const c = it.copies.find((x) => x.dir === it.origin.dir) || it.copies[0];
     let content = '', mtime = null;
-    try { content = fs.readFileSync(c.file, 'utf8').slice(0, 300_000); mtime = Math.round(fs.statSync(c.file).mtimeMs); } catch { /* silindi */ }
+    try { content = fs.readFileSync(c.file, 'utf8').slice(0, 300_000); mtime = Math.round(fs.statSync(c.file).mtimeMs); } catch { /* deleted */ }
     res.json({ item: it, file: c.file, dir: c.dir, mtime, content, body: stripFrontmatter(content), files: skillFiles(c.dir),
       targets: Object.fromEntries(SKILL_TOOLS.map((t) => [t.id, enableTarget(it, t.id)])) });
   }));
   const toolOf = (req) => { const to = String(req.body?.to || ''); if (!TOOL_IDS.includes(to)) throw fail(400, 'Pick a tool'); return to; };
   app.post('/api/skills/:id/enable', wrap(async (req, res) => { const r = enableSkill(find(req.params.id), toolOf(req)); skillItems(true); res.json(r); }));
   app.post('/api/skills/:id/disable', wrap(async (req, res) => { const r = disableSkill(find(req.params.id), toolOf(req)); skillItems(true); res.json(r); }));
-  // Projeye: kopya (projenin .claude/skills'i); kütüphaneye (proje yok): ~/.claude/skills'e bağlantı
+  // To a project: a copy (the project's .claude/skills); to the library (no project): a link in ~/.claude/skills
   app.post('/api/skills/import', wrap(async (req, res) => {
     let dest = toolHomes().claude, link = true;
     if (req.body?.project_id) {
@@ -425,7 +425,7 @@ export function registerSkillRoutes(app, deps) {
     res.json(r);
   }));
   app.post('/api/skills/restore', wrap(async (req, res) => { const r = restoreSkill(String(req.body?.path || '')); skillItems(true); res.json(r); }));
-  // "Create with …" ve "Make … version": aracın skill klasörünü (yoksa) açar; oturum kullanıcı Start'a basınca başlar
+  // "Create with …" and "Make … version": creates the tool's skill folder (if missing); the session starts when the user presses Start
   app.post('/api/skills/folder', wrap(async (req, res) => {
     const tool = SKILL_TOOLS.find((t) => t.id === (req.body?.tool || 'claude'));
     if (!tool) throw fail(400, 'Pick a tool');

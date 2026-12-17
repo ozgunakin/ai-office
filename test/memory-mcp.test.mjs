@@ -1,4 +1,4 @@
-// Hafıza araması (MCP): maskeleme, sorgu, kendi oturumunu dışarıda bırakma, proje filtresi, okuma sınırları, JSON-RPC, kural bloğu
+// Memory search (MCP): masking, query, excluding own session, project filter, read limits, JSON-RPC, rule block
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-memmcp-'));
-process.env.HOME = path.join(root, 'home'); // eşitleme gerçek kayıtları okumasın
-process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
+process.env.HOME = path.join(root, 'home'); // syncing must not read real logs
+process.env.USERPROFILE = process.env.HOME; // on Windows os.homedir() reads from here
 fs.mkdirSync(process.env.HOME, { recursive: true });
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { projectsRepo } = await import('../server/db.js');

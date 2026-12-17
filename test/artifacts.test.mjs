@@ -1,4 +1,4 @@
-// Artifacts: Artifact aracının yayınları kayıtlardan çıkarılır (model yok); quickstart/read/list sayılmaz; yerel sayfalarla birleşir
+// Artifacts: Artifact tool publishes are extracted from logs (no model); quickstart/read/list do not count; merged with local pages
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

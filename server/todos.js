@@ -1,5 +1,5 @@
-// To-do: kullanıcının kendi yapacağı basit işler. Sadece elle doldurulur (ajanlar yazmaz; Later'dan ayrı).
-// AI Office'in veritabanında durur, kullanıcının klasörlerine ya da not dosyalarına bir şey yazılmaz.
+// To-do: simple tasks the user does themselves. Filled in by hand only (agents do not write here; separate from Later).
+// Stored in AI Office's database; nothing is written to the user's folders or note files.
 import crypto from 'node:crypto';
 import { db, now } from './db.js';
 
@@ -7,20 +7,20 @@ db.exec(`CREATE TABLE IF NOT EXISTS todos (
   id          TEXT PRIMARY KEY,
   text        TEXT NOT NULL,
   created_at  INTEGER NOT NULL,
-  done_at     INTEGER              -- null = açık
+  done_at     INTEGER              -- null = open
 )`);
-// Önemli işaretli maddeler açıkların en üstünde
+// Items marked important are at the top of the open ones
 if (!db.prepare('PRAGMA table_info(todos)').all().some((c) => c.name === 'important')) db.exec('ALTER TABLE todos ADD COLUMN important INTEGER NOT NULL DEFAULT 0');
-// İsteğe bağlı proje (Plan'da "↗ proje", proje sayfasının Plan sekmesinde listelenir); proje silinirse madde projesiz görünür
+// Optional project ("↗ project" in Plan, listed on the project page's Plan tab); if the project is deleted the item shows without a project
 if (!db.prepare('PRAGMA table_info(todos)').all().some((c) => c.name === 'project_id')) db.exec('ALTER TABLE todos ADD COLUMN project_id TEXT');
 const pid = (v) => (v && /^[\w-]{1,64}$/.test(String(v)) ? String(v) : null);
 
 export const TODO_MAX = 300;
-export const DONE_DAYS = 30; // yapılanlar bu kadar gün listelenir; daha eskiler silinmez, sadece gösterilmez
+export const DONE_DAYS = 30; // done items are listed for this many days; older ones are not deleted, just not shown
 const clean = (t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, TODO_MAX);
 
 export const todosRepo = {
-  /** Açıklar: önemliler önde, sonra en yeni önde; yapılanlar son DONE_DAYS gün, en son yapılan önde */
+  /** Open: important first, then newest first; done: last DONE_DAYS days, most recently done first */
   list() {
     return db.prepare(`SELECT * FROM todos WHERE done_at IS NULL OR done_at > ?
       ORDER BY done_at IS NOT NULL, CASE WHEN done_at IS NULL THEN important ELSE 0 END DESC, COALESCE(done_at, created_at) DESC`).all(now() - DONE_DAYS * 864e5);
@@ -33,7 +33,7 @@ export const todosRepo = {
     db.prepare('INSERT INTO todos (id, text, created_at, done_at, important, project_id) VALUES (?, ?, ?, ?, ?, ?)').run(row.id, row.text, row.created_at, row.done_at, row.important, row.project_id);
     return row;
   },
-  /** { text }, { done: true|false }, { important: true|false } ve/veya { project_id: id|null } */
+  /** { text }, { done: true|false }, { important: true|false } and/or { project_id: id|null } */
   update(id, { text, done, important, project_id } = {}) {
     const cur = this.get(id);
     if (!cur) return null;
@@ -44,7 +44,7 @@ export const todosRepo = {
     db.prepare('UPDATE todos SET text = ?, done_at = ?, important = ?, project_id = ? WHERE id = ?').run(cur.text, cur.done_at, cur.important, cur.project_id ?? null, cur.id);
     return cur;
   },
-  /** Silinen satırı döner (Undo onu restore ile geri koyar) */
+  /** Returns the deleted row (Undo puts it back with restore) */
   remove(id) {
     const cur = this.get(id);
     if (cur) db.prepare('DELETE FROM todos WHERE id = ?').run(cur.id);

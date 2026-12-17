@@ -28,7 +28,7 @@ async function metadataCwd(file) {
 export async function discoverMemoryFiles({home=os.homedir(),projects=[],sessions=[],accounts=[],custom=[],resolve=null}={}) {
   const found=new Map(), roots=[], errors=[], dirs=new Set(sessions.map(s=>s.cwd).filter(Boolean));
   const pretty=p=>p.startsWith(home+path.sep)?'~'+p.slice(home.length):p;
-  // resolve: projelerin yer kuralları (places.js); yoksa eski tahmin (proje klasörü, sonra o klasördeki oturumların projesi)
+  // resolve: project place rules (places.js); otherwise the old guess (project folder, then the project of sessions in that folder)
   const owner=cwd=>(resolve&&cwd&&resolve(cwd))||projects.filter(p=>p.folder && (cwd===p.folder || cwd.startsWith(p.folder+path.sep))).sort((a,b)=>b.folder.length-a.folder.length)[0]?.id || [...new Set(sessions.filter(s=>s.cwd===cwd && s.project_id).map(s=>s.project_id))].filter(id=>projects.some(p=>p.id===id)).reduce((a,v,i,all)=>all.length===1?v:null,null);
   const add=async(file,source,cwd='',general=false)=>{
     let real,stat;try{real=await fs.promises.realpath(file);stat=await fs.promises.stat(real);}catch(e){if(e.code!=='ENOENT')errors.push(`${pretty(file)}: ${e.code}`);return;}

@@ -1,4 +1,4 @@
-// Harcanan tokenler: Claude Code / Codex kayıtlarından, tekrarlar bir kez, önbellek ayrı, model ailesi ve proje
+// Tokens spent: from Claude Code / Codex logs, duplicates once, cache separate, model family and project
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ const claudeLine = (id, ts, u, model = 'claude-opus-5-5', cwd = '/w/app') => JSO
 test('Claude: a reply written twice counts once; new input includes cache writes', () => {
   const u = { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 5000, output_tokens: 30 };
   const rows = parseClaude([claudeLine(1, now, u), claudeLine(1, now, u), JSON.stringify({ type: 'user', message: {} })].join('\n'));
-  assert.equal(rows.length, 2); // ayıklama toplarken (aynı k)
+  assert.equal(rows.length, 2); // deduplication when summing (same k)
   assert.deepEqual({ fresh: rows[0].fresh, cache: rows[0].cache, out: rows[0].out }, { fresh: 102, cache: 5000, out: 30 });
 });
 
@@ -42,12 +42,12 @@ test('tokenUsage: days, today, week by project, duplicates across files once, ol
   fs.mkdirSync(proj, { recursive: true });
   const u = { input_tokens: 1, cache_creation_input_tokens: 9, cache_read_input_tokens: 1000, output_tokens: 10 };
   fs.writeFileSync(path.join(proj, 'a.jsonl'), [claudeLine(1, now, u), claudeLine(2, now - 20 * 864e5, u)].join('\n'));
-  fs.writeFileSync(path.join(proj, 'b.jsonl'), [claudeLine(1, now, u), claudeLine(3, now, u, 'claude-sonnet-5-5', '/w/other')].join('\n')); // m1 devam ettirilen oturumda tekrar
+  fs.writeFileSync(path.join(proj, 'b.jsonl'), [claudeLine(1, now, u), claudeLine(3, now, u, 'claude-sonnet-5-5', '/w/other')].join('\n')); // m1 repeated in the resumed session
   const r = await tokenUsage({ dirs: { claude: [path.join(root, '.claude')], codex: [] }, resolve: (cwd) => (cwd === '/w/app' ? 'p1' : null), now });
   assert.equal(r.days.length, 1);
   assert.deepEqual({ fresh: r.today.fresh, cache: r.today.cache, out: r.today.out }, { fresh: 20, cache: 2000, out: 20 });
   assert.deepEqual(r.days[0].by, { opus: 20, sonnet: 20 });
   assert.deepEqual(r.weekByProject.find((x) => x.p === 'p1'), { p: 'p1', n: 20 });
-  // Değişmeyen dosya yeniden okunmaz ama sonuç aynı kalır
+  // Unchanged files are not re-read but the result stays the same
   assert.deepEqual((await tokenUsage({ dirs: { claude: [path.join(root, '.claude')], codex: [] }, now })).today, r.today);
 });

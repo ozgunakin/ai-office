@@ -1,7 +1,7 @@
-// Memory Graph: hafızanın yapay zekâyla kurulan haritası. Projelerden bağımsız, konu temelli: çalışma alanları; içlerinde sistemler,
-// kararlar, açık işler ve yapılanlar; alanlar ve öğeler arası ilişkiler (nedeniyle). Her öğe kaynağını gösterir (not ya da konuşma).
-// Sadece kullanıcı Build / Refresh'e basınca, tek model çağrısı. Girdi: not dosyaları (her zaman) ve Shared memory açıksa konuşma parçaları;
-// sırlar maskelenir. Sonuç AI Office'te saklanır (silinebilir görünüm önbelleği; bkz. AGENTS.md).
+// Memory Graph: an AI-built map of memory. Independent of projects, topic-based: work areas; inside them systems,
+// decisions, open tasks and done items; relations between areas and items (with reasons). Each item shows its source (note or conversation).
+// Only when the user presses Build / Refresh, one model call. Input: note files (always) and conversation excerpts if Shared memory is on;
+// secrets are masked. The result is stored in AI Office (a deletable view cache; see AGENTS.md).
 const NOTE_CHARS = 2500, NOTES_TOTAL = 60_000, CONV_PART = 400, CONVS_MAX = 160, INPUT_TOTAL = 140_000;
 export const KINDS = ['system', 'decision', 'open', 'built'];
 
@@ -23,8 +23,8 @@ const clip = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); 
 const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '?');
 
 /**
- * Modele gidecek metin ve kaynak tablosu. `notes`: [{ path, label, text, mtime, project }], `convs`: [{ id, office_id, title, tool, cwd,
- * updated_at, first, last, project }] (yeniden eskiye), `projects`: [adlar]. `redact`: sır maskeleme. Dönen: { prompt, sources, counts }.
+ * Text for the model and the source table. `notes`: [{ path, label, text, mtime, project }], `convs`: [{ id, office_id, title, tool, cwd,
+ * updated_at, first, last, project }] (newest first), `projects`: [names]. `redact`: secret masking. Returns: { prompt, sources, counts }.
  */
 export function graphInput({ notes = [], convs = [], projects = [], redact = (s) => s, home = '' }) {
   const short = (p) => (home && p?.startsWith(home) ? `~${p.slice(home.length)}` : p || '');
@@ -52,7 +52,7 @@ export function graphInput({ notes = [], convs = [], projects = [], redact = (s)
   return { prompt: parts.join('\n\n'), sources, counts: { notes: nNotes, conversations: nConvs, chars: used } };
 }
 
-/** Model cevabından JSON (``` çitleri ya da öncesindeki/sonrasındaki metin olsa da) */
+/** JSON from the model's reply (even with ``` fences or text before/after it) */
 export function extractJson(text) {
   const s = String(text || '');
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
@@ -61,8 +61,8 @@ export function extractJson(text) {
 }
 
 /**
- * Cevabı doğrula: bilinmeyen kaynak, tür ve bağlar atılır; kimlikler tekil; boş alanlar düşer. `sources`: graphInput'un tablosu.
- * Dönen grafikte kaynaklar çözülmüş haldedir (istemci tıklayınca notu ya da konuşmayı açar).
+ * Validate the reply: unknown sources, types and links are dropped; ids are unique; empty areas are dropped. `sources`: graphInput's table.
+ * The returned graph has sources resolved (the client opens the note or conversation on click).
  */
 export function cleanGraph(raw, sources, projects = []) {
   const known = new Set(projects);
@@ -91,9 +91,9 @@ export function cleanGraph(raw, sources, projects = []) {
   return { areas, links };
 }
 
-/** Bir konuşmanın modele gidecek parçaları: ilk kullanıcı isteği ve son asistan cevabı */
+/** The parts of a conversation sent to the model: the first user request and the last assistant reply */
 export function convParts(messagesJson) {
   let msgs = [];
-  try { msgs = JSON.parse(messagesJson || '[]'); } catch { /* bozuk kayıt */ }
+  try { msgs = JSON.parse(messagesJson || '[]'); } catch { /* corrupt record */ }
   return { first: msgs.find((m) => m.role === 'user')?.text || '', last: [...msgs].reverse().find((m) => m.role === 'assistant')?.text || '' };
 }

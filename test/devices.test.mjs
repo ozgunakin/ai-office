@@ -1,4 +1,4 @@
-// Cihaz bağlama: kod bir kez ve süresi içinde kullanılır, cihaz anahtarı saklanmaz, kaldırılınca geçersiz; bu Mac anahtarsız girer
+// Device pairing: a code is used once and within its expiry, the device key is not stored, invalid after removal; this Mac signs in without a key
 import test from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -85,7 +85,7 @@ test('an iPad that says it is a Mac is named iPad when it has a touch screen', (
 test('sign-in without a key only for AI Office\'s own page on this Mac', () => {
   const ok = { local: true, host: 'localhost:4320', origin: 'http://localhost:4320', contentType: 'application/json', headers: {} };
   assert.equal(localSignInGuard(ok), null);
-  assert.equal(localSignInGuard({ ...ok, host: 'zgns-macbook-pro:4320', origin: 'http://zgns-macbook-pro:4320' }), null);
+  assert.equal(localSignInGuard({ ...ok, host: 'my-mac:4320', origin: 'http://my-mac:4320' }), null);
   assert.equal(localSignInGuard({ ...ok, local: false })[0], 403, 'another device on the tailnet');
   assert.equal(localSignInGuard({ ...ok, origin: 'https://evil.example' })[0], 403, 'another website');
   assert.equal(localSignInGuard({ ...ok, origin: undefined })[0], 403, 'not a browser page');

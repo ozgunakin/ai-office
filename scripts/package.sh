@@ -1,7 +1,7 @@
 #!/bin/bash
-# Sürüm paketi: dist/ai-office-<sürüm>.tar.gz (commit'lenmiş hali; testler, notlar ve geliştirme araçları girmez, bkz. .gitattributes).
-# Bağımlılıklar pakete konmaz: kurulumda npm ci ile iner (Homebrew tarifi).
-# Kullanım: scripts/package.sh [ref]   (varsayılan HEAD)
+# Release package: dist/ai-office-<version>.tar.gz (committed state; tests, notes and dev tools are left out, see .gitattributes).
+# Dependencies are not bundled: they are installed with npm ci at install time (Homebrew formula).
+# Usage: scripts/package.sh [ref]   (default HEAD)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ref="${1:-HEAD}"

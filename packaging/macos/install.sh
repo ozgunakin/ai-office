@@ -32,7 +32,7 @@ sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # Hash of a file in a SHA256SUMS list ("<hash>  <name>" or "<hash> *<name>")
 hash_for() { awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print tolower($1); exit } }' "$1"; }
 
-# Bütün betik main'in içinde: `curl … | sh` ile okunurken bir komut girdiyi okursa betiğin geri kalanını yutamasın
+# The whole script is inside main: under `curl … | sh`, a command reading stdin must not swallow the rest of the script
 main() {
   # ---------- Checks ----------
   [ "$(uname -s)" = Darwin ] || fail "this installer is for macOS. On Windows: irm $RELEASES/latest/download/install.ps1 | iex"
@@ -41,11 +41,11 @@ main() {
     x86_64) ARCH=x64 ;;
     *) fail "this processor ($(uname -m)) is not supported." ;;
   esac
-  # Homebrew ile kurulu olanla aynı servisi, portu ve veriyi kullanır: ikisi birden kurulmaz
+  # Uses the same service, port and data as a Homebrew install: the two cannot be installed together
   for p in /opt/homebrew/opt/ai-office /usr/local/opt/ai-office; do
     [ -e "$p" ] && fail "AI Office is already installed with Homebrew. Update it with: ai-office update  (to switch to this installer: brew uninstall ai-office, then run this again; your data stays)"
   done
-  # Git kopyasından `ai-office link` ile kurulmuş bir komut varsa üstüne yazılmaz
+  # Do not overwrite a command linked from a git checkout with `ai-office link`
   if [ -L "$CMD" ] || { [ -e "$CMD" ] && ! grep -q 'AI_OFFICE_INSTALL=script' "$CMD" 2>/dev/null; }; then
     fail "$CMD already exists and was not made by this installer (a git checkout?). Remove it first if you want this install."
   fi
@@ -114,7 +114,7 @@ main() {
     BACKUP="$DATA_DIR/backups/office.before-update.db"
     mkdir -p "$(dirname "$BACKUP")"
     rm -f "$BACKUP"
-    # Tutarlı bir kopya (eski sürüm yazarken durmuş olsa da)
+    # A consistent copy (even if the old version stopped mid-write)
     "$USE_NODE" -e 'const { DatabaseSync } = require("node:sqlite"); const d = new DatabaseSync(process.argv[1]); d.exec("VACUUM INTO \x27" + process.argv[2].replace(/\x27/g, "\x27\x27") + "\x27"); d.close();' \
       "$DATA_DIR/office.db" "$BACKUP" 2>/dev/null && step "Database backed up to $BACKUP"
   fi
@@ -140,7 +140,7 @@ EOF
   case ":$PATH:" in
     *":$BIN_DIR:"*) ON_PATH=1 ;;
     *) ON_PATH=0
-       # zsh macOS'un varsayılan kabuğu; yeni açılan Terminal'ler ~/.local/bin'i görsün
+       # zsh is the default macOS shell; make new Terminal windows see ~/.local/bin
        PROFILE="$HOME/.zprofile"; [ "$(basename "${SHELL:-zsh}")" = bash ] && PROFILE="$HOME/.bash_profile"
        grep -qs '.local/bin' "$PROFILE" || printf '\n# AI Office\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$PROFILE" ;;
   esac

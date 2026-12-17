@@ -1,4 +1,4 @@
-// Platform katmanı: Windows'a özgü olanlar sadece Windows'ta çalışır (GitHub Actions → Windows), gerisi her yerde
+// Platform layer: Windows-specific parts run only on Windows (GitHub Actions → Windows), the rest everywhere
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

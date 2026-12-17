@@ -1,8 +1,8 @@
-// Hafıza araması (MCP): Claude Code / Codex oturumları, hangi klasörde açılırsa açılsın, geçmiş konuşmalarda ve not dosyalarında arar.
-// Sadece okur; model çağırmaz (düşünmeyi aramayı yapan oturum yapar). Kaynaklar: konuşma arşivi (archive.js, FTS5) ve not dosyaları
-// (CLAUDE.md, AGENTS.md, Claude'un hafızası; listeyi index.js verir). Sonuçlar oturuma dönmeden önce sırlar maskelenir.
-// Araçlar doğrudan HTTP ile bağlanır (POST /mcp, süreç açılmaz; bkz. mcpGuard).
-// Sır kalıpları agentmemory'nin (Apache-2.0, src/functions/privacy.ts) listesinden uyarlandı.
+// Memory search (MCP): Claude Code / Codex sessions, opened in any folder, search past conversations and note files.
+// Read-only; no model calls (the searching session does the thinking). Sources: conversation archive (archive.js, FTS5) and note files
+// (CLAUDE.md, AGENTS.md, Claude's memory; the list comes from index.js). Secrets are masked before results go back to the session.
+// Tools connect directly over HTTP (POST /mcp, no process spawned; see mcpGuard).
+// Secret patterns adapted from agentmemory's list (Apache-2.0, src/functions/privacy.ts).
 import fs from 'node:fs';
 import os from 'node:os';
 
@@ -16,17 +16,17 @@ const short = (p) => (p ? String(p).replace(HOME, '~') : '');
 const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '?');
 const when = (ms) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '?');
 
-// Bir cevabın üst sınırı (~2 bin token arama, ~4 bin token okuma). Türkçe metinde token başına ~3,5 karakter.
+// Upper limit of one response (~2k tokens for search, ~4k tokens for read). Turkish text is ~3.5 characters per token.
 const SEARCH_CHARS = 7000, READ_CHARS = 14000;
 export const tokensOf = (chars) => Math.round(chars / 3.5);
 
 db.exec(`CREATE TABLE IF NOT EXISTS mcp_calls (
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, tool TEXT NOT NULL, client TEXT, session TEXT, query TEXT, chars INTEGER NOT NULL, ms INTEGER NOT NULL)`);
 
-// ---------- Sır maskeleme ----------
+// ---------- Secret masking ----------
 const SECRET_RES = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
-  // Anahtar adlı değerler: parola 6+, diğerleri (token, secret…) 20+ karakter (kısa değerler "auth: subscription" gibi düz yazı olabilir)
+  // Values with key-like names: password 6+, others (token, secret…) 20+ characters (short values may be plain text like "auth: subscription")
   /(?:password|passwd|pwd|parola|sifre|şifre)["']?\s*[=:]\s*["']?[^\s"',;]{6,}["']?/gi,
   /(?:api[_-]?key|secret|token|credential|auth)["']?\s*[=:]\s*["']?[A-Za-z0-9_\-/.+=]{20,}["']?/gi,
   /aws_secret_access_key\s*[=:]\s*\S+/gi,
@@ -51,8 +51,8 @@ export function redact(text) {
   return out;
 }
 
-// ---------- Arama sorgusu ----------
-/** Serbest metin → FTS5 sorgusu. Her kelime önek araması; Türkçe ı/i için iki biçim. `any`: kelimelerden biri yeter. */
+// ---------- Search query ----------
+/** Free text → FTS5 query. Each word is a prefix search; two forms for Turkish ı/i. `any`: one of the words is enough. */
 export function ftsQuery(q, any = false) {
   const words = String(q || '').toLocaleLowerCase('tr').split(/\s+/)
     .map((w) => (w.match(/[\p{L}\p{N}_]+/gu) || []).join(' ')).filter((w) => w.length >= 2).slice(0, 8);
@@ -65,14 +65,14 @@ export function ftsQuery(q, any = false) {
 }
 const terms = (q) => foldText(q).split(/[^\p{L}\p{N}_]+/u).filter((t) => t.length >= 2).slice(0, 8);
 
-// ---------- Projeler ----------
+// ---------- Projects ----------
 function projectByName(v) {
   if (!v) return null;
   const all = projectsRepo.list();
   const f = foldText(v);
   return all.find((p) => p.id === v) || all.find((p) => foldText(p.name) === f) || all.find((p) => foldText(p.name).includes(f)) || null;
 }
-/** Arşiv kaydının projesi: AI Office oturumuysa onun projesi, değilse klasör kurallarından (oturumlarla aynı kural) */
+/** Project of an archive record: the AI Office session's project if it is one, otherwise from folder rules (same rule as sessions) */
 export function projectOfRecord(r, ctx) {
   if (r.office_id) { const s = sessionsRepo.get(r.office_id); if (s) return s.project_id || null; }
   return matchPath(r.cwd, null, ctx) || r.project_id || null;
@@ -80,8 +80,8 @@ export function projectOfRecord(r, ctx) {
 const projName = (id) => (id ? projectsRepo.get(id)?.name || null : null);
 export const sourceLabel = (r) => { try { return JSON.parse(r.sources).map((s) => s.label.split(' · ')[0]).filter((x, i, a) => a.indexOf(x) === i).join(', '); } catch { return r.provider; } };
 
-// ---------- Konuşmalar ----------
-/** Mesaj: arşiv kaydının mesaj listesinden id ile (tek kayıt açılır) */
+// ---------- Conversations ----------
+/** Message: by id from the archive record's message list (opens a single record) */
 function messageOf(archiveId, messageId) {
   if (!messageId) return null;
   const row = db.prepare(`SELECT json_extract(value, '$.role') role, json_extract(value, '$.ts') ts FROM archive_sessions, json_each(archive_sessions.messages)
@@ -102,7 +102,7 @@ export function searchConversations({ query, project = null, days = null, exclud
   const recent = Date.now() - 3 * 60_000;
   const out = [], seen = new Set();
   for (const match of [ftsQuery(query), ftsQuery(query, true)]) {
-    // Oturum başına en iyi mesaj eşleşmesi (başlık satırı sadece mesajda eşleşme yoksa; "çevresini oku" için msg gerekir)
+    // Best message match per session (title row only if no message matches; "read around" needs msg)
     const hits = run(match), best = new Map();
     for (const h of hits) { const b = best.get(h.archive_id); if (!b || (!b.message_id && h.message_id)) best.set(h.archive_id, h); }
     for (const h of best.values()) {
@@ -110,7 +110,7 @@ export function searchConversations({ query, project = null, days = null, exclud
       if (seen.has(h.archive_id)) continue;
       const r = meta.get(h.archive_id);
       if (!r) continue;
-      // Aramayı yapan oturumun kendisi: kimliği biliniyorsa bütün kaydı, bilinmiyorsa son dakikalardaki mesajlar
+      // The searching session itself: the whole record if its id is known, otherwise messages from the last few minutes
       if (exclude && (r.provider_sid === exclude || r.office_id === exclude)) { seen.add(h.archive_id); continue; }
       if (since && r.updated_at < since) continue;
       const pid = projectOfRecord(r, ctx);
@@ -126,8 +126,8 @@ export function searchConversations({ query, project = null, days = null, exclud
   return out;
 }
 
-// ---------- Notlar ----------
-const noteCache = new Map(); // yol → { mtime, text }
+// ---------- Notes ----------
+const noteCache = new Map(); // path → { mtime, text }
 function noteText(file) {
   let st; try { st = fs.statSync(file); } catch { return null; }
   const c = noteCache.get(file);
@@ -158,7 +158,7 @@ export function searchNotes({ query, files, limit = 3 }) {
   return out.sort((a, b) => b.score - a.score || b.mtime - a.mtime).slice(0, limit);
 }
 
-// ---------- Araçlar ----------
+// ---------- Tools ----------
 export const TOOLS = [
   {
     name: 'search_memory',
@@ -216,16 +216,16 @@ export const TOOLS = [
 ];
 export const INSTRUCTIONS = "AI Office keeps the user's past conversations and notes from all projects and tools. When the user refers to earlier work, a decision or a system you don't know, call search_memory with a few keywords before asking or guessing, then read_session / read_note for detail. Cite what you used.";
 
-/** Eşitleme beklenir ama en çok `ms` kadar; sonra eldekiyle aranır (eşitleme arkada sürer, bir sonraki aramaya yetişir) */
+/** Sync is awaited but for at most `ms`; then search with what is there (sync continues in the background, ready for the next search) */
 async function fresh(skip, ms = 1000) {
   await Promise.race([quickSync({ skip }), new Promise((r) => setTimeout(r, ms))]);
 }
 
 /**
- * Araç çağrısı. `deps.noteFiles(projectId|null)`: aranacak not dosyaları [{path, project}];
+ * Tool call. `deps.noteFiles(projectId|null)`: note files to search [{path, project}];
  * `deps.projects()`: [{id, name, folder}]. `ctx`: { session, client }.
  */
-/** Memory sayfasındaki arama: MCP'nin search_memory'siyle aynı fonksiyonlar (ajanlar ne görüyorsa kullanıcı da onu görür); MCP'ye istek atılmaz, kayıt da yazılmaz */
+/** Search on the Memory page: the same functions as the MCP search_memory (the user sees what agents see); no request to MCP, nothing logged */
 export async function findMemory(query, deps) {
   const q = String(query || '').trim().slice(0, 300);
   if (!q) return { notes: [], convs: [] };
@@ -329,13 +329,13 @@ function toolProjects(deps) {
   return ps.map((p) => `- ${p.name}${p.folder ? ` · ${short(p.folder)}` : ''} (id ${p.id})`).join('\n');
 }
 
-// ---------- HTTP girişi ----------
+// ---------- HTTP entry ----------
 /**
- * /mcp anahtarsız; yerine şu şartlar (MCP'nin "Origin doğrula, sadece localhost'a bağlan" önerisi):
- * istek bu Mac'ten (127.0.0.1 / ::1), Host tam olarak 127.0.0.1:<port> ya da localhost:<port> (DNS rebinding), Origin başlığı yok
- * (tarayıcılar başka siteden gelen POST'a Origin ekler; MCP istemcileri eklemez), gövde JSON (tarayıcı JSON'u ön kontrolsüz gönderemez).
- * Bu Mac'teki programlar zaten kayıtları ve ~/.ai-office/token'ı diskten okuyabildiği için anahtar burada bir şey korumuyordu.
- * Uygunsa null, değilse [durum kodu, mesaj].
+ * /mcp has no key; instead these conditions (MCP's "validate Origin, bind to localhost only" advice):
+ * request from this Mac (127.0.0.1 / ::1), Host exactly 127.0.0.1:<port> or localhost:<port> (DNS rebinding), no Origin header
+ * (browsers add Origin to cross-site POSTs; MCP clients don't), JSON body (a browser cannot send JSON without a preflight).
+ * Programs on this Mac can already read the records and ~/.ai-office/token from disk, so a key protected nothing here.
+ * Returns null if allowed, otherwise [status code, message].
  */
 export function mcpGuard({ remote, host, origin, contentType }, port) {
   const ip = String(remote || '').replace(/^::ffff:/, '');
@@ -345,16 +345,16 @@ export function mcpGuard({ remote, host, origin, contentType }, port) {
   if (!/^application\/json\b/i.test(String(contentType || ''))) return [415, 'Send JSON'];
   return null;
 }
-/** Aramayı yapan araç (HTTP'de kimlik yok): User-Agent'tan */
+/** The tool doing the search (HTTP has no identity): from the User-Agent */
 export const clientOf = (ua = '') => (/claude/i.test(ua) ? 'Claude Code' : /codex/i.test(ua) ? 'Codex' : ua ? String(ua).slice(0, 40) : null);
 
 // ---------- JSON-RPC (MCP) ----------
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-/** Tek bir JSON-RPC mesajı; bildirimde (id yok) null döner */
+/** A single JSON-RPC message; returns null for a notification (no id) */
 export async function handleRpc(msg, deps, ctx) {
   if (!msg || typeof msg !== 'object') return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } };
   const { id, method, params = {} } = msg;
-  if (id === undefined || id === null) return null; // bildirim (notifications/initialized vb.)
+  if (id === undefined || id === null) return null; // notification (notifications/initialized etc.)
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   try {
     if (method === 'initialize') {
@@ -375,7 +375,7 @@ export async function handleRpc(msg, deps, ctx) {
   }
 }
 
-/** Son N gün: araç başına çağrı ve dönen yaklaşık token */
+/** Last N days: calls per tool and approximate tokens returned */
 export function mcpStats(days = 7) {
   const since = Date.now() - days * 86_400_000;
   const rows = db.prepare('SELECT tool, count(*) n, sum(chars) chars FROM mcp_calls WHERE ts >= ? GROUP BY tool').all(since);
@@ -385,8 +385,8 @@ export function mcpStats(days = 7) {
   return { days, calls, sessions, tokens: tokensOf(chars), by_tool: rows.map((r) => ({ tool: r.tool, calls: r.n, tokens: tokensOf(r.chars || 0) })), last: last.map((r) => ({ ...r, tokens: tokensOf(r.chars) })) };
 }
 
-// ---------- Arka planda eşitleme (sadece bağlıyken; model yok) ----------
-// Claude Code eski kayıtları 30 günde siler: arama yapılmasa da saatte bir kopyalanır.
+// ---------- Background sync (only while connected; no model) ----------
+// Claude Code deletes old records after 30 days: copied hourly even if no search happens.
 let timer = null;
 export const memoryOn = () => settingsRepo.all().memory_mcp === '1';
 export function startMemorySync() {

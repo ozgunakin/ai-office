@@ -17,7 +17,7 @@ const L = fileLinks(crypto.randomBytes(32));
 const session = { id: 's1', mode: 'agent', cwd };
 test.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(shot, { force: true }); });
 
-/** Linki sunucunun serve() fonksiyonuyla aç: { status, file } */
+/** Open the link with the server's serve() function: { status, file } */
 function open(url) {
   const [, token, rest] = url.match(/^\/files\/([^/]+)\/(.*)$/);
   return new Promise((resolve) => {
@@ -39,9 +39,9 @@ test('links: session folder (relative works), home, ~/ and temp; hidden and othe
   assert.equal((await open(L.link(session, '~/Desktop/report.pdf', home))).file, path.join(home, 'Desktop', 'report.pdf'));
   assert.equal((await open(L.link(session, shot, home))).file, shot);
   assert.throws(() => L.link(session, '~/.ssh/id.png', home), (e) => e.status === 403);
-  assert.throws(() => L.link(session, process.execPath, home), (e) => e.status === 403); // var olan, ama izinli yerlerin dışında bir dosya
+  assert.throws(() => L.link(session, process.execPath, home), (e) => e.status === 403); // a file that exists but is outside the allowed places
   assert.throws(() => L.link(session, 'missing.png', home), (e) => e.status === 404);
-  // Sohbet oturumu: klasör yok, sadece mutlak yol
+  // Chat session: no folder, absolute path only
   assert.throws(() => L.link({ id: 's2', mode: 'chat' }, 'a.png', home), (e) => e.status === 400);
   assert.ok(L.link({ id: 's2', mode: 'chat' }, shot, home));
 });
@@ -53,7 +53,7 @@ test('a link outside the session folder only reaches its own folder; a tampered 
   const other = Buffer.from(home).toString('base64url');
   const forged = url.replace(/\.([\w-]+)\.([\w-]+)\//, `.${other}.$2/`);
   assert.equal((await open(forged)).status, 403);
-  // HTML'in göreli resmi oturum klasöründe aynı linkle açılır
+  // A relative image in HTML opens with the same link in the session folder
   const page = L.link(session, 'out/page.html', home);
   assert.equal((await open(page.replace(/page\.html$/, 'chart.png'))).file, path.join(cwd, 'out', 'chart.png'));
 });

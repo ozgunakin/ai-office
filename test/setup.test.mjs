@@ -6,7 +6,7 @@ import path from 'node:path';
 import { detectSetup, findBin, searchDirs, setupPrompt, SETUP } from '../server/setup.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aio-setup-'));
-// Windows'ta program uzantısıyla bulunur (.cmd), Mac'te çalıştırma izniyle
+// On Windows a program is found by extension (.cmd), on Mac by execute permission
 const EXT = process.platform === 'win32' ? '.cmd' : '';
 const exe = (dir, name) => { fs.mkdirSync(dir, { recursive: true }); const p = path.join(dir, name + EXT); fs.writeFileSync(p, '#!/bin/sh\n'); fs.chmodSync(p, 0o755); return p; };
 
@@ -44,7 +44,7 @@ test('detects Terminal programs from PATH and nvm', () => {
   exe(path.join(home, '.nvm/versions/node/v22.3.0/bin'), 'gemini');
   const r = detectSetup({ env: { PATH: bin }, home });
   assert.equal(r.providers.openai.terminal, path.join(bin, 'codex' + EXT));
-  if (process.platform !== 'win32') assert.equal(r.providers.gemini.terminal, path.join(home, '.nvm/versions/node/v22.3.0/bin/gemini')); // nvm'in bu düzeni Mac/Linux'ta
+  if (process.platform !== 'win32') assert.equal(r.providers.gemini.terminal, path.join(home, '.nvm/versions/node/v22.3.0/bin/gemini')); // this nvm layout is on Mac/Linux
   assert.equal(r.tools.npm, path.join(bin, 'npm' + EXT));
   assert.equal(r.providers.openai.builtIn, true);
   assert.ok(!r.providers.claude.builtIn);

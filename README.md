@@ -104,7 +104,7 @@ Then open [http://localhost:4320](http://localhost:4320); on your own computer n
 - **Windows (beta):** Claude Code also needs [Git for Windows](https://git-scm.com/download/win). Not on Windows yet: finding sessions that run in other terminals or VS Code, the list of dev servers, PDF text for models other than Claude, and the system folder window.
 - **Setting up with an AI assistant?** The [step-by-step setup guide](https://github.com/ozgunakin/homebrew-ai-office#setup-guide-for-people-and-ai-assistants) has a command, a check and a fix for every step.
 
-**Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office sends anonymous usage numbers, **on by default** (never your messages, files or names). [Usage statistics](#usage-statistics) explains why, what is sent, and how to turn it off: **Settings → Privacy & security** or `ai-office telemetry off`.
+**Your data** stays on your computer: sessions, settings and the sign-in key in `~/.ai-office`, API keys in the macOS Keychain (on Windows encrypted for your user). Your conversations go only to the model providers you sign in to. AI Office can send anonymous usage numbers if you turn them on; they are off until you say yes (never your messages, files or names). [Usage statistics](#usage-statistics) explains what is sent and how to change it.
 
 ## Commands
 
@@ -144,6 +144,7 @@ Code: `server/addons.js`, the Add-ons part of `public/app.js`, `test/addons.test
 **What can be reached**
 
 - AI Office listens only on `localhost` and your Tailscale address (followed while it runs); never on your Wi-Fi or the internet. Don't expose it with Tailscale Funnel, tunnels or port forwarding: anyone signed in can run commands on the computer through the agents.
+- Requests must name this computer: `localhost`, `127.0.0.1`, the Tailscale address, this computer's own names or its Tailscale (MagicDNS) names, on AI Office's port. Any other name is refused, so a web page that points its own name at your computer (DNS rebinding) cannot reach AI Office. The app's pages cannot be framed by other sites.
 - Every `/api` call needs the sign-in key or a device key. The exceptions are the sign-in steps themselves (below), `/hello.json` (the computer's name only), `/mcp` (Shared memory, programs on this computer only, below), the app's own static files and signed file links.
 
 **Sign-in key and devices**
@@ -176,13 +177,14 @@ AI Office reads your assistants' files and only writes them when you do somethin
 
 **Shared memory and the model**
 
-- `/mcp` needs no key but answers only programs on this computer: requests from `127.0.0.1` / `::1`, with Host exactly `127.0.0.1:<port>` or `localhost:<port>`, no `Origin` header (so web pages are refused) and a JSON body. Any program on this computer can search your conversation archive through it, as it could read the files directly. Secrets are masked in its answers.
+- `/mcp` needs no key but answers only your own programs on this computer: requests from `127.0.0.1` / `::1`, with Host exactly `127.0.0.1:<port>` or `localhost:<port>`, no `Origin` header (so web pages are refused), a JSON body, and on macOS a program of the user running AI Office (other accounts on the same Mac are refused). Any of your programs can search your conversation archive through it, as it could read the files directly. Secrets are masked in its answers.
 - While Shared memory is on, changed transcripts are copied into the archive every hour and before each search (no model is used). Memory files are rescanned every 10 minutes and when Memory opens (no model, nothing analysed).
 - **Ask** and **Memory Graph** send your notes and conversation excerpts to the model account you use, with secrets masked, only when you press the button.
 
 **Pages, previews and links**
 
-- **Preview panel pages** (mockups under `~/.ai-office/mockups` and pages a session wrote) open from the next port (4321) on the same addresses, so a page runs normally but cannot reach AI Office's data or sign-in key. Only those two kinds of pages are served there. If the port is taken, the panel opens them the old, restricted way.
+- **Preview panel pages** (mockups under `~/.ai-office/mockups` and pages a session wrote) open from the next port (4321) on the same addresses, so a page runs normally but cannot reach AI Office's data or sign-in key. Only those two kinds of pages are served there. A mockup link on AI Office's own port is sent there too; if that port is taken, mockups open sandboxed. Mockups open without signing in only for your own user on this computer; other devices need to be signed in.
+- **Add-on icons** are drawn as images, so an icon in `addon.json` cannot run code; an add-on's page and server code run only after you turn it on.
 - **Dev server previews** (Mac only) open a small proxy on your Tailscale address only, protected by a secret in the link, for 4 hours (opening it again starts a new 4 hours) or until the dev server stops. Anyone with the link can use the whole dev server meanwhile. A dev server that already listens on all addresses is linked directly (it is already reachable on its own). **Stop** on a preview stops that dev server, even one you started in Terminal.
 - **Background** (Mac only) stops only tasks Claude Code started and AI Office's own `com.ocsbase.*` services; never the Claude apps or system processes.
 - **Open** links for session files are signed and expire after 2 hours. They reach the session's folder, or for a file elsewhere its own folder (a file directly in your home folder opens alone), and temporary folders; never hidden files or `~/Library`. Everything except images and PDFs opens in a sandbox, so a file cannot reach the app or its sign-in key.
@@ -194,24 +196,24 @@ AI Office reads your assistants' files and only writes them when you do somethin
 
 ## Usage statistics
 
-AI Office sends anonymous usage counts, and they are **on by default**. Below: how to turn them off, why they are on, and exactly what is sent.
+AI Office can send anonymous usage counts. They are **off unless you turn them on**: the welcome guide on first start asks, and nothing is sent before you say yes. Below: how to change it, why we ask, and exactly what is sent.
 
-### Turn it off
+### Turn it on or off
 
-- **In the app:** **Settings → Privacy & security → Usage statistics**, switch it off.
-- **In Terminal:** `ai-office telemetry off` (also `on`, `status`, and `show` to see what was sent).
-- **So nothing is ever sent, from the first start:** set `AI_OFFICE_TELEMETRY=0` (or `DO_NOT_TRACK=1`) when you install or start AI Office:
+- **In the app:** **Settings → Privacy & security → Usage statistics**.
+- **In Terminal:** `ai-office telemetry on` or `off` (also `status`, and `show` to see what was sent).
+- **So it can never be turned on:** set `AI_OFFICE_TELEMETRY=0` (or `DO_NOT_TRACK=1`) when you install or start AI Office:
   ```bash
   curl -fsSL https://github.com/ozgunakin/ai-office/releases/latest/download/install.sh | AI_OFFICE_TELEMETRY=0 sh
   AI_OFFICE_TELEMETRY=0 ai-office start      # Homebrew
   ```
   While it is set, the switch in Settings stays off and cannot be turned on.
 
-Turning it off stops sending right away and deletes counts not sent yet. It stays off after updates. The welcome guide on first start says that statistics are on and where to turn them off.
+Turning it off stops sending right away and deletes counts not sent yet. Your choice stays the same after updates.
 
-### Why it is on by default
+### Why we ask
 
-AI Office is a small project. Without these numbers there is no way to know which features people use, which ones nobody finds, or which errors happen on other people's computers. Opt-in statistics are turned on by very few people, so they would not answer these questions. Instead, what is sent is kept small and anonymous, you can see every number before and after it goes out, and turning it off takes one click.
+AI Office is a small project. Without these numbers there is no way to know which features people use, which ones nobody finds, or which errors happen on other people's computers. If you turn them on, what is sent is kept small and anonymous, and you can see every number before and after it goes out.
 
 ### What is sent
 

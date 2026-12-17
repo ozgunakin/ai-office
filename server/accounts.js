@@ -1,4 +1,4 @@
-// Model hesapları: varsayılanları bulma, ek hesap klasörleri, giriş akışları, Keychain'deki API anahtarları.
+// Model accounts: finding defaults, extra account folders, sign-in flows, API keys in the Keychain.
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,9 +15,9 @@ const require = createRequire(import.meta.url);
 export const KEYCHAIN_SERVICE = 'ai-office';
 const HOME = os.homedir();
 
-// Codex SDK kendi ikilisini getirir; giriş komutları için aynı ikiliyi kullanıyoruz (npm makineye uygun paketi kurar).
+// The Codex SDK ships its own binary; we use the same binary for sign-in commands (npm installs the right package for the machine).
 export const CODEX_BIN = findCodex(require.resolve);
-// Kimi Code CLI (npm paketi) bu sunucunun node'uyla çalışır: Node 22 ister, launchd'nin PATH'inde node olmayabilir
+// Kimi Code CLI (npm package) runs with this server's node: it needs Node 22, and launchd's PATH may not have node
 export const KIMI_JS = path.join(path.dirname(require.resolve('@moonshot-ai/kimi-code/package.json')), 'dist', 'main.mjs');
 const KIMI_HOME = path.join(HOME, '.kimi-code');
 export const CLAUDE_BIN = findClaude(HOME);
@@ -29,19 +29,19 @@ export const PROVIDERS = {
   kimi: { name: 'Kimi', modes: ['chat', 'agent'] },
 };
 
-// ---------- API anahtarları (Mac'te Keychain, Windows'ta kullanıcıya şifreli dosya; bkz. platform.js) ----------
+// ---------- API keys (Keychain on Mac, a per-user encrypted file on Windows; see platform.js) ----------
 const secret = (accountId) => ({ service: KEYCHAIN_SERVICE, account: accountId, dir: DATA_DIR });
 export const saveKey = (accountId, key) => saveSecret({ ...secret(accountId), value: key });
 export const readKey = (accountId) => readSecret(secret(accountId));
 export const deleteKey = (accountId) => deleteSecret(secret(accountId));
-/** Terminal betiğinde anahtarı ortam değişkenine okuyan satır */
+/** Line in the Terminal script that reads the key into an environment variable */
 export const keyEnvLine = (name, accountId) => secretEnvLine(name, secret(accountId));
 
-// ---------- Oturum ortamı ----------
-/** Bir hesabın alt süreçlerine verilecek ortam değişkenleri (her zaman process.env ile birleştirilir). */
+// ---------- Session environment ----------
+/** Environment variables for an account's child processes (always merged with process.env). */
 export async function envFor(account) {
   const env = { ...process.env };
-  delete env.CLAUDECODE; // ofis bir Claude oturumunun içinden başlatılmış olabilir
+  delete env.CLAUDECODE; // the office may have been started from inside a Claude session
   if (account.provider === 'claude') {
     if (account.auth === 'subscription') {
       if (account.config_dir) env.CLAUDE_CONFIG_DIR = account.config_dir;
@@ -52,12 +52,12 @@ export async function envFor(account) {
     }
   }
   if (account.provider === 'openai' && account.config_dir) env.CODEX_HOME = account.config_dir;
-  // Gemini (şimdilik sadece API anahtarı): anahtar ortamdan; ~/.gemini'deki ayar ve oturum dosyaları ortak
+  // Gemini (API key only for now): key from the environment; settings and session files in ~/.gemini are shared
   if (account.provider === 'gemini') {
     env.GEMINI_API_KEY = await readKey(account.id);
     delete env.GOOGLE_API_KEY;
   }
-  // Kimi: hesap klasörü KIMI_CODE_HOME (varsayılan ~/.kimi-code). API hesabının config.toml'u anahtarı KIMI_API_KEY'den okur
+  // Kimi: account folder is KIMI_CODE_HOME (default ~/.kimi-code). The API account's config.toml reads the key from KIMI_API_KEY
   if (account.provider === 'kimi') {
     if (account.config_dir) env.KIMI_CODE_HOME = account.config_dir; else delete env.KIMI_CODE_HOME;
     if (account.auth === 'api') env.KIMI_API_KEY = await readKey(account.id); else delete env.KIMI_API_KEY;
@@ -65,8 +65,8 @@ export async function envFor(account) {
   return env;
 }
 
-// ---------- Codex kullanım limitleri ----------
-// Codex SDK limitleri iletmiyor; Codex her turda kendi oturum günlüğüne "rate_limits" yazıyor, en sonuncusunu oradan okuyoruz.
+// ---------- Codex usage limits ----------
+// The Codex SDK doesn't pass limits on; Codex writes "rate_limits" to its session log every turn, and we read the latest one from there.
 function newestRollouts(sessionsDir, max = 6) {
   const out = [];
   const desc = (dir) => { try { return fs.readdirSync(dir).sort().reverse(); } catch { return []; } };
@@ -90,16 +90,16 @@ export function readCodexLimits(account) {
         const find = (o) => (o && typeof o === 'object' ? (o.rate_limits || Object.values(o).map(find).find(Boolean)) : null);
         const rl = find(JSON.parse(lines[i]));
         if (!rl?.primary) continue;
-        // Claude'un utilization değeriyle aynı ölçek: 0–1
+        // Same scale as Claude's utilization value: 0–1
         const conv = (w) => (w ? { utilization: (w.used_percent ?? 0) / 100, resetsAt: w.resets_at, windowMinutes: w.window_minutes, at: Date.now() } : null);
         return { five_hour: conv(rl.primary), seven_day: conv(rl.secondary) };
-      } catch { /* bozuk satır */ }
+      } catch { /* broken line */ }
     }
   }
   return null;
 }
 
-/** Codex'in arayüzde gösterdiği modeller (kendi önbelleğinden) ve config.toml'daki varsayılan. */
+/** Models Codex shows in its UI (from its own cache) and the default in config.toml. */
 export function codexModels(account) {
   const home = account.config_dir || path.join(HOME, '.codex');
   let list = [];
@@ -107,13 +107,13 @@ export function codexModels(account) {
     const d = JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'));
     list = (Array.isArray(d) ? d : d.models || []).filter((m) => m.visibility === 'list')
       .map((m) => ({ value: m.slug, label: m.display_name || m.slug, description: m.description || '' }));
-  } catch { /* önbellek yoksa boş */ }
+  } catch { /* empty if there is no cache */ }
   let def = null;
-  try { def = (fs.readFileSync(path.join(home, 'config.toml'), 'utf8').match(/^model\s*=\s*"([^"]+)"/m) || [])[1] || null; } catch { /* yok */ }
+  try { def = (fs.readFileSync(path.join(home, 'config.toml'), 'utf8').match(/^model\s*=\s*"([^"]+)"/m) || [])[1] || null; } catch { /* missing */ }
   return { list, default: def };
 }
 
-// ---------- Durum ----------
+// ---------- Status ----------
 export async function checkStatus(account) {
   try {
     if (account.provider === 'claude' && account.auth === 'subscription') {
@@ -127,7 +127,7 @@ export async function checkStatus(account) {
       return key ? { ok: true, detail: `API key ••••${key.slice(-4)}` } : { ok: false, detail: 'No API key saved' };
     }
     if (account.provider === 'kimi') {
-      // Giriş bilgisi dosyada; planın Kimi Code'u kapsayıp kapsamadığı ancak ilk mesajda anlaşılır
+      // Sign-in info is in a file; whether the plan covers Kimi Code is only known at the first message
       const signedIn = fs.existsSync(path.join(account.config_dir || KIMI_HOME, 'credentials', 'kimi-code.json'));
       return { ok: signedIn, detail: signedIn ? 'Signed in to Kimi Code' : 'Not signed in' };
     }
@@ -143,11 +143,11 @@ export async function checkStatus(account) {
   return { ok: false, detail: 'Not supported yet' };
 }
 
-// ---------- Varsayılan hesaplar ----------
+// ---------- Default accounts ----------
 export async function ensureDefaults() {
   const existing = accountsRepo.list();
-  // Varsayılan Claude hesabı sadece bu Mac'te Claude Code'a giriş yapılmışsa eklenir (yoksa silinemeyen, çalışmayan bir hesap kalıyordu;
-  // yeni oturum da onu seçiyordu). Sonradan `claude` ile giriş yapılırsa bir sonraki açılışta eklenir.
+  // The default Claude account is added only if Claude Code is signed in on this Mac (otherwise a broken account that couldn't be deleted remained;
+  // new sessions picked it too). If you sign in with `claude` later, it is added on the next start.
   if (!existing.some((a) => a.provider === 'claude' && a.is_default)) {
     const st = await checkStatus({ id: 'claude-main', provider: 'claude', auth: 'subscription' });
     if (st.ok) accountsRepo.insert({ id: 'claude-main', provider: 'claude', auth: 'subscription', label: st.org ? `${st.org}` : 'Claude', is_default: true, meta: { email: st.email, plan: st.plan } });
@@ -160,8 +160,8 @@ export async function ensureDefaults() {
   }
 }
 
-// ---------- Hesap ekleme ----------
-/** Anahtarı kaydetmeden önce Google'a sor (model listesi: ücretsiz, model çağrısı değil). */
+// ---------- Adding accounts ----------
+/** Ask Google before saving the key (model list: free, not a model call). */
 async function checkGeminiKey(key) {
   if (!key || /\s/.test(key)) throw new Error('Paste your Gemini API key (from Google AI Studio)');
   let r;
@@ -172,8 +172,8 @@ async function checkGeminiKey(key) {
 }
 
 /**
- * Kimi Platform anahtarını kaydetmeden önce model listesini sor (ücretsiz, model çağrısı değil). Önce platform.kimi.ai, olmazsa platform.kimi.com.
- * Kimi Code'un `/login` → API key akışının yazdığı ayarın aynısı için platform ve modeller döner.
+ * Ask for the model list before saving a Kimi Platform key (free, not a model call). Tries platform.kimi.ai first, then platform.kimi.com.
+ * Returns the platform and models, to write the same config as Kimi Code's `/login` → API key flow.
  */
 const KIMI_PLATFORMS = [
   { id: 'moonshot-ai', baseUrl: 'https://api.moonshot.ai/v1' },
@@ -193,7 +193,7 @@ async function checkKimiKey(key) {
   }
   throw new Error('Kimi did not accept this API key (checked platform.kimi.ai and platform.kimi.com)');
 }
-/** API hesabının config.toml'u: anahtar dosyada değil, ortamdan (api_key_env). */
+/** The API account's config.toml: the key isn't in the file, it comes from the environment (api_key_env). */
 export function kimiApiConfig({ platform, models }) {
   const s = (v) => JSON.stringify(String(v));
   const caps = (m) => ['tool_use', ...(m.supports_reasoning ? ['thinking'] : []), ...(m.supports_image_in ? ['image_in'] : []), ...(m.supports_video_in ? ['video_in'] : [])];
@@ -212,7 +212,7 @@ export async function createAccount({ provider, auth, label, key }) {
   const id = `${provider === 'openai' ? 'chatgpt' : provider}-${crypto.randomBytes(3).toString('hex')}`;
   let config_dir = null;
   if (provider === 'kimi') {
-    // Kimi'de her hesabın kendi klasörü var (giriş bilgisi, ayar, oturumlar); API hesabında ayar anahtarın adını taşır
+    // In Kimi each account has its own folder (sign-in info, config, sessions); for an API account the config holds the key's name
     const checked = auth === 'api' ? await checkKimiKey(key) : null;
     config_dir = path.join(DATA_DIR, 'accounts', id, 'kimi');
     fs.mkdirSync(config_dir, { recursive: true, mode: 0o700 });
@@ -221,14 +221,14 @@ export async function createAccount({ provider, auth, label, key }) {
     config_dir = path.join(DATA_DIR, 'accounts', id, provider === 'claude' ? 'claude' : 'codex');
     fs.mkdirSync(config_dir, { recursive: true, mode: 0o700 });
     if (provider === 'claude') {
-      // Ayarlar, skiller ve CLAUDE.md her hesapta aynı olsun
+      // Settings, skills and CLAUDE.md are the same in every account
       for (const name of LINKED) {
         const src = path.join(HOME, '.claude', name);
-        if (fs.existsSync(src)) try { (fs.statSync(src).isDirectory() ? linkDir : linkFile)(src, path.join(config_dir, name)); } catch { /* zaten var */ }
+        if (fs.existsSync(src)) try { (fs.statSync(src).isDirectory() ? linkDir : linkFile)(src, path.join(config_dir, name)); } catch { /* already exists */ }
       }
     } else {
       const src = path.join(HOME, '.codex', 'config.toml');
-      if (fs.existsSync(src)) try { fs.copyFileSync(src, path.join(config_dir, 'config.toml')); } catch { /* yok */ }
+      if (fs.existsSync(src)) try { fs.copyFileSync(src, path.join(config_dir, 'config.toml')); } catch { /* missing */ }
     }
   }
   if (auth === 'api') {
@@ -249,11 +249,11 @@ export async function removeAccount(account) {
   accountsRepo.remove(account.id);
 }
 
-// ---------- Giriş (tarayıcıda açılır) ----------
+// ---------- Sign-in (opens in the browser) ----------
 const logins = new Map(); // accountId -> { proc, output, started }
 
 const q = (s) => `"${String(s).replace(/(["\\])/g, '\\$1')}"`;
-/** Terminal'de aynı girişi yapan komut (Windows'ta PowerShell biçiminde) */
+/** Command that does the same sign-in in Terminal (PowerShell syntax on Windows) */
 export function loginCommand(account) {
   if (IS_WIN) {
     const ps = (v) => `'${String(v).replace(/'/g, "''")}'`;
@@ -268,7 +268,7 @@ export function loginCommand(account) {
   return '';
 }
 
-/** Bu Mac'te giriş akışını başlatır; tarayıcı açılır, kullanıcı girişi orada tamamlar. */
+/** Starts the sign-in flow on this Mac; a browser opens and the user finishes signing in there. */
 export async function startLogin(account) {
   if (account.auth !== 'subscription' || !account.config_dir) throw new Error('This account does not need a sign-in');
   const prev = logins.get(account.id);
@@ -289,7 +289,7 @@ export async function startLogin(account) {
 export function loginState(account) {
   const s = logins.get(account.id);
   if (!s) return null;
-  // Tarayıcıda açılamazsa kullanıcı adresi elle açabilsin
+  // If the browser can't be opened, let the user open the URL by hand
   const url = (s.output.match(/https:\/\/\S+/) || [])[0] || null;
   return { running: s.proc.exitCode === null, exitCode: s.proc.exitCode, url };
 }

@@ -1,10 +1,10 @@
-// Telefon genişliğinde (375px) her sayfada yatay taşmaları ölçer. Kullanım: node tools/mobile-overflow.mjs
+// Measures horizontal overflow on every page at phone width (375px). Usage: node tools/mobile-overflow.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const BASE = process.env.AI_OFFICE_URL || 'http://127.0.0.1:4320'; // başka bir sunucuyu denemek için: AI_OFFICE_URL + AI_OFFICE_HOME
+const BASE = process.env.AI_OFFICE_URL || 'http://127.0.0.1:4320'; // to test another server: AI_OFFICE_URL + AI_OFFICE_HOME
 const TOKEN = fs.readFileSync(path.join(process.env.AI_OFFICE_HOME || path.join(os.homedir(), '.ai-office'), 'token'), 'utf8').trim();
 const PORT = 9333;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-mobile-'));
@@ -16,7 +16,7 @@ async function main() {
   let target;
   for (let i = 0; i < 40 && !target; i++) {
     await sleep(250);
-    try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* bekle */ }
+    try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* wait */ }
   }
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
@@ -33,7 +33,7 @@ async function main() {
 
   const sessions = await (await fetch(`${BASE}/api/sessions`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json();
   const projects = (await (await fetch(`${BASE}/api/overview`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).projects;
-  // Office'in iki görünümü (By project / By session), açık proje kartı (eski #project-<id> adresiyle), diğer sayfalar ve sohbetler
+  // Office's two views (By project / By session), an open project card (via the old #project-<id> address), other pages and chats
   const view = (v) => `localStorage.setItem('aio-office-view', '${v}');`;
   const routes = [
     { name: 'office · by project', hash: 'office', prep: view('project') },
@@ -47,10 +47,10 @@ async function main() {
     { name: 'settings', hash: 'settings' },
     { name: 'settings · security', hash: 'connections', after: "document.querySelector('[data-ctab=security]').click()" },
     { name: 'guide', hash: 'guide' },
-    // En son 6 oturum (kimin kurulumu olursa olsun çalışır)
+    // The latest 6 sessions (works on anyone's install)
     ...sessions.filter((x) => !x.archived).slice(0, 6).map((x) => ({ name: x.title.slice(0, 30), hash: `session-${x.id}` })),
   ].filter(Boolean);
-  const SHOTS = process.env.SHOTS; // ekran görüntüsü klasörü (isteğe bağlı)
+  const SHOTS = process.env.SHOTS; // screenshot folder (optional)
 
   const MEASURE = `(() => {
     const vw = document.documentElement.clientWidth;
@@ -85,7 +85,7 @@ async function main() {
     console.log(`${bad ? '✗' : '✓'} ${r.name.slice(0, 30).padEnd(30)} swipe moved page/view/chat: ${m.swipe}   overflowing elements: ${m.offCount}`);
     for (const o of m.off) console.log(`     → ${o.el}  right=${o.right}  "${o.text}"`);
   }
-  // Yeni oturum penceresi
+  // New session dialog
   await evaluate(`localStorage.setItem('aio-office-view', 'project'); location.hash = '#office'; location.reload()`); await sleep(2000);
   await evaluate(`document.querySelector('[data-act="new-task"]').click()`); await sleep(1500);
   const m = await evaluate(MEASURE);
@@ -93,4 +93,4 @@ async function main() {
   for (const o of m.off) console.log(`     → ${o.el}  right=${o.right}  "${o.text}"`);
   ws.close();
 }
-main().catch((e) => console.error(e)).finally(async () => { chrome.kill(); await sleep(800); try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* geçici klasör */ } });
+main().catch((e) => console.error(e)).finally(async () => { chrome.kill(); await sleep(800); try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* temp folder */ } });

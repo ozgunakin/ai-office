@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Organize: sadece projesiz oturumlar taşınır, klasör istenmedikçe yazılmaz, Undo sadece Organize'ın yaptığını geri alır
+// Organize: only sessions without a project are moved, folders are not written unless asked, Undo reverts only what Organize did
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-organize-test-')));
 process.env.HOME = path.join(root, 'home');
-process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
+process.env.USERPROFILE = process.env.HOME; // on Windows os.homedir() reads from here
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 const { db, projectsRepo, sessionsRepo } = await import('../server/db.js');
 const { applyProjects, undoProjects } = await import('../server/organize.js');
@@ -30,7 +30,7 @@ test('apply files only unfiled sessions and keeps the folder empty unless asked'
   assert.equal(sessionsRepo.get('s1').project_id, p.id);
   assert.equal(sessionsRepo.get('s3').project_id, 'p-old');
 
-  // Kullanıcı sonradan s2'yi elle başka projeye taşıdı: Undo ona dokunmaz; yeni proje boş kaldığı için silinir
+  // The user later moved s2 to another project by hand: Undo does not touch it; the new project is deleted since it is left empty
   sessionsRepo.setFlags('s2', { project_id: 'p-old' });
   const u = undoProjects(r.undo);
   assert.deepEqual(u, { restored: 2, removed: 1 });
@@ -58,10 +58,10 @@ test('undo removes a project it created when it is empty again', () => {
   assert.equal(projectsRepo.get(p.id), null);
 });
 
-// Klasör tahmini: oturumların açıldığı yer; ev klasörü, geçici klasörler proje klasörü olmaz
+// Folder guess: where the sessions were opened; the home folder and temp folders never become a project folder
 const { guessFolder, folderGroups } = await import('../server/organize.js');
 const H = os.homedir();
-const J = (...p) => path.join(H, ...p); // bu sistemin ayırıcısıyla (Windows'ta \)
+const J = (...p) => path.join(H, ...p); // with this system's separator (\ on Windows)
 test('guessFolder picks the folder most sessions ran in', () => {
   assert.deepEqual(guessFolder([J('w', 'app'), J('w', 'app'), J('w', 'app'), J('w', 'other')]), { path: J('w', 'app'), n: 3, total: 4 });
 });
@@ -94,7 +94,7 @@ test('a folder that holds other candidate folders is not ticked by default', () 
   assert.equal(r.folders.find((f) => f.name === 'alpha').suggested, true);
 });
 
-// Hoş geldin → Home folder önerisi: /Users, uygulama klasörleri ve tek bir proje önerilmez
+// Welcome → Home folder suggestion: /Users, app folders and a single project are not suggested
 const { suggestHomeFolder } = await import('../server/organize.js');
 const none = () => false;
 test('suggestHomeFolder picks the folder holding the most project folders', () => {
@@ -102,12 +102,12 @@ test('suggestHomeFolder picks the folder holding the most project folders', () =
   assert.deepEqual(suggestHomeFolder(cwds, none), { path: J('work'), why: 'sessions', count: 3 });
 });
 test('suggestHomeFolder never suggests the parent of the home folder, app or hidden folders', () => {
-  // Oturumlar doğrudan ~'de: eskiden /Users önerilirdi
+  // Sessions directly in ~: /Users used to be suggested
   assert.equal(suggestHomeFolder([H, H, H, path.dirname(H)], none), null);
-  // Codex uygulamasının günlük klasörleri, Conductor, gizli ve sistem klasörleri
+  // Codex app's daily folders, Conductor, hidden and system folders
   assert.equal(suggestHomeFolder([J('Documents', 'Codex', '2026-12-01', 'a'), J('Documents', 'Codex', '2026-12-02', 'b'), J('conductor', 'workspaces', 'r', 'x'), J('conductor', 'workspaces', 'r', 'y'),
     J('.claude', 'a', 'b'), J('.claude', 'c', 'd'), J('Library', 'App', 'a'), J('Library', 'App', 'b')], none), null);
-  // Masaüstü kökü ev klasörü olmaz; altındaki bir klasör olabilir
+  // The Desktop root cannot be the home folder; a folder under it can
   assert.equal(suggestHomeFolder([J('Desktop', 'a'), J('Desktop', 'b')], none), null);
   assert.equal(suggestHomeFolder([J('Desktop', 'projects', 'a'), J('Desktop', 'projects', 'b')], none).path, J('Desktop', 'projects'));
 });
@@ -115,7 +115,7 @@ test('suggestHomeFolder skips a git repo (it is a project) and a lone folder wit
   const git = (p) => p === J('app', '.git');
   assert.equal(suggestHomeFolder([J('app', 'src'), J('app', 'test')], git), null);
   assert.equal(suggestHomeFolder([J('stuff', 'one'), J('stuff', 'one')], none), null);
-  assert.equal(suggestHomeFolder([J('code', 'one')], none).path, J('code')); // bilinen ad: tek projeyle de olur
+  assert.equal(suggestHomeFolder([J('code', 'one')], none).path, J('code')); // known name: works with a single project too
 });
 test('suggestHomeFolder falls back to a known folder that exists', () => {
   const has = (p) => p === J('Developer');

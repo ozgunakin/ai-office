@@ -1,5 +1,5 @@
-// Hafıza dosyaları listesi: araçların okuduğu Markdown dosyaları (CLAUDE.md, AGENTS.md, Claude Code hafızası, eklenen kaynaklar).
-// Sadece okunur: tarama içeriği aramak için AI Office'in veritabanına kopyalar, dosyalara yazmaz, model çağırmaz.
+// Memory file list: Markdown files the tools read (CLAUDE.md, AGENTS.md, Claude Code memory, added sources).
+// Read-only: the scan copies content into AI Office's database for search; never writes to files, never calls a model.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +17,7 @@ export const libraryJob = { running: false, phase: '', added: 0, changed: 0, err
 let controller = null;
 const rows = () => db.prepare('SELECT * FROM library_files ORDER BY mtime DESC').all();
 const get = (id) => db.prepare('SELECT * FROM library_files WHERE id=?').get(id);
-// Dosyanın projesi: bulunduğu yer (projelerin yerleri ve kök klasör; oturumlarla aynı kural, places.js) > taramadaki tahmin.
+// A file's project: where it lives (project places and root folder; same rule as sessions, places.js) > the guess from the scan.
 let rulesCache = { at: 0, ctx: null };
 const rules = () => { if (Date.now() - rulesCache.at > 2000) rulesCache = { at: Date.now(), ctx: rulesContext() }; return rulesCache.ctx; };
 const validScope = (s) => ['general', 'unassigned'].includes(s) || !!projectsRepo.get(s);
@@ -59,11 +59,11 @@ export async function scanLibrary(discover = discoverMemoryFiles) {
         .run(f.id, f.file, f.name, f.scope, JSON.stringify(f.sources), content, hash, f.mtime);
     } catch (e) { libraryJob.errors.push(`${f.path}: ${e.message}`); if (get(f.id)) db.prepare('UPDATE library_files SET missing=1,error=? WHERE id=?').run('Source could not be read; cached copy only', f.id); }
   }
-  // Yarım kalan tarama ilgisiz dosyaları "kayıp" göstermesin
+  // An unfinished scan should not show unrelated files as "missing"
   if (!result.errors.length) for (const r of rows()) if (!seen.has(r.id)) db.prepare('UPDATE library_files SET missing=1 WHERE id=?').run(r.id);
   settingsRepo.set('library_refreshed', String(Date.now()));
 }
-/** Dosyaları tara (ücretsiz, model yok). quiet: arka plan taraması; başka tarama sürüyorsa sessizce vazgeçer. */
+/** Scan files (free, no model). quiet: background scan; quietly gives up if another scan is running. */
 export function startLibraryRefresh({ quiet = false } = {}) {
   if (libraryJob.running) { if (quiet) return libraryJob; throw new Error('A scan is already running'); }
   controller = new AbortController();

@@ -16,7 +16,7 @@ class FakeRpc {
     this.calls.push({ method, params, timeout });
     if (method === 'session/new') return { sessionId: `sid-${crypto.randomUUID()}`, models: MODELS };
     if (method === 'session/load') {
-      // geçmişin yeniden yollanması: tur dışında, sohbete yazılmamalı
+      // resent history: outside a turn, must not be written to the chat
       this.update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old reply' } });
       return { models: MODELS };
     }

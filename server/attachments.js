@@ -1,8 +1,8 @@
-// Mesaja eklenen dosyalar (resim, PDF). Tarayıcı önce dosyayı yükler (`POST /api/uploads`), mesajla birlikte id'leri gönderir.
-// Dosyalar ~/.ai-office/uploads/<id>/ altında durur; kullanıcının klasörlerine yazılmaz. Sohbette tekrar görünmeleri için silinmez,
-// sadece hiç gönderilmeyen yüklemeler bir gün sonra temizlenir.
-// Sağlayıcıya iletme: resim her sağlayıcıda doğrudan; PDF Claude ve Gemini'de doğrudan, Codex ve Kimi'de PDF'in metni
-// (macOS'un PDFKit'i, ek kurulum yok). Taranmış PDF'te metin yoksa bu söylenir.
+// Files attached to a message (image, PDF). The browser uploads the file first (`POST /api/uploads`) and sends the ids with the message.
+// Files live under ~/.ai-office/uploads/<id>/; nothing is written to the user's folders. They aren't deleted so they show up again in the chat;
+// only uploads that were never sent are cleaned up after a day.
+// Passing to the provider: images go directly to every provider; PDFs directly to Claude and Gemini, as text to Codex and Kimi
+// (macOS PDFKit, nothing extra to install). If a scanned PDF has no text, the user is told.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,14 +16,14 @@ const execFileP = promisify(execFile);
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true, mode: 0o700 });
 
-export const MAX_UPLOAD = 20 * 1024 * 1024; // tek dosya
-export const MAX_FILES = 10; // tek mesaj
-const MAX_PDF_TEXT = 150_000; // metin olarak giden PDF'in üst sınırı (karakter)
-const CLAUDE_PDF_PAGES = 100; // Claude daha uzun PDF'i doğrudan almıyor: metni gider
+export const MAX_UPLOAD = 20 * 1024 * 1024; // single file
+export const MAX_FILES = 10; // single message
+const MAX_PDF_TEXT = 150_000; // max size of a PDF sent as text (characters)
+const CLAUDE_PDF_PAGES = 100; // Claude doesn't take longer PDFs directly: the text is sent
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-/** Türü dosyanın ilk baytlarından (uzantıya ya da tarayıcının söylediğine güvenmeden) */
+/** Type from the file's first bytes (without trusting the extension or what the browser says) */
 function sniff(buf) {
   const b = (i) => buf[i];
   if (b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47) return 'image/png';
@@ -35,7 +35,7 @@ function sniff(buf) {
 }
 const EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'application/pdf': '.pdf' };
 
-/** Görünen ad: yol ve kontrol karakterleri yok, uzantı türe uygun */
+/** Display name: no path or control characters, extension matches the type */
 function cleanName(name, mime) {
   let n = String(name || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f"<>]/g, '').trim().slice(0, 120);
   if (!n || n.startsWith('.')) n = `file${n}`;
@@ -69,7 +69,7 @@ export function getUpload(id) {
 }
 const publicMeta = (m) => ({ id: m.id, name: m.name, mime: m.mime, size: m.size });
 
-/** Mesajın ekleri: id listesini doğrula, kullanıldı işaretle; olayda saklanacak kısa bilgi döner */
+/** A message's attachments: validate the id list, mark as used; returns short info to store in the event */
 export function takeUploads(ids) {
   const list = [].concat(ids || []);
   if (list.length > MAX_FILES) throw fail(400, `Up to ${MAX_FILES} files per message`);
@@ -81,7 +81,7 @@ export function takeUploads(ids) {
   });
 }
 
-/** Gönderilmeden kaldırılan yükleme (gönderilmiş dosya sohbette göründüğü için silinmez) */
+/** Upload removed before sending (sent files aren't deleted since they show in the chat) */
 export function dropUpload(id) {
   const u = getUpload(id);
   if (!u || u.used) return false;
@@ -89,7 +89,7 @@ export function dropUpload(id) {
   return true;
 }
 
-/** Hiç gönderilmemiş, bir günden eski yüklemeler */
+/** Uploads never sent and older than a day */
 export function cleanupUploads(maxAge = 24 * 3600 * 1000) {
   let n = 0;
   for (const id of fs.readdirSync(UPLOAD_DIR)) {
@@ -99,7 +99,7 @@ export function cleanupUploads(maxAge = 24 * 3600 * 1000) {
   return n;
 }
 
-// PDF'in sayfa sayısı ve metni: macOS PDFKit (JXA). Sonuç yüklemenin klasöründe saklanır.
+// PDF page count and text: macOS PDFKit (JXA). The result is stored in the upload's folder.
 const PDF_JXA = `ObjC.import('Quartz');
 function run(argv) {
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
@@ -109,9 +109,9 @@ function run(argv) {
 }`;
 export async function pdfInfo(u) {
   const cache = path.join(path.dirname(u.path), 'text.json');
-  try { return JSON.parse(fs.readFileSync(cache, 'utf8')); } catch { /* ilk kez */ }
+  try { return JSON.parse(fs.readFileSync(cache, 'utf8')); } catch { /* first time */ }
   let info;
-  // Metni macOS'un PDF okuyucusu çıkarıyor (osascript); Windows'ta henüz yok
+  // Text is extracted by macOS's PDF reader (osascript); not available on Windows yet
   if (IS_WIN) return { error: 'unsupported' };
   try {
     const { stdout } = await execFileP('osascript', ['-l', 'JavaScript', '-e', PDF_JXA, u.path], { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
@@ -121,7 +121,7 @@ export async function pdfInfo(u) {
   return info;
 }
 
-/** PDF'in metni, modele gidecek biçimde (ve metin yoksa kullanıcıya gösterilecek not) */
+/** The PDF's text, formatted for the model (and a note for the user if there is no text) */
 async function pdfAsText(u) {
   const info = await pdfInfo(u);
   const pages = info.pages ? ` pages="${info.pages}"` : '';
@@ -144,12 +144,12 @@ async function pdfAsText(u) {
 }
 
 /**
- * Eklerin sağlayıcıya gidecek hali (sırayla):
+ * Attachments as sent to the provider (in order):
  *   { type: 'image', name, mime, path, data }  — data base64
- *   { type: 'pdf', name, path, data, pages }   — sağlayıcı PDF'i doğrudan okuyorsa
- *   { type: 'text', name, text }               — PDF'in metni
- * `pdf: 'native' | 'text'`, `maxPdfPages`: bu sayfadan uzun PDF metin olarak gider.
- * `notes`: kullanıcıya gösterilecek uyarılar (ör. taranmış PDF).
+ *   { type: 'pdf', name, path, data, pages }   — if the provider reads PDFs directly
+ *   { type: 'text', name, text }               — the PDF's text
+ * `pdf: 'native' | 'text'`, `maxPdfPages`: PDFs longer than this go as text.
+ * `notes`: warnings to show the user (e.g. scanned PDF).
  */
 export async function prepareAttachments(atts, { pdf = 'native', maxPdfPages = Infinity } = {}) {
   const parts = []; const notes = [];

@@ -1,4 +1,4 @@
-// "New reply": durum değişikliği (boşta kapanma, yeniden başlatma) updated_at'i ileri almamalı; cevap almalı
+// "New reply": a status change (idle close, restart) must not advance updated_at; a reply must
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,4 +1,4 @@
-// Tur anlık görüntüleri, Diff & review ve Rewind: çalışma ağacına/indekse/branch'e dokunmadan anlık görüntü, tur diff'i, dosya geri alma + Undo
+// Turn snapshots, Diff & review and Rewind: snapshot without touching the working tree/index/branch, turn diff, file revert + Undo
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -22,7 +22,7 @@ const r = (f) => fs.readFileSync(path.join(repo, f), 'utf8');
 g('init', '-q', '-b', 'main');
 w('a.txt', 'one\ntwo\nthree\n'); w('.gitignore', 'ignored.log\n');
 g('add', '-A'); g('commit', '-q', '-m', 'init');
-w('untracked.txt', 'u1\n'); // izlenmeyen dosya da anlık görüntüde
+w('untracked.txt', 'u1\n'); // untracked file is in the snapshot too
 w('ignored.log', 'secret\n');
 
 accountsRepo.insert({ id: 'acc', provider: 'claude', auth: 'subscription', label: 'Test' });
@@ -34,7 +34,7 @@ test('a snapshot leaves the index, HEAD and status untouched', async () => {
   const before = { status: g('status', '--porcelain'), head: g('rev-parse', 'HEAD'), idx: fs.readFileSync(path.join(repo, '.git', 'index')) };
   const seq = l.userMessage('first');
   await new Promise((res) => setTimeout(res, 50));
-  await ch.resolveRange(s.id); // bekleyen anlık görüntüyü bekler
+  await ch.resolveRange(s.id); // waits for the pending snapshot
   l.setStatus('idle');
   const snap = ch.snapsRepo.get(s.id, seq);
   assert.ok(snap.tree, 'tree recorded');
@@ -69,7 +69,7 @@ test('discard restores a file from the turn start, undo brings it back', async (
   assert.equal(r('a.txt'), 'one\nTWO\nthree\n');
   ch.undoRestore(res.undo);
   assert.equal(r('a.txt'), 'one\nTWO\nthree\nfour\n');
-  // Undo sonrası dosya yine değişirse ikinci Undo reddedilir
+  // If the file changes again after Undo, a second Undo is rejected
   const res2 = await ch.discardFile(sessionsRepo.get(s.id), { path: 'a.txt', scope: 'turn' });
   w('a.txt', 'edited later\n');
   assert.throws(() => ch.undoRestore(res2.undo), /Changed again/);
@@ -124,5 +124,5 @@ test('folders outside a repository are skipped without error', async () => {
   l2.close(); fs.rmSync(plain, { recursive: true, force: true });
 });
 
-// Windows açık veritabanını silmediği için önce oturum, sonra veritabanı kapanır, sonra klasörler silinir
+// Windows does not delete an open database, so close the session first, then the database, then remove the folders
 test.after(() => { l.close(); db.close(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true }); });

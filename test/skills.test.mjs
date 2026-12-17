@@ -1,4 +1,4 @@
-// Skills: araçların kendi klasörlerinden okunur (sahte HOME), aynı skill araçlarda tek satır, çağrı sözdizimi, açma (bağlantı) / kapama + Undo, kullanım sayısı
+// Skills: read from the tools' own folders (fake HOME), the same skill is one row across tools, call syntax, enable (link) / disable + Undo, usage count
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ skill(path.join(gemini, 'skills', 'g-notes'), 'g-notes', 'Gemini notes');
 skill(path.join(claude, 'plugins', 'synced', 'org1', 'design', 'skills', 'ux-copy'), 'ux-copy', 'Write UX copy');
 skill(path.join(proj, '.claude', 'skills', 'etl-fix'), 'etl-fix', '>\n  Read the failed log\n  and propose a fix\n');
 fs.writeFileSync(path.join(proj, '.claude', 'skills', 'etl-fix', 'notes.md'), 'extra');
-fs.mkdirSync(path.join(claude, 'skills', 'not-a-skill'), { recursive: true }); // SKILL.md yok: sayılmaz
+fs.mkdirSync(path.join(claude, 'skills', 'not-a-skill'), { recursive: true }); // no SKILL.md: not counted
 const opts = { home: HOME, claudeDirs: [claude], codexDirs: [codex], geminiDirs: [gemini], kimiDirs: [kimi], projects: [{ id: 'p1', name: 'App', folders: [proj] }] };
 const homes = { claude: path.join(claude, 'skills'), openai: path.join(codex, 'skills'), gemini: path.join(gemini, 'skills'), kimi: path.join(kimi, 'skills') };
 
@@ -36,7 +36,7 @@ test('lists every source; same skill in several tools is one row', () => {
   const by = Object.fromEntries(items.map((i) => [i.qname, i]));
   assert.deepEqual(Object.keys(by).sort(), ['anthropic-skills:chrome-browser', 'anthropic-skills:pdf', 'design:ux-copy', 'etl-fix', 'g-notes', 'imagegen', 'insights-usage', 'release-notes']);
   assert.deepEqual(by['insights-usage'].tools, ['claude', 'openai']);
-  assert.deepEqual([by['insights-usage'].avail.claude.kind, by['insights-usage'].avail.openai.kind], ['original', 'same']); // aynı içerik
+  assert.deepEqual([by['insights-usage'].avail.claude.kind, by['insights-usage'].avail.openai.kind], ['original', 'same']); // same content
   assert.deepEqual([by['insights-usage'].avail.claude.call, by['insights-usage'].avail.openai.call], ['/insights-usage', '$insights-usage']);
   assert.equal(by['design:ux-copy'].avail.claude.call, '/design:ux-copy');
   assert.deepEqual(by['g-notes'].tools, ['gemini']);
@@ -65,37 +65,37 @@ test('turning a tool on links the original (no copy); off removes the link, an o
   let items = listSkills(opts);
   const pdf = items.find((i) => i.name === 'pdf');
   assert.equal(enableTarget(pdf, 'openai', { home: HOME, homes }), path.join(codex, 'skills', 'pdf'));
-  assert.equal(enableTarget(pdf, 'claude', { home: HOME, homes }), null); // asıl orada
+  assert.equal(enableTarget(pdf, 'claude', { home: HOME, homes }), null); // original is there
   assert.equal(enableTarget(items.find((i) => i.name === 'etl-fix'), 'openai', { home: HOME, homes }), path.join(proj, '.agents', 'skills', 'etl-fix'));
   const r = enableSkill(pdf, 'openai', { home: HOME, homes });
   assert.equal(fs.realpathSync(r.to), fs.realpathSync(pdf.origin.dir));
   items = listSkills(opts);
   const pdf2 = items.find((i) => i.name === 'pdf');
-  assert.equal(items.filter((i) => i.name === 'pdf').length, 1); // bağlantı asılın satırına katıldı
+  assert.equal(items.filter((i) => i.name === 'pdf').length, 1); // the link joined the original's row
   assert.deepEqual([pdf2.avail.openai.kind, pdf2.avail.openai.call], ['same', '$pdf']);
   assert.throws(() => enableSkill(pdf2, 'openai', { home: HOME, homes }), /Already there/);
   assert.throws(() => disableSkill(pdf2, 'claude', { home: HOME }), /comes from/);
   disableSkill(pdf2, 'openai', { home: HOME });
   assert.equal(fs.existsSync(r.to), false);
-  assert.ok(fs.existsSync(path.join(pdf.origin.dir, 'SKILL.md'))); // asıl yerinde
-  // Proje: açarken açılan boş klasörler kapatınca gider
+  assert.ok(fs.existsSync(path.join(pdf.origin.dir, 'SKILL.md'))); // original still in place
+  // Project: empty folders created when enabling go away when disabling
   const etl = items.find((i) => i.name === 'etl-fix');
   enableSkill(etl, 'openai', { home: HOME, homes });
   disableSkill(listSkills(opts).find((i) => i.name === 'etl-fix'), 'openai', { home: HOME });
   assert.equal(fs.existsSync(path.join(proj, '.agents')), false);
-  // Aracın kendi sürümü (içeriği farklı, bağlantı değil): "own"; kapatınca Çöp'e, Undo geri
+  // The tool's own version (different content, not a link): "own"; disabling moves it to the Trash, Undo brings it back
   skill(path.join(codex, 'skills', 'chrome-browser'), 'chrome-browser', 'Drive the browser with Codex tools');
   items = listSkills(opts);
   const cb = items.find((i) => i.name === 'chrome-browser');
   assert.equal(items.filter((i) => i.name === 'chrome-browser').length, 1);
   assert.equal(cb.avail.openai.kind, 'own');
   const off = disableSkill(cb, 'openai', { home: HOME });
-  assert.ok(off.trashed.startsWith(trashDir(HOME))); // Mac'te Çöp, Windows'ta AI Office'in çöp klasörü
+  assert.ok(off.trashed.startsWith(trashDir(HOME))); // The Trash on Mac, AI Office's trash folder on Windows
   assert.equal(fs.existsSync(path.join(codex, 'skills', 'chrome-browser')), false);
   restoreSkill(off.trashed);
   assert.ok(fs.existsSync(path.join(codex, 'skills', 'chrome-browser', 'SKILL.md')));
   assert.throws(() => restoreSkill(off.trashed), /Only a skill/);
-  // Kendi ~/.claude/skills/pdf'in claude.ai'nin pdf'iyle aynı araçta: ayrı skill kalır
+  // Your own ~/.claude/skills/pdf in the same tool as claude.ai's pdf: stays a separate skill
   skill(path.join(claude, 'skills', 'pdf'), 'pdf', 'My own pdf');
   assert.equal(listSkills(opts).filter((i) => i.name === 'pdf').length, 2);
   fs.rmSync(path.join(claude, 'skills', 'pdf'), { recursive: true });
@@ -107,7 +107,7 @@ test('shared folder (~/.agents/skills): ChatGPT, Gemini and Kimi all see it, the
   const it = listSkills(opts).find((i) => i.name === 'shared-one');
   assert.deepEqual(it.tools, ['openai', 'gemini', 'kimi']);
   assert.deepEqual([it.avail.openai.kind, it.avail.gemini.kind, it.avail.kimi.call], ['original', 'same', '/skill:shared-one']);
-  assert.throws(() => disableSkill(it, 'gemini', { home: HOME }), /all read/); // ortak asıl tek araç için silinmez
+  assert.throws(() => disableSkill(it, 'gemini', { home: HOME }), /all read/); // a shared original is not deleted for a single tool
   assert.ok(fs.existsSync(path.join(HOME, '.agents', 'skills', 'shared-one', 'SKILL.md')));
   fs.rmSync(path.join(HOME, '.agents'), { recursive: true });
   assert.deepEqual(toolOnly('Take a screenshot with computer use', 'claude'), ['computer use']);
@@ -122,12 +122,12 @@ test('adding skills from a folder: one skill or a folder of skills; copy into a 
   const pdir = path.join(proj, '.claude', 'skills');
   const r = importSkill(ext, pdir, { home: HOME });
   assert.deepEqual(r.added.map((x) => x.to), [path.join(pdir, 'weekly-report')]);
-  assert.equal(fs.lstatSync(r.added[0].to).isSymbolicLink(), false); // projeye kopya
+  assert.equal(fs.lstatSync(r.added[0].to).isSymbolicLink(), false); // copy into project
   assert.equal(fs.existsSync(path.join(r.added[0].to, '.git')), false);
   assert.equal(listSkills(opts).find((i) => i.name === 'weekly-report').scope, 'p1');
   assert.throws(() => importSkill(ext, pdir, { home: HOME }), /already there/);
   assert.throws(() => importSkill(path.join(HOME, 'work'), pdir, { home: HOME }), /No skill there/);
-  // Bir klasör dolusu skill, kütüphaneye bağlantı
+  // A folder full of skills, linked into the library
   const lib = path.join(HOME, 'repos', 'team-skills');
   skill(path.join(lib, 'a-skill'), 'a-skill', 'A'); skill(path.join(lib, 'b-skill'), 'b-skill', 'B');
   const r2 = importSkill(lib, path.join(claude, 'skills'), { home: HOME, link: true });
@@ -158,7 +158,7 @@ test('usage: Claude Skill tool and /command; Codex only tool calls that read SKI
   fs.mkdirSync(path.join(codex, 'sessions', '2026'), { recursive: true });
   fs.writeFileSync(path.join(codex, 'sessions', '2026', 'r.jsonl'), cx);
   const u = await skillUsage({ claudeDirs: [claude, claude], codexDirs: [codex], now });
-  assert.equal(u.claude['design:ux-copy'].n, 1); // aynı klasör iki kez verilse de bir kez sayılır
+  assert.equal(u.claude['design:ux-copy'].n, 1); // the same folder given twice is counted once
   assert.equal(u.claude['insights-usage'].n, 1);
   assert.equal(u.openai['release-notes'].n, 1);
 });

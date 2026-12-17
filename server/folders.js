@@ -1,6 +1,6 @@
-// Klasör seçici ("Browse…"): tarayıcının kendi klasör penceresi tam yolu vermiyor, o yüzden klasörleri sunucu listeler.
-// Sadece klasör adları okunur (dosya içeriği yok). Yeni klasör sadece ev klasörünün içinde açılır.
-// "Choose on Mac": macOS'un kendi klasör penceresi (osascript choose folder); sadece Mac'in kendisinden gelen istekte.
+// Folder picker ("Browse…"): the browser's own folder dialog doesn't give the full path, so the server lists folders.
+// Only folder names are read (no file contents). New folders can only be created inside the home folder.
+// "Choose on Mac": macOS's own folder dialog (osascript choose folder); only for requests from the Mac itself.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,12 +8,12 @@ import path from 'node:path';
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-// Ev klasöründe gizlenenler (gizli klasörler gibi "Show hidden" ile görünür)
+// Hidden in the home folder (shown with "Show hidden", like hidden folders)
 const HOME_NOISE = new Set(['Library']);
 const NOISE = new Set(['node_modules']);
 const LIMIT = 1000;
 
-/** Klasörün alt klasörleri, ada göre (Türkçe sıralama, büyük/küçük harf duyarsız) */
+/** The folder's subfolders, by name (Turkish collation, case-insensitive) */
 export function listFolders(dir, { hidden = false, home = os.homedir() } = {}) {
   let st; try { st = fs.statSync(dir); } catch { throw err(404, `Folder not found: ${dir}`); }
   if (!st.isDirectory()) throw err(400, `Not a folder: ${dir}`);
@@ -26,7 +26,7 @@ export function listFolders(dir, { hidden = false, home = os.homedir() } = {}) {
   return { path: dir, parent: dir === path.dirname(dir) ? null : path.dirname(dir), crumbs: crumbs(dir, home), dirs: dirs.slice(0, LIMIT), more: Math.max(0, dirs.length - LIMIT) };
 }
 
-/** Yolun tıklanabilir parçaları: ev klasörünün içindeyse ~'dan, değilse kökten (/ ya da C:\). Ayırıcı arayüzde gösterilir. */
+/** Clickable parts of the path: from ~ if inside the home folder, otherwise from the root (/ or C:\). The separator is shown in the UI. */
 export function crumbs(dir, home = os.homedir(), P = path) {
   const inHome = dir === home || dir.startsWith(home + P.sep);
   const root = inHome ? home : P.parse(dir).root;
@@ -36,7 +36,7 @@ export function crumbs(dir, home = os.homedir(), P = path) {
   return out;
 }
 
-/** Yeni klasör (tek seviye, ev klasörünün içinde) */
+/** New folder (one level, inside the home folder) */
 export function makeFolder(parent, name, { home = os.homedir() } = {}) {
   const n = String(name ?? '').trim();
   if (!n || n === '.' || n === '..' || /[\\/:*?"<>|]/.test(n) || n.startsWith('.') || n.length > 120) throw err(400, 'Use a plain folder name, without / or \\ and not starting with a dot');
@@ -47,7 +47,7 @@ export function makeFolder(parent, name, { home = os.homedir() } = {}) {
   return target;
 }
 
-/** İstek bu Mac'ten mi (localhost ya da Mac'in kendi adresi, Tailscale dahil)? Mac'in penceresi sadece o zaman açılır. */
+/** Is the request from this Mac (localhost or the Mac's own address, including Tailscale)? The Mac's dialog only opens then. */
 export function isLocalRequest(req) {
   const a = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
   if (a === '127.0.0.1' || a === '::1') return true;
@@ -66,7 +66,7 @@ const CHOOSE_SCRIPT = [
   'end run',
 ];
 
-/** macOS klasör penceresi; seçilen yol, vazgeçilirse null. Yol argüman olarak geçer (betiğin içine yazılmaz). */
+/** macOS folder dialog; returns the chosen path, null if cancelled. The path is passed as an argument (not written into the script). */
 export function chooseOnMac(start) {
   const args = CHOOSE_SCRIPT.flatMap((l) => ['-e', l]);
   if (start && isDir(start)) args.push(start);

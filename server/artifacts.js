@@ -1,43 +1,43 @@
-// Artifacts: oturumların ürettiği sayfalar, model çağırmadan kayıtlardan.
-// claude.ai artifact'leri: Claude Code'un Artifact aracı. Girdisi (dosya, başlık, açıklama, var olan artifact'in url'i) ve sonucu
-// ("Published <dosya> at https://claude.ai/artifact/<id>") eşleştirilir. Kaynak: AI Office oturumlarının olayları (her zaman) ve
-// Shared memory'nin konuşma kopyası (Terminal / VS Code / Desktop oturumları; kopya varsa). Sadece yayınlananlar sayılır; metinde geçen
-// başka artifact bağlantıları (tür şablonları, örnekler) sayılmaz.
-// Yerel sayfalar: Preview'ın sakladığı HTML sürümleri (page_versions). Aynı dosya claude.ai'de de yayınlandıysa tek kart olur.
-// claude.ai sohbetleri: içe aktarılan dışa aktarımdaki `artifacts` çağrıları (collectChatArtifacts); kendiliğinden güncellenmez.
+// Artifacts: pages produced by sessions, from the logs without calling a model.
+// claude.ai artifacts: Claude Code's Artifact tool. Its input (file, title, description, url of an existing artifact) and its result
+// ("Published <file> at https://claude.ai/artifact/<id>") are matched. Source: events of AI Office sessions (always) and
+// Shared memory's conversation copy (Terminal / VS Code / Desktop sessions; if a copy exists). Only published ones count; other
+// artifact links in the text (type templates, examples) don't count.
+// Local pages: HTML versions saved by Preview (page_versions). If the same file was also published on claude.ai, it's a single card.
+// claude.ai chats: `artifacts` calls in an imported export (collectChatArtifacts); not updated automatically.
 const URL_RE = /https:\/\/claude\.ai\/artifact\/([A-Za-z0-9]{10,40})/;
 const PUBLISHED = /Published\s+(\S+)\s+at\s+(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9]{10,40})/;
 const base = (p) => String(p || '').split(/[\\/]/).pop();
 
-/** Artifact aracının girdisi; değilse null. `text` arşivde "Artifact\n{json}", olaylarda doğrudan JSON. */
+/** Artifact tool input; otherwise null. `text` is "Artifact\n{json}" in the archive, plain JSON in events. */
 export function artifactInput(name, input) {
   if (name !== 'Artifact') return null;
   let o = input;
   if (typeof o === 'string') { try { o = JSON.parse(o); } catch { return null; } }
   if (!o || typeof o !== 'object') return null;
   const action = o.action || 'create';
-  if (!['create', 'publish'].includes(action)) return null; // quickstart, read, list, status: üretim değil
+  if (!['create', 'publish'].includes(action)) return null; // quickstart, read, list, status: don't produce anything
   const url = typeof o.url === 'string' && URL_RE.test(o.url) ? o.url.match(URL_RE)[0] : null;
   const file = typeof o.file_path === 'string' ? o.file_path : Array.isArray(o.file_paths) && o.file_paths.length === 1 ? o.file_paths[0] : null;
-  if (o.asset) return url ? { url, file: null, title: null, description: null, asset: true } : null; // varlık yükleme: artifact'i değiştirmez ama günceller
+  if (o.asset) return url ? { url, file: null, title: null, description: null, asset: true } : null; // asset upload: doesn't replace the artifact but updates it
   return { url, file, title: typeof o.title === 'string' ? o.title : null, description: typeof o.description === 'string' ? o.description : null };
 }
-/** Sonuç metninden yayınlanan dosya ve url */
+/** Published file and url from the result text */
 export function publishedFrom(text) {
   const m = String(text || '').match(PUBLISHED);
   return m ? { file: m[1], url: m[2] } : null;
 }
-/** HTML'in <title>'ı (yoksa null) */
+/** The HTML's <title> (null if none) */
 export function htmlTitle(html) {
   const m = String(html || '').match(/<title[^>]*>([^<]{1,200})<\/title>/i);
   return m ? m[1].replace(/\s+/g, ' ').trim() || null : null;
 }
 
 /**
- * Oturum kayıtlarından claude.ai artifact'leri. `streams`: [{ session: { kind, id, office_id, title, tool, project, updated_at }, steps }]
- * steps sırayla: araç çağrısı { name, input, id?, ts } ya da sonucu { text, toolUseId?, ts }. Sonuç, kimliği varsa kendi çağrısıyla,
- * yoksa (arşiv kopyası) sıradaki eşlenmemiş çağrıyla eşleşir (aynı anda birden çok araç çağrılsa da sonuçlar aynı sırayla gelir).
- * Dönen: url → kayıt (en son yayın tarihiyle).
+ * claude.ai artifacts from session logs. `streams`: [{ session: { kind, id, office_id, title, tool, project, updated_at }, steps }]
+ * steps in order: a tool call { name, input, id?, ts } or its result { text, toolUseId?, ts }. A result matches its own call by id if it has one,
+ * otherwise (archive copy) the next unmatched call (even when several tools are called at once, results come back in the same order).
+ * Returns: url → record (with the latest publish time).
  */
 export function collectClaudeArtifacts(streams) {
   const byUrl = new Map();
@@ -66,13 +66,13 @@ export function collectClaudeArtifacts(streams) {
   return byUrl;
 }
 
-// claude.ai sohbetlerinde yapılanlar: içe aktarılan dışa aktarımda (conversations.json) `artifacts` aracı. Girdi { id, type, title, command,
-// content | old_str + new_str }; create/rewrite içeriği yeniden yazar, update parçayı değiştirir. Bağlantı yapıldığı sohbete gider.
+// Things made in claude.ai chats: the `artifacts` tool in an imported export (conversations.json). Input { id, type, title, command,
+// content | old_str + new_str }; create/rewrite replaces the content, update replaces a fragment. The link goes to the chat it was made in.
 const CHAT_TYPES = { 'text/html': 'HTML', 'image/svg+xml': 'SVG', 'text/markdown': 'Markdown', 'application/vnd.ant.react': 'React',
   'application/vnd.ant.mermaid': 'Mermaid', 'application/vnd.ant.code': 'Code' };
 export const chatTypeLabel = (t) => CHAT_TYPES[t] || 'Artifact';
 
-// Eski dışa aktarımlarda artifact cevabın metninde: <antArtifact identifier="…" type="…" title="…">içerik</antArtifact>
+// In older exports the artifact is in the reply text: <antArtifact identifier="…" type="…" title="…">content</antArtifact>
 const ANT_RE = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/g;
 const attr = (s, k) => s.match(new RegExp(`\\b${k}="([^"]*)"`))?.[1];
 export function antArtifacts(text) {
@@ -85,8 +85,8 @@ export function antArtifacts(text) {
 }
 
 /**
- * İçe aktarılmış claude.ai sohbetlerinden artifact'ler. `chats`: [{ session: { id, chat, title, project, updated_at }, steps: [{ name, input, ts } | { text, ts }] }]
- * (`chat` = claude.ai sohbet kimliği). Dönen: [{ kind: 'chat', key, url, title, type, versions, at, first_at, content, session }].
+ * Artifacts from imported claude.ai chats. `chats`: [{ session: { id, chat, title, project, updated_at }, steps: [{ name, input, ts } | { text, ts }] }]
+ * (`chat` = claude.ai chat id). Returns: [{ kind: 'chat', key, url, title, type, versions, at, first_at, content, session }].
  */
 export function collectChatArtifacts(chats) {
   const out = [];
@@ -117,8 +117,8 @@ export function collectChatArtifacts(chats) {
 }
 
 /**
- * claude.ai artifact'leri + yerel sayfalar + claude.ai sohbetlerindekiler tek listede (yeniden eskiye).
- * `pages`: [{ path, session, at, versions, vid, sid, title }]; `chats`: collectChatArtifacts çıktısı (içerik listeye girmez, `size` girer).
+ * claude.ai artifacts + local pages + those from claude.ai chats in one list (newest first).
+ * `pages`: [{ path, session, at, versions, vid, sid, title }]; `chats`: collectChatArtifacts output (content isn't included in the list, `size` is).
  */
 export function mergeArtifacts(claude, pages, chats = []) {
   const out = [...claude.values()].map((a) => ({ ...a, title: a.title || (a.file ? base(a.file).replace(/\.html?$/i, '') : 'Artifact') }));

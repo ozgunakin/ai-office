@@ -1,4 +1,4 @@
-// Eklentiler: kaynak adresi kontrolü, addon.json doğrulama, klasör kaynağı, açma/kapama, uç noktalar ve sayfa dosyaları
+// Add-ons: source address check, addon.json validation, folder source, enable/disable, endpoints and page files
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,12 +10,12 @@ process.env.AI_OFFICE_HOME = path.join(root, 'home');
 const express = (await import('express')).default;
 const ao = await import('../server/addons.js');
 
-// İki eklentili bir kaynak klasörü: hello (sunucu + sayfa), bad (geçersiz id)
+// A source folder with two add-ons: hello (server + page), bad (invalid id)
 const src = path.join(root, 'src');
 const write = (rel, body) => { fs.mkdirSync(path.dirname(path.join(src, rel)), { recursive: true }); fs.writeFileSync(path.join(src, rel), body); };
 write('hello/addon.json', JSON.stringify({ id: 'hello', name: 'Hello', version: '1.2.0', api: 1, description: 'Says hi', icon: '<path d="M1 1h2"/>', server: 'server.js', page: 'page.js', style: 'style.css' }));
 write('hello/server.js', `
-globalThis.aioffice.settings.set('hello_loaded', '1'); // modül yüklenirken de araçlar hazır
+globalThis.aioffice.settings.set('hello_loaded', '1'); // tools are ready while the module loads, too
 let started = 0, stopped = 0;
 export default function setup(ai) {
   ai.router.get('/ping', ai.wrap(async (req, res) => res.json({ id: ai.id, started, stopped })));
@@ -68,11 +68,11 @@ test('turning on loads the server module, runs its check, mounts its routes; off
   const srv = app.listen(0);
   const base = `http://127.0.0.1:${srv.address().port}`;
   try {
-    assert.equal((await fetch(`${base}/api/addon/hello/ping`)).status, 404); // kapalı
+    assert.equal((await fetch(`${base}/api/addon/hello/ping`)).status, 404); // disabled
     globalThis.aioffice.settings.set('hello_access', 'no');
     const denied = await ao.setAddon('hello', true);
     assert.equal(denied.access.ok, false);
-    assert.equal(ao.addonOn('hello'), false); // erişim yoksa açılmaz
+    assert.equal(ao.addonOn('hello'), false); // not enabled without access
     assert.equal(globalThis.aioffice.settings.all().hello_loaded, '1');
     const forced = await ao.setAddon('hello', true, { force: true });
     assert.equal(forced.addons.hello, true);
@@ -102,7 +102,7 @@ test('removing a source turns its add-ons off and forgets it', async () => {
   await ao.removeSource(id);
   assert.equal(ao.addonOn('hello'), false);
   assert.equal(ao.publicAddons().sources.length, 0);
-  assert.ok(fs.existsSync(src)); // klasör kaynağı silinmez
+  assert.ok(fs.existsSync(src)); // a folder source is not deleted
 });
 
 test('git sign-in failures say what to do instead of the raw error', async () => {

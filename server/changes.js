@@ -1,7 +1,7 @@
-// Tur anlık görüntüleri, Diff & review ve tur geri alma (Rewind).
-// Her kullanıcı mesajında oturum klasörünün deposunun çalışma ağacı (izlenmeyen ama yok sayılmayan dosyalar dahil) geçici bir indeksle
-// bir git ağacına (tree) yazılır: çalışma alanına, indekse, branch'e ve ref'lere dokunulmaz; sadece git'in nesne deposuna blob/tree eklenir.
-// Diff = iki ağaç arası (ya da ağaç ↔ şimdiki hal). Dosyaya yazan tek şeyler kullanıcının bastığı Discard ve Rewind'dir; ikisi de önce yedek alır (Undo).
+// Turn snapshots, Diff & review and turn rewind (Rewind).
+// On every user message, the working tree of the session folder's repo (including untracked but not ignored files) is written via a temporary index
+// to a git tree: the working tree, index, branch and refs are untouched; only blobs/trees are added to git's object store.
+// Diff = between two trees (or tree ↔ current state). The only things that write files are Discard and Rewind pressed by the user; both back up first (Undo).
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -18,10 +18,10 @@ import { fromGit } from './platform.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS turn_snapshots (
   session_id  TEXT NOT NULL,
-  seq         INTEGER NOT NULL,           -- turu başlatan kullanıcı mesajının sırası
-  root        TEXT,                       -- deponun kökü (depo değilse null)
-  tree        TEXT,                       -- çalışma ağacının git ağacı
-  head        TEXT,                       -- o anki HEAD (commit atılınca geri alma uyarısı için)
+  seq         INTEGER NOT NULL,           -- seq of the user message that started the turn
+  root        TEXT,                       -- repo root (null if not a repo)
+  tree        TEXT,                       -- git tree of the working tree
+  head        TEXT,                       -- HEAD at that time (to warn on revert after a commit)
   skipped     TEXT,                       -- not-repo | timeout | error
   created_at  INTEGER NOT NULL,
   PRIMARY KEY (session_id, seq)
@@ -29,18 +29,18 @@ db.exec(`CREATE TABLE IF NOT EXISTS turn_snapshots (
 
 const run = promisify(execFile);
 const SNAP_TIMEOUT = 15_000;
-const PATCH_MAX = 1_500_000; // tek cevapta en çok bu kadar diff metni
+const PATCH_MAX = 1_500_000; // max diff text in one response
 export const UNDO_DIR = path.join(DATA_DIR, 'backups', 'changes');
 
 async function git(cwd, args, { env, timeout = 10_000, buffer = false } = {}) {
-  // Kendiliğinden çalışan okumalar: deponun fsmonitor/hook komutları çalışmasın (gitstate.js gibi)
+  // Reads that run on their own: don't run the repo's fsmonitor/hook commands (like gitstate.js)
   const r = await run('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotepath=false', '-C', cwd, ...args],
     { env: env || process.env, timeout, maxBuffer: 64 * 1024 * 1024, encoding: buffer ? 'buffer' : 'utf8' });
   return r.stdout;
 }
 const tryGit = (cwd, args, opts) => git(cwd, args, opts).catch(() => null);
 
-const roots = new Map(); // klasör -> { root, at }
+const roots = new Map(); // folder -> { root, at }
 export async function rootOf(cwd) {
   if (!cwd) return null;
   const c = roots.get(cwd);
@@ -50,12 +50,12 @@ export async function rootOf(cwd) {
   return root;
 }
 
-/** Çalışma ağacının tamamı tek git ağacı olarak (geçici indeks; gerçek indeksin kopyası, böylece sadece değişen dosyalar okunur) */
+/** The whole working tree as one git tree (temporary index; a copy of the real index, so only changed files are read) */
 export async function worktreeTree(root, timeout = SNAP_TIMEOUT) {
   const tmp = path.join(os.tmpdir(), `aio-snap-${crypto.randomUUID()}`);
   try {
     const idx = (await tryGit(root, ['rev-parse', '--git-path', 'index']))?.trim();
-    if (idx) { try { fs.copyFileSync(path.resolve(root, idx), tmp); } catch { /* henüz indeks yok: boş başlar */ } }
+    if (idx) { try { fs.copyFileSync(path.resolve(root, idx), tmp); } catch { /* no index yet: start empty */ } }
     const env = { ...process.env, GIT_INDEX_FILE: tmp };
     await git(root, ['add', '-A', '--', '.'], { env, timeout });
     return (await git(root, ['write-tree'], { env, timeout })).trim();
@@ -65,8 +65,8 @@ export async function worktreeTree(root, timeout = SNAP_TIMEOUT) {
 }
 const headOf = async (root) => (await tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD']))?.trim() || null;
 
-// ---------- Anlık görüntüler ----------
-const pending = new Map(); // oturum -> son anlık görüntü işi (diff isteği bitmesini bekler)
+// ---------- Snapshots ----------
+const pending = new Map(); // session -> last snapshot job (diff requests wait for it)
 export const snapsRepo = {
   list: (sid) => db.prepare('SELECT * FROM turn_snapshots WHERE session_id = ? ORDER BY seq').all(sid),
   get: (sid, seq) => db.prepare('SELECT * FROM turn_snapshots WHERE session_id = ? AND seq = ?').get(sid, seq) || null,
@@ -74,7 +74,7 @@ export const snapsRepo = {
     .run(sid, seq, r.root ?? null, r.tree ?? null, r.head ?? null, r.skipped ?? null, now()),
 };
 
-/** Kullanıcı mesajı gelince (sağlayıcı daha cevaplamadan): klasör bir depodaysa çalışma ağacını kaydet. Hata turu etkilemez. */
+/** When a user message arrives (before the provider replies): if the folder is in a repo, save the working tree. Errors don't affect the turn. */
 export function snapshotTurn(session, seq) {
   if (!session || session.mode !== 'agent' || !session.cwd) return null;
   const prev = pending.get(session.id) || Promise.resolve();
@@ -96,14 +96,14 @@ turnHooks.add((l, seq) => snapshotTurn(sessionsRepo.get(l.id), seq));
 const settled = (sid) => pending.get(sid) || Promise.resolve();
 
 // ---------- Diff ----------
-const cur = new Map(); // kök -> süren anlık görüntü işi: aynı anda gelen istekler tek anlık görüntü paylaşsın (sonuç saklanmaz, hep taze)
+const cur = new Map(); // root -> running snapshot job: concurrent requests share one snapshot (the result isn't kept, always fresh)
 function currentTree(root) {
   if (cur.has(root)) return cur.get(root);
   const p = worktreeTree(root).finally(() => cur.delete(root));
   cur.set(root, p);
   return p;
 }
-const statCache = new Map(); // "a..b" -> numstat (ağaçlar değişmez)
+const statCache = new Map(); // "a..b" -> numstat (trees don't change)
 export async function numstat(root, a, b) {
   const key = `${a}..${b}`;
   if (statCache.has(key)) return statCache.get(key);
@@ -119,7 +119,7 @@ export async function numstat(root, a, b) {
 }
 const totals = (files) => ({ files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) });
 
-/** Kullanılabilir anlık görüntüler (ağacı olanlar) ve neden yok bilgisi */
+/** Available snapshots (those with a tree) and why there are none */
 function usable(sid) {
   const all = snapsRepo.list(sid);
   const ok = all.filter((x) => x.tree);
@@ -127,7 +127,7 @@ function usable(sid) {
   return { all, ok, reason };
 }
 
-/** scope: turn (son tur ya da `turn` sırası) | session (ilk anlık görüntüden); bitiş: sonraki turun anlık görüntüsü ya da şimdiki hal */
+/** scope: turn (last turn or the `turn` index) | session (from the first snapshot); end: next turn's snapshot or the current state */
 export async function resolveRange(sid, scope = 'turn', turn = null) {
   await settled(sid);
   const { ok, reason } = usable(sid);
@@ -139,7 +139,7 @@ export async function resolveRange(sid, scope = 'turn', turn = null) {
   return { root: from.root, from, next, toTree };
 }
 
-/** Diff isteğine cevap: dosyalar (+/−), birleşik diff metni, uyarılar */
+/** Response to a diff request: files (+/−), unified diff text, warnings */
 export async function changes(session, { scope = 'turn', turn = null } = {}) {
   const r = await resolveRange(session.id, scope, turn);
   if (!r.root) return { available: false, reason: session.mode !== 'agent' ? 'chat' : r.reason };
@@ -157,7 +157,7 @@ export async function changes(session, { scope = 'turn', turn = null } = {}) {
   };
 }
 
-/** Aynı depoda çalışan başka canlı oturumlar: diff onların değişikliklerini de içerebilir */
+/** Other live sessions in the same repo: the diff may include their changes too */
 async function othersInRepo(session, root) {
   const out = [];
   for (const l of live.values()) {
@@ -168,7 +168,7 @@ async function othersInRepo(session, root) {
   return out;
 }
 
-/** Her turun özeti (sohbetteki "Changed N files" kartları): o tur ↔ sonraki tur (son turda şimdiki hal) */
+/** Summary of each turn (the "Changed N files" cards in the chat): that turn ↔ next turn (current state for the last turn) */
 export async function turnStats(session) {
   await settled(session.id);
   const { ok, reason } = usable(session.id);
@@ -180,27 +180,27 @@ export async function turnStats(session) {
     let to = b?.tree;
     if (!to) { if (i !== ok.length - 1) continue; to = currentT || (currentT = await currentTree(a.root).catch(() => null)); }
     if (!to) continue;
-    try { const t = totals(await numstat(a.root, a.tree, to)); if (t.files) out.push({ seq: a.seq, ...t, last: !b }); } catch { /* ağaç kaybolmuş (gc) */ }
+    try { const t = totals(await numstat(a.root, a.tree, to)); if (t.files) out.push({ seq: a.seq, ...t, last: !b }); } catch { /* tree is gone (gc) */ }
   }
-  // Başlıktaki hap: oturumun başından şimdiye (aynı depodaki ilk anlık görüntü ↔ şimdiki hal)
+  // Pill in the header: from the start of the session to now (first snapshot in the same repo ↔ current state)
   let whole = null;
   const first = ok[0];
-  try { const to = first.root === ok.at(-1).root && currentT ? currentT : await currentTree(first.root); whole = totals(await numstat(first.root, first.tree, to)); } catch { /* yok */ }
+  try { const to = first.root === ok.at(-1).root && currentT ? currentT : await currentTree(first.root); whole = totals(await numstat(first.root, first.tree, to)); } catch { /* missing */ }
   return { turns: out, session: whole, reason: null };
 }
 
-// ---------- Dosya geri yükleme (Discard, Rewind) ve Undo ----------
+// ---------- File restore (Discard, Rewind) and Undo ----------
 const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
 function insideRoot(root, rel) {
   const abs = path.resolve(root, rel);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
-  // Üst klasörlerden biri depo dışına giden bir bağlantıysa yazma
+  // Don't write if any parent folder is a link pointing outside the repo
   let dir = path.dirname(abs);
   while (dir.length > root.length && !fs.existsSync(dir)) dir = path.dirname(dir);
   try { const real = fs.realpathSync(dir); const rr = fs.realpathSync(root); if (real !== rr && !real.startsWith(rr + path.sep)) return null; } catch { return null; }
   return abs;
 }
-/** Dosyanın şimdiki hali (yok / dosya / bağlantı) */
+/** Current state of the file (missing / file / link) */
 function stateOf(abs) {
   let st; try { st = fs.lstatSync(abs); } catch { return { exists: false }; }
   if (st.isSymbolicLink()) { const t = fs.readlinkSync(abs); return { exists: true, link: t, hash: sha1(`link:${t}`) }; }
@@ -208,7 +208,7 @@ function stateOf(abs) {
   const buf = fs.readFileSync(abs);
   return { exists: true, buf, mode: st.mode & 0o777, hash: sha1(buf) };
 }
-/** Ağaçtaki hali: { mode, sha } ya da null (o ağaçta yok) */
+/** State in the tree: { mode, sha } or null (not in that tree) */
 async function treeEntry(root, tree, rel) {
   const out = await git(root, ['ls-tree', '-z', tree, '--', rel]);
   const rec = out.split('\0').find(Boolean);
@@ -227,8 +227,8 @@ function removeEmptyDirs(root, abs) {
 }
 
 /**
- * Yolları verilen ağaçtaki haline getirir (ağaçta yoksa siler). Önce her dosyanın şimdiki halini yedekler; Undo bu yedekten döner.
- * Alt modüller ve klasörler atlanır. Dönüş: { undo, changed, skipped }
+ * Restores the given paths to their state in the tree (deletes them if not in the tree). Backs up each file's current state first; Undo restores from this backup.
+ * Submodules and folders are skipped. Returns: { undo, changed, skipped }
  */
 export async function restorePaths(root, tree, rels, label = '') {
   const id = crypto.randomUUID();
@@ -241,7 +241,7 @@ export async function restorePaths(root, tree, rels, label = '') {
     if (!abs) { skipped.push(rel); continue; }
     const want = await treeEntry(root, tree, rel);
     if (want && !want.sha) { skipped.push(rel); continue; }
-    if (want && want.mode === '160000') { skipped.push(rel); continue; } // alt modül
+    if (want && want.mode === '160000') { skipped.push(rel); continue; } // submodule
     const was = stateOf(abs);
     if (was.dir) { skipped.push(rel); continue; }
     const e = { path: rel, existed: was.exists, link: was.link ?? null, mode: was.mode ?? null, backup: null, written: null };
@@ -261,7 +261,7 @@ export async function restorePaths(root, tree, rels, label = '') {
   return { undo: entries.length ? id : null, changed: entries.length, skipped };
 }
 
-/** Yedekten geri dön. Dosya sonradan yine değiştiyse dokunulmaz (409). */
+/** Restore from backup. If the file changed again since, it's left alone (409). */
 export function undoRestore(id) {
   if (!/^[0-9a-f-]{36}$/.test(String(id))) throw Object.assign(new Error('Unknown undo'), { status: 404 });
   const dir = path.join(UNDO_DIR, id);
@@ -281,7 +281,7 @@ export function undoRestore(id) {
   return { restored: m.entries.length };
 }
 
-/** Diff panelindeki "Discard this file…": dosya aralığın başındaki haline döner */
+/** "Discard this file…" in the diff panel: the file goes back to its state at the start of the range */
 export async function discardFile(session, { path: rel, scope, turn }) {
   const r = await resolveRange(session.id, scope, turn);
   if (!r.root) throw Object.assign(new Error('No snapshot for this session'), { status: 400 });
@@ -290,26 +290,26 @@ export async function discardFile(session, { path: rel, scope, turn }) {
   return res;
 }
 
-// ---------- Tur geri alma ----------
-/** Olay günlüğünde geri alınmış (ve Undo edilmemiş) aralıklar: [fromSeq, rewindSeq) */
+// ---------- Turn rewind ----------
+/** Ranges rewound (and not undone) in the event log: [fromSeq, rewindSeq) */
 export function rewoundRanges(events) {
   const undone = new Set(events.filter((e) => e.kind === 'rewind_undo').map((e) => e.of));
   return events.filter((e) => e.kind === 'rewind' && e.fade && !undone.has(e.seq)).map((e) => [e.fromSeq, e.seq]);
 }
 const inRanges = (seq, ranges) => ranges.some(([a, b]) => seq >= a && seq < b);
-/** Sağlayıcının geçmişinde hâlâ duran kullanıcı mesajları (geri alınanlar hariç) */
+/** User messages still in the provider's history (excluding rewound ones) */
 function activeUsers(events) {
   const ranges = rewoundRanges(events);
   return events.filter((e) => e.kind === 'user' && !inRanges(e.seq, ranges));
 }
-/** Aynı metinli mesajlar arasında kaçıncısı (sağlayıcının geçmişinde aynı sırayı bulmak için) */
+/** Which occurrence among messages with the same text (to find the same position in the provider's history) */
 function occurrence(events, target) {
   const norm = (t) => String(t || '').trim();
   const same = activeUsers(events).filter((e) => norm(e.text) === norm(target.text));
   return { index: Math.max(0, same.findIndex((e) => e.seq === target.seq)), ordinal: activeUsers(events).findIndex((e) => e.seq === target.seq) };
 }
 const NOISE = /^\s*<(system-reminder|local-command-|command-|user-prompt-submit-hook|task-notification)/;
-/** Sağlayıcının kullanıcı mesajları içinde hedefi bul: aynı metnin aynı sıradaki tekrarı, yoksa sıra numarası */
+/** Find the target among the provider's user messages: the same occurrence of the same text, otherwise the index */
 export function matchPrompt(prompts, target, occ) {
   const t = String(target.text || '').trim();
   if (t) {
@@ -319,7 +319,7 @@ export function matchPrompt(prompts, target, occ) {
   return occ.ordinal >= 0 && occ.ordinal < prompts.length ? occ.ordinal : -1;
 }
 
-/** Claude: oturum o mesajdan hemen önceki kayda kadar çatallanır (SDK forkSession); yeni oturum kimliği döner, ilk mesajsa null (yeni sohbet) */
+/** Claude: the session is forked up to the entry just before that message (SDK forkSession); returns the new session id, null if it's the first message (new chat) */
 async function claudeRewind(session, target, occ) {
   const acc = accountsRepo.get(session.account_id);
   const dir = session.mode === 'chat' ? CHAT_DIR : session.cwd;
@@ -345,7 +345,7 @@ async function claudeRewind(session, target, occ) {
   });
 }
 
-/** Codex: thread o turdan önceki tura kadar çatallanır (app-server thread/fork, lastTurnId); asıl thread olduğu gibi kalır (Undo ona döner) */
+/** Codex: the thread is forked up to the turn before that one (app-server thread/fork, lastTurnId); the original thread stays as is (Undo returns to it) */
 async function codexRewind(l, target, occ) {
   await l.ready;
   const turns = [];
@@ -371,7 +371,7 @@ async function codexRewind(l, target, occ) {
   return r.thread.id;
 }
 
-/** Rewind penceresi için: hangi dosyalar değişir, commit atılmış mı, sohbet nasıl geri alınır */
+/** For the Rewind window: which files change, whether a commit was made, how the chat is rewound */
 export async function rewindPreview(session, seq) {
   const events = eventsRepo.list(session.id);
   const target = events.find((e) => e.seq === Number(seq) && e.kind === 'user');
@@ -396,14 +396,14 @@ const convMethod = (s) => (!s.provider_sid ? 'none' : s.provider === 'claude' ? 
 async function nameStatus(root, a, b) {
   const out = await git(root, ['diff', '--name-status', '-z', '--no-renames', a, b]);
   const parts = out.split('\0').filter(Boolean); const files = [];
-  // a → b: A = sonra eklendi (geri almada silinir), D = sonra silindi (geri gelir), M = değişti
+  // a → b: A = added later (deleted on rewind), D = deleted later (comes back), M = modified
   for (let i = 0; i + 1 < parts.length; i += 2) files.push({ status: parts[i][0], path: parts[i + 1] });
   return files;
 }
 
 /**
- * Geri al: code → dosyalar o turun başındaki anlık görüntüye; conv → sağlayıcının geçmişi o mesajdan önceye (Claude/Codex çatallanır, Gemini/Kimi'de
- * istemci New version açar). Olay günlüğüne "rewind" olayı yazılır (geri alınan turlar silinmez, soluk görünür).
+ * Rewind: code → files back to the snapshot at the start of that turn; conv → provider history to before that message (Claude/Codex fork, on Gemini/Kimi
+ * the client opens a New version). A "rewind" event is written to the event log (rewound turns aren't deleted, they show faded).
  */
 export async function rewind(session, { seq, code = true, conv = true }, ensureLive) {
   const l0 = live.get(session.id);
@@ -412,7 +412,7 @@ export async function rewind(session, { seq, code = true, conv = true }, ensureL
   const target = events.find((e) => e.seq === Number(seq) && e.kind === 'user');
   if (!target) throw Object.assign(new Error('Message not found'), { status: 404 });
   const method = conv ? convMethod(session) : 'none';
-  // Önce sohbet (başarısız olursa dosyalara dokunulmamış olur)
+  // Chat first (if it fails, files are untouched)
   let newSid; let prevSid = null;
   if (method === 'fork') {
     const occ = occurrence(events, target);
@@ -433,7 +433,7 @@ export async function rewind(session, { seq, code = true, conv = true }, ensureL
     }
   }
   if (method === 'fork') {
-    // Sonraki mesaj çatallanmış geçmişle açılsın: canlı süreç kapanır, kimlik değişir (ilk mesajsa yeni sohbet)
+    // Open the next message with the forked history: the live process closes, the id changes (new chat if it's the first message)
     live.get(session.id)?.close();
     sessionsRepo.update(session.id, { provider_sid: newSid ?? null, ctx_tokens: null }, { touch: false });
   }
@@ -459,7 +459,7 @@ function addEvent(sid, ev) {
   return e;
 }
 
-/** Rewind'in Undo'su: dosyalar yedekten, sohbet eski kimliğe (geri almadan sonra yeni mesaj yazılmadıysa) */
+/** Rewind's Undo: files from the backup, chat back to the old id (if no new message was written after the rewind) */
 export function undoRewind(session, rseq) {
   const events = eventsRepo.list(session.id);
   const ev = events.find((e) => e.seq === Number(rseq) && e.kind === 'rewind');
@@ -475,7 +475,7 @@ export function undoRewind(session, rseq) {
   return addEvent(session.id, { kind: 'rewind_undo', of: ev.seq, text: 'Rewind undone' });
 }
 
-// ---------- Uçlar ----------
+// ---------- Endpoints ----------
 export function registerChanges(app, { wrap, fail, ensureLive }) {
   const sess = (req) => { const s = sessionsRepo.get(req.params.id); if (!s) throw fail(404, 'Session not found'); return s; };
   app.get('/api/sessions/:id/changes', wrap(async (req, res) => res.json(await changes(sess(req), { scope: req.query.scope === 'session' ? 'session' : 'turn', turn: req.query.turn || null }))));

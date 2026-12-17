@@ -1,4 +1,4 @@
-// Proje arşivi: arşivlenince listede işaretli, sonradan açılan yeni oturum projeyi kendiliğinden geri getirir; eski oturumlar getirmez
+// Project archive: once archived it is marked in the list; a new session opened later brings the project back automatically; old sessions do not
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,10 +17,10 @@ test('archive, stays archived for old sessions, comes back on a new one', async 
   assert.ok(projectsRepo.setArchived(p.id, true));
   const archived = projectsRepo.list().find((x) => x.id === p.id);
   assert.ok(archived.archived_at);
-  // Arşivden önce başlamış oturum (ör. sonradan içe aktarılan) geri getirmez
+  // A session started before archiving (e.g. imported later) does not bring it back
   sessionsRepo.insert({ id: crypto.randomUUID(), provider: 'claude', account_id: 'a', mode: 'agent', title: 'imported', project_id: p.id, created_at: old + 1000, updated_at: Date.now() });
   assert.ok(projectsRepo.list().find((x) => x.id === p.id).archived_at);
-  // Yeni oturum getirir
+  // A new session brings it back
   await new Promise((r) => setTimeout(r, 5));
   sessionsRepo.insert({ id: crypto.randomUUID(), provider: 'claude', account_id: 'a', mode: 'agent', title: 'new', project_id: p.id });
   assert.equal(projectsRepo.list().find((x) => x.id === p.id).archived_at, null);

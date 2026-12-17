@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isLocalRequest, listFolders, makeFolder } from '../server/folders.js';
 
-// Sahte ev klasörü: klasör seçicinin listesi ve yeni klasör kuralları
+// Fake home folder: the folder picker's list and new folder rules
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-folders-test-')));
 const home = path.join(root, 'home');
 for (const d of ['work/b-proje', 'work/A-proje', 'work/çiçek', 'work/node_modules', 'work/.git', 'Library/Caches', 'Documents']) fs.mkdirSync(path.join(home, d), { recursive: true });

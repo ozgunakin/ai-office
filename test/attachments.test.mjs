@@ -14,7 +14,7 @@ const { KimiLive } = await import('../server/runners/kimi.js');
 
 // 1x1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-/** Küçük, geçerli PDF: her sayfada verilen metin (boşsa metinsiz sayfa) */
+/** Small valid PDF: the given text on each page (a page without text if empty) */
 function pdf(pages) {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', ''];
   const kids = [];
@@ -52,7 +52,7 @@ test('uploads: type from the bytes, clean name, size and type limits', () => {
 test('sent uploads are kept; unsent ones can be removed and are cleaned up after a day', () => {
   const a = saveUpload(PNG, 'a.png'), b = saveUpload(PNG, 'b.png'), c = saveUpload(PNG, 'c.png');
   assert.deepEqual(takeUploads([a.id]), [a]);
-  assert.equal(dropUpload(a.id), false); // gönderildi: sohbette görünüyor
+  assert.equal(dropUpload(a.id), false); // sent: shows in the chat
   assert.equal(dropUpload(b.id), true);
   assert.equal(getUpload(b.id), null);
   assert.throws(() => takeUploads([b.id]), /missing/);
@@ -70,7 +70,7 @@ test('PDF: sent as a file where the model reads PDFs, otherwise its text; scanne
   const text = await prepareAttachments([p], { pdf: 'text' });
   assert.equal(text.parts[0].type, 'text');
   assert.match(text.parts[0].text, /^<attachment name="q.pdf" pages="2">\n[\s\S]*Quarterly revenue grew[\s\S]*<\/attachment>$/);
-  // Claude'un sayfa sınırını aşan PDF metin olarak gider
+  // A PDF over Claude's page limit is sent as text
   const long = await prepareAttachments([p], { pdf: 'native', maxPdfPages: 1 });
   assert.equal(long.parts[0].type, 'text');
   assert.match(long.notes[0], /2 pages, more than 1/);
@@ -131,7 +131,7 @@ async function acpPrompt(Live, provider, caps, atts, text = 'Look') {
 test('Gemini: image block and the PDF as an embedded file', async () => {
   const atts = takeUploads([saveUpload(PNG, 'a.png').id, saveUpload(pdf(['Hello']), 'doc.pdf').id]);
   const { prompt } = await acpPrompt(GeminiLive, 'gemini', { image: true, embeddedContext: true }, atts);
-  // PDF varken resim de gömülü kaynak (Gemini CLI aksi halde resmi atıyor)
+  // With a PDF present, images are embedded resources too (Gemini CLI drops the image otherwise)
   assert.deepEqual(prompt.map((p) => p.type), ['resource', 'resource', 'text']);
   assert.equal(prompt[0].resource.mimeType, 'image/png');
   assert.deepEqual({ ...prompt[1].resource, blob: undefined }, { uri: 'doc.pdf', mimeType: 'application/pdf', blob: undefined });

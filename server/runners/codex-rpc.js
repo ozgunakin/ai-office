@@ -1,5 +1,5 @@
 // Local stdio only: requests from the agent are forwarded to the UI, never auto-approved.
-// Codex App Server ve Gemini CLI (ACP) aynı satır başına bir JSON mesajı düzenini kullanıyor; ACP ayrıca `jsonrpc: "2.0"` ister.
+// Codex App Server and Gemini CLI (ACP) use the same one-JSON-message-per-line format; ACP also requires `jsonrpc: "2.0"`.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -33,7 +33,7 @@ export class CodexRpc {
         const p = this.pending.get(message.id);
         if (!p) return;
         this.pending.delete(message.id); clearTimeout(p.timer);
-        // ACP asıl açıklamayı data.details'te veriyor ("Internal error" yerine)
+        // ACP puts the real explanation in data.details (instead of "Internal error")
         if (message.error) p.reject(new Error(message.error.data?.details || message.error.message || `${label} request failed`));
         else p.resolve(message.result);
       }
@@ -43,7 +43,7 @@ export class CodexRpc {
     if (this.closed) throw new Error(`${this.label} connection is closed`);
     this.child.stdin.write(`${JSON.stringify(this.jsonrpc ? { jsonrpc: '2.0', ...message } : message)}\n`);
   }
-  /** timeoutMs = 0: süresiz (Gemini'de bir tur dakikalarca sürebilir; Stop ile kesilir). */
+  /** timeoutMs = 0: no timeout (a Gemini turn can take minutes; cut with Stop). */
   request(method, params, timeoutMs = 120_000) {
     if (this.closed) return Promise.reject(new Error(`${this.label} connection is closed`));
     const id = ++this.nextId;

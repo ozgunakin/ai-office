@@ -1,7 +1,7 @@
-// Proje Run: projeye ait komutlar (dev server, testler…) tek tıkla çalışır, durumu ve günlüğü görünür.
-// Komutlar sadece AI Office'in veritabanında durur; repoya dosya yazılmaz. Hiçbir şey kullanıcı Run'a basmadan çalışmaz.
-// Komut kullanıcının kabuğunda (login + interaktif, Terminal'deki gibi: nvm, PATH) kendi süreç grubunda açılır;
-// AI Office kapanınca durdurulur (process 'exit'). Günlüğün son 500 satırı bellekte tutulur, yeniden başlatınca sonuçlar kaybolur.
+// Project Run: the project's commands (dev server, tests…) run with one click, with status and log visible.
+// Commands live only in AI Office's database; no file is written to the repo. Nothing runs until the user presses Run.
+// The command opens in the user's shell (login + interactive, like Terminal: nvm, PATH) in its own process group;
+// it is stopped when AI Office exits (process 'exit'). The last 500 log lines are kept in memory; results are lost on restart.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,21 +16,21 @@ const execRun = promisify(execFile);
 const HOME = os.homedir();
 export const LOG_LINES = 500;
 const LINE_MAX = 2000;
-const STOP_GRACE = 4000; // SIGTERM'den sonra bu kadar bekle, sonra SIGKILL
+const STOP_GRACE = 4000; // Wait this long after SIGTERM, then SIGKILL
 
 db.exec(`CREATE TABLE IF NOT EXISTS run_commands (
   id          TEXT PRIMARY KEY,
   project_id  TEXT NOT NULL,
   name        TEXT NOT NULL,
   command     TEXT NOT NULL,
-  folder      TEXT,                 -- null = projenin ana klasörü (çalıştırma anında)
+  folder      TEXT,                 -- null = the project's main folder (resolved at run time)
   sort        INTEGER NOT NULL DEFAULT 0,
   created_at  INTEGER NOT NULL
 )`);
 
 const clean = (t, max) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const cleanCmd = (t) => String(t ?? '').replace(/\r/g, '').trim().slice(0, 2000);
-/** Klasör: boş = ana klasör; ~ açılır; tam yol olmalı */
+/** Folder: empty = main folder; ~ is expanded; must be an absolute path */
 function cleanFolder(f) {
   const raw = String(f ?? '').trim();
   if (!raw) return null;
@@ -60,7 +60,7 @@ export const runCommandsRepo = {
     db.prepare('UPDATE run_commands SET name = ?, command = ?, folder = ? WHERE id = ?').run(cur.name, cur.command, cur.folder, cur.id);
     return cur;
   },
-  /** Silinen satırı döner (Undo onu restore ile geri koyar) */
+  /** Returns the deleted row (Undo puts it back with restore) */
   remove(id) {
     const cur = this.get(id);
     if (cur) db.prepare('DELETE FROM run_commands WHERE id = ?').run(cur.id);
@@ -73,7 +73,7 @@ export const runCommandsRepo = {
       .run(id, String(row.project_id), clean(row.name, 60) || clean(c, 60), c, cleanFolder(row.folder), Number(row.sort) || 0, Number(row.created_at) || now());
     return this.get(id);
   },
-  /** Kullanıcının sırası (sadece o projenin komutları) */
+  /** The user's order (only that project's commands) */
   reorder(pid, ids) {
     const own = new Set(this.list(pid).map((r) => r.id));
     const set = db.prepare('UPDATE run_commands SET sort = ? WHERE id = ?');
@@ -82,7 +82,7 @@ export const runCommandsRepo = {
   },
 };
 
-// ---------- Öneriler: ana klasördeki package.json script'leri ve Makefile hedefleri ----------
+// ---------- Suggestions: package.json scripts and Makefile targets in the main folder ----------
 function pkgManager(dir) {
   const has = (f) => fs.existsSync(path.join(dir, f));
   if (has('pnpm-lock.yaml')) return 'pnpm';
@@ -100,10 +100,10 @@ export function suggestions(dir, existing = []) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     const pm = pkgManager(dir);
     for (const s of Object.keys(pkg.scripts || {})) {
-      if (/^(pre|post)[a-z]/.test(s) && pkg.scripts[s.replace(/^(pre|post)/, '')]) continue; // npm'in kendi çalıştırdığı ön/son adımlar
+      if (/^(pre|post)[a-z]/.test(s) && pkg.scripts[s.replace(/^(pre|post)/, '')]) continue; // pre/post steps npm runs itself
       out.push({ source: 'package.json', name: PRETTY[s] || s, command: scriptCmd(pm, s) });
     }
-  } catch { /* package.json yok */ }
+  } catch { /* no package.json */ }
   try {
     const mk = fs.readFileSync(path.join(dir, 'Makefile'), 'utf8');
     const seen = new Set();
@@ -112,17 +112,17 @@ export function suggestions(dir, existing = []) {
       seen.add(m[1]);
       out.push({ source: 'Makefile', name: m[1], command: `make ${m[1]}` });
     }
-  } catch { /* Makefile yok */ }
+  } catch { /* no Makefile */ }
   return out.filter((s) => !have.has(s.command)).slice(0, 20);
 }
 
-// ---------- Çalıştırma ----------
-const procs = new Map(); // komut id -> çalışma (çalışan ya da son biten)
+// ---------- Running ----------
+const procs = new Map(); // command id -> run (running or last finished)
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]/g;
 
 function runEnv() {
-  // launchd'de PATH dar: kabuk kendi PATH'ini kurar; yine de AI Office'in node'u ve bilinen yerler yedek olarak eklenir
-  // (kabuk: Mac'te kullanıcının login + interaktif kabuğu, Windows'ta cmd.exe; bkz. platform.js shellSpawn)
+  // PATH is narrow under launchd: the shell sets up its own PATH; AI Office's node and known locations are still added as a fallback
+  // (shell: the user's login + interactive shell on Mac, cmd.exe on Windows; see platform.js shellSpawn)
   const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   return { ...process.env, [key]: withPath([path.dirname(process.execPath), ...EXTRA_PATH], process.env[key]), AI_OFFICE_RUN: '1' };
 }
@@ -133,7 +133,7 @@ function pushLog(r, chunk) {
   r.partial = parts.pop();
   if (r.partial.length > LINE_MAX) { parts.push(r.partial); r.partial = ''; }
   for (const raw of parts) {
-    // \r ile yerinde güncellenen satırlar (ilerleme çubuğu): son hali
+    // lines updated in place with \r (progress bars): last state
     const line = raw.split('\r').pop().slice(0, LINE_MAX);
     r.lines.push(line);
     r.seq++;
@@ -165,14 +165,14 @@ export function startRun(cmd, cwd) {
     r.code = code; r.signal = signal; r.ended_at = now(); r.port = null; r.mem = 0;
     r.status = r.stopping ? 'stopped' : code === 0 ? 'ok' : 'failed';
     delete r.child;
-    // Kabuk bitti: arkasında kalan alt süreçler de gitsin (AI Office'in başlattığı şey izsiz kalmasın)
+    // Shell exited: child processes left behind go too (nothing AI Office started should linger)
     if (alive(r.pid)) killGroup(r.pid, 'SIGTERM');
   });
   return publicRun(cmd, r);
 }
 
 /**
- * SIGTERM; 1 sn sonra hâlâ yaşıyorsa SIGHUP (interaktif kabuk açılırken SIGTERM'i yok sayar), birkaç saniye sonra SIGKILL. Bitince döner.
+ * SIGTERM; if still alive after 1 s, SIGHUP (an interactive shell ignores SIGTERM while starting), SIGKILL a few seconds later. Returns when done.
  */
 export function stopRun(id) {
   const r = procs.get(id);
@@ -191,20 +191,20 @@ export function stopRun(id) {
   });
 }
 
-/** Komut silinince ya da projeden çıkınca son sonucu da unut */
+/** When a command is deleted or leaves the project, forget its last result too */
 export function forgetRun(id) { procs.delete(id); }
 
-// AI Office kapanınca (SIGTERM → process.exit, çökme) başlattığı komutlar da durur
+// When AI Office exits (SIGTERM → process.exit, crash) the commands it started stop too
 process.on('exit', () => { for (const r of procs.values()) if (r.status === 'running') killGroup(r.pid, 'SIGTERM'); });
 
-// ---------- Bellek ve port: süreç grubundaki her süreç (ps), dinleyen HTTP sunucusu (önizlemelerle aynı tespit) ----------
+// ---------- Memory and port: every process in the process group (ps), listening HTTP server (same detection as previews) ----------
 let metricsAt = 0, metricsJob = null;
 export function refreshMetrics(tsIp) {
   const running = [...procs.values()].filter((r) => r.status === 'running');
   if (!running.length) return Promise.resolve();
   if (metricsJob) return metricsJob;
   if (Date.now() - metricsAt < 4000) return Promise.resolve();
-  if (IS_WIN) return Promise.resolve(); // Windows'ta süreç grubu ve lsof yok: bellek ve port gösterilmez
+  if (IS_WIN) return Promise.resolve(); // No process groups or lsof on Windows: memory and port are not shown
   metricsJob = (async () => {
     try {
       const { stdout } = await execRun('ps', ['-axo', 'pid=,pgid=,rss='], { maxBuffer: 8 * 1024 * 1024 });
@@ -216,12 +216,12 @@ export function refreshMetrics(tsIp) {
         mem.set(+m[2], (mem.get(+m[2]) || 0) + +m[3]);
       }
       let devs = [];
-      try { devs = await listDevServers(tsIp); } catch { /* lsof yok */ }
+      try { devs = await listDevServers(tsIp); } catch { /* no lsof */ }
       for (const r of running) {
         r.mem = Math.round((mem.get(r.pid) || 0) / 1024);
         r.port = devs.find((d) => pgidOf.get(d.pid) === r.pid)?.port || null;
       }
-    } catch { /* ps yok */ }
+    } catch { /* no ps */ }
     metricsAt = Date.now();
     metricsJob = null;
   })();
@@ -238,7 +238,7 @@ export function runLogs(id) {
   const r = procs.get(id);
   return r ? { lines: r.lines, seq: r.seq } : { lines: [], seq: 0 };
 }
-/** Çalışan komutlar (Background ve oturum başlığı için), projesiyle */
+/** Running commands (for Background and the session header), with their project */
 export function activeRuns() {
   return [...procs.values()].filter((r) => r.status === 'running').map((r) => {
     const cmd = runCommandsRepo.get(r.id) || { id: r.id, project_id: r.project_id, name: r.name, command: r.command, folder: null, sort: 0 };
@@ -247,7 +247,7 @@ export function activeRuns() {
 }
 
 // ---------- HTTP ----------
-/** Rotalar: index.js tek satırla bağlar. projectHome: projenin ana klasörü; tsIp(): Tailscale adresi (önizleme tespiti için) */
+/** Routes: index.js wires them up in one line. projectHome: the project's main folder; tsIp(): Tailscale address (for preview detection) */
 export function runRoutes(app, { wrap, fail, projectHome, tsIp }) {
   const proj = (pid) => { const p = projectsRepo.get(pid); if (!p) throw fail(404, 'Project not found'); return p; };
   const cmdOf = (id) => { const c = runCommandsRepo.get(id); if (!c) throw fail(404, 'Command not found'); return c; };
@@ -278,14 +278,14 @@ export function runRoutes(app, { wrap, fail, projectHome, tsIp }) {
     if (!row) throw fail(400, 'Write a command');
     res.json(publicRun(row));
   }));
-  // Silmeden önce çalışıyorsa durdurulur; satır döner (Undo)
+  // Stopped first if running; returns the row (Undo)
   app.delete('/api/run/commands/:id', wrap(async (req, res) => {
     cmdOf(req.params.id);
     await stopRun(req.params.id);
     forgetRun(req.params.id);
     res.json({ removed: runCommandsRepo.remove(req.params.id) });
   }));
-  // Çalıştır. Zaten çalışıyorsa 409; restart: true ile önce durdurulur
+  // Run. 409 if already running; with restart: true it is stopped first
   app.post('/api/run/:id/start', wrap(async (req, res) => {
     const c = cmdOf(req.params.id);
     if (procs.get(c.id)?.status === 'running') {

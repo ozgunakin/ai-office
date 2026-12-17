@@ -1,4 +1,4 @@
-// Proje Run: komut listesi (ekle, düzenle, sırala, sil + geri koy), öneriler, çalıştırma (çıkış kodu, günlük) ve durdurma
+// Project Run: command list (add, edit, reorder, delete + restore), suggestions, running (exit code, log) and stopping
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

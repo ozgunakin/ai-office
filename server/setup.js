@@ -1,5 +1,5 @@
-// Kurulum yardımcısı (Settings → Model Accounts → Set up): bir modeli bağlamak için ne gerekiyor, bu Mac'te ne var.
-// Sadece okur: hiçbir şey kurmaz, dosya yazmaz. Kurulum komutlarını kullanıcı ya da onun açtığı kurulum oturumu çalıştırır.
+// Setup helper (Settings → Model Accounts → Set up): what is needed to connect a model and what this Mac has.
+// Read only: installs nothing, writes no files. Install commands are run by the user or by the setup session they open.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,9 +8,9 @@ import { IS_WIN } from './platform.js';
 const HOME = os.homedir();
 
 /**
- * Sağlayıcı başına: bağlanma yolları (Add account'taki auth değeriyle), AI Office içinde hazır mı, Terminal'de kullanmak için komut.
- * ChatGPT (Codex), Gemini CLI ve Kimi Code AI Office'in kendi paketleriyle gelir; Claude oturumları da SDK'nın kendi ikilisiyle çalışır,
- * sadece abonelik girişi `claude` programını ister.
+ * Per provider: ways to connect (with the auth value from Add account), whether it is ready inside AI Office, the command to use it in Terminal.
+ * ChatGPT (Codex), Gemini CLI and Kimi Code ship with AI Office's own packages; Claude sessions also run on the SDK's own binary,
+ * only the subscription sign-in needs the `claude` program.
  */
 export const SETUP = {
   claude: {
@@ -45,12 +45,12 @@ export const SETUP = {
   },
 };
 
-/** Terminal'in PATH'i: launchd'nin PATH'i dar olduğu için bilinen kurulum yerleri de bakılır (nvm'deki her node sürümü dahil). */
+/** Terminal's PATH: since launchd's PATH is narrow, known install locations are checked too (including every node version in nvm). */
 export function searchDirs(env = process.env, home = HOME) {
   const nvm = path.join(home, '.nvm', 'versions', 'node');
   let nodes = [];
-  try { nodes = fs.readdirSync(nvm).sort().reverse().map((v) => path.join(nvm, v, 'bin')); } catch { /* nvm yok */ }
-  // Windows'ta PATH ; ile ayrılır ve adı Path olabilir; npm'in genel programları %APPDATA%\npm'de
+  try { nodes = fs.readdirSync(nvm).sort().reverse().map((v) => path.join(nvm, v, 'bin')); } catch { /* no nvm */ }
+  // On Windows PATH is separated by ; and may be named Path; npm's global programs are in %APPDATA%\npm
   const pathVar = env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'];
   const extra = IS_WIN
     ? [path.join(home, '.local', 'bin'), env.APPDATA && path.join(env.APPDATA, 'npm'), path.join(home, '.bun', 'bin'), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Volta', 'bin')]
@@ -58,22 +58,22 @@ export function searchDirs(env = process.env, home = HOME) {
   const dirs = [...String(pathVar || '').split(path.delimiter), ...extra];
   return [...new Set(dirs.filter(Boolean))];
 }
-/** Çalıştırılabilir program: Mac'te çalıştırma izni olan dosya, Windows'ta .exe / .cmd / .bat uzantılısı (izin kavramı yok) */
+/** Executable program: on Mac a file with execute permission, on Windows one with a .exe / .cmd / .bat extension (no permission concept) */
 const WIN_EXT = ['.exe', '.cmd', '.bat'];
 export function findBin(name, dirs) {
   for (const d of dirs) {
     if (IS_WIN) {
-      for (const ext of WIN_EXT) { const p = path.join(d, name + ext); try { if (fs.statSync(p).isFile()) return p; } catch { /* yok */ } }
+      for (const ext of WIN_EXT) { const p = path.join(d, name + ext); try { if (fs.statSync(p).isFile()) return p; } catch { /* none */ } }
       continue;
     }
     const p = path.join(d, name);
-    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch { /* yok */ }
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch { /* none */ }
   }
   return null;
 }
 const tilde = (p) => (p && p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
 
-/** Bu Mac'te ne var: her sağlayıcının Terminal programı, npm ve Homebrew (kurulum komutları için). */
+/** What this Mac has: each provider's Terminal program, npm and Homebrew (for install commands). */
 export function detectSetup({ env = process.env, home = HOME } = {}) {
   const dirs = searchDirs(env, home);
   const tools = { npm: tilde(findBin('npm', dirs)), brew: tilde(findBin('brew', dirs)) };
@@ -82,7 +82,7 @@ export function detectSetup({ env = process.env, home = HOME } = {}) {
   return { providers, tools };
 }
 
-/** Kurulum oturumunun ilk mesajı: kullanıcı görür, model adım adım yol gösterir. Anahtar/parola sohbete yazılmaz. */
+/** First message of the setup session: the user sees it, the model guides step by step. Keys/passwords are never written to the chat. */
 export function setupPrompt(provider, info) {
   const p = info.providers[provider];
   const ways = p.ways.map((w) => `- ${w.title}: ${w.need} Get it at ${w.where}. ${w.cost}`);

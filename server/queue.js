@@ -1,7 +1,7 @@
-// Mesaj kuyruğu: ajan çalışırken yazılan mesajlar sırayla, tur bitince tek tek gönderilir.
-// Kuyruk sunucuda durur (sayfa kapansa da, telefondan yazılsa da çalışır). Gönderim normal mesajla aynı yoldan gider
-// (sağlayıcıdan bağımsız: Claude, Codex, Gemini, Kimi). Onay beklerken gönderilmez; hata, kullanım limiti, kullanıcının
-// Stop'u, oturumun kapanması ya da AI Office'in yeniden başlaması kuyruğu durdurur ("paused"); kullanıcı devam ettirir.
+// Message queue: messages written while the agent is working are sent one by one, in order, when the turn ends.
+// The queue lives on the server (works even if the page is closed or messages come from a phone). Sending uses the same path as a normal message
+// (provider-agnostic: Claude, Codex, Gemini, Kimi). Nothing is sent while awaiting approval; an error, usage limit, the user's
+// Stop, the session closing or AI Office restarting stops the queue ("paused"); the user resumes it.
 import crypto from 'node:crypto';
 import { db, now, sessionsRepo } from './db.js';
 import { broadcastBoard, live, statusHooks } from './live.js';
@@ -11,7 +11,7 @@ db.exec(`
     id          TEXT PRIMARY KEY,
     session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     text        TEXT NOT NULL,
-    attachments TEXT NOT NULL DEFAULT '[]', -- takeUploads'un kısa bilgileri (id, ad, tür, boy)
+    attachments TEXT NOT NULL DEFAULT '[]', -- short info from takeUploads (id, name, type, size)
     position    REAL NOT NULL,
     created_at  INTEGER NOT NULL
   );
@@ -23,10 +23,10 @@ db.exec(`
   );
 `);
 
-export const QUEUE_MAX = 20; // oturum başına
+export const QUEUE_MAX = 20; // per session
 export const QUEUE_TEXT_MAX = 100_000;
 const BUSY = ['running', 'waiting'];
-// Her oturum kartında okunur (publicSession): hazır sorgular
+// Read on every session card (publicSession): prepared statements
 const countQ = db.prepare('SELECT COUNT(*) n FROM queue WHERE session_id = ?');
 const pausedQ = db.prepare('SELECT reason FROM queue_paused WHERE session_id = ?');
 const row = (r) => r && { id: r.id, session_id: r.session_id, text: r.text, attachments: JSON.parse(r.attachments || '[]'), position: r.position, created_at: r.created_at };
@@ -42,7 +42,7 @@ export const queueRepo = {
     db.prepare('INSERT INTO queue (id, session_id, text, attachments, position, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(r.id, r.session_id, r.text, r.attachments, r.position, r.created_at);
     return row(r);
   },
-  /** Silineni yerine geri koy (Undo): aynı id ve sıra */
+  /** Put a deleted one back (Undo): same id and position */
   restore(r) {
     db.prepare('INSERT OR REPLACE INTO queue (id, session_id, text, attachments, position, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(r.id, r.session_id, r.text, JSON.stringify(r.attachments || []), r.position, r.created_at || now());
@@ -50,7 +50,7 @@ export const queueRepo = {
   },
   setText: (id, text) => db.prepare('UPDATE queue SET text = ? WHERE id = ?').run(text, String(id)),
   remove: (id) => db.prepare('DELETE FROM queue WHERE id = ?').run(String(id)),
-  /** Verilen sıraya göre 1, 2, 3…; listede olmayanlar sonda eski sıralarıyla kalır */
+  /** 1, 2, 3… in the given order; ones not in the list go last, keeping their old order */
   reorder(sid, ids) {
     const cur = this.list(sid);
     const known = new Set(cur.map((r) => r.id));
@@ -63,22 +63,22 @@ export const queueRepo = {
   unpause: (sid) => db.prepare('DELETE FROM queue_paused WHERE session_id = ?').run(String(sid)),
 };
 
-// AI Office yeniden başladı: kuyrukta bekleyenler kendiliğinden gitmesin, kullanıcı devam ettirsin
+// AI Office restarted: queued messages should not go out on their own, the user resumes
 db.prepare(`INSERT OR IGNORE INTO queue_paused (session_id, reason, at) SELECT DISTINCT session_id, 'restart', ? FROM queue`).run(now());
 
-/** War Room kartı ve oturum listesi için: kaç mesaj sırada, duruyorsa neden */
+/** For the War Room card and session list: how many messages are queued, and why it is paused if so */
 export function queueInfo(sid) {
   const n = queueRepo.count(sid);
   return n ? { queued: n, queue_paused: queueRepo.paused(sid) } : { queued: 0, queue_paused: null };
 }
 
-let sender = null; // (sessionId, text, attachments) => seq; index.js normal gönderim yolunu verir
-const pumping = new Set(); // gönderilmekte olan
-const hold = new Set();    // "şimdi gönder" sürerken (durdur + gönder) tur sonu kuyruğu tetiklemesin
+let sender = null; // (sessionId, text, attachments) => seq; index.js provides the normal send path
+const pumping = new Set(); // currently being sent
+const hold = new Set();    // while "send now" is in progress (stop + send) the end of turn must not trigger the queue
 
-/** Kuyruk değişti: panolar (War Room kartı) ve açık oturum sayfası (gömülü bölme dahil) tazelensin */
+/** Queue changed: refresh boards (War Room card) and the open session page (including embedded pane) */
 function changed(sid) {
-  if (!queueRepo.count(sid)) queueRepo.unpause(sid); // boş kuyruk durmuş sayılmaz
+  if (!queueRepo.count(sid)) queueRepo.unpause(sid); // an empty queue does not count as paused
   const info = queueInfo(sid);
   broadcastBoard({ type: 'queue', id: sid, ...info });
   const l = live.get(sid);
@@ -91,7 +91,7 @@ function pause(sid, reason) {
   changed(sid);
 }
 
-/** Sıradaki mesajı gönder: oturum boştaysa, kuyruk durmamışsa ve şu an başka gönderim yoksa */
+/** Send the next message: if the session is idle, the queue is not paused and no other send is in progress */
 export async function pump(sid) {
   if (!sender || pumping.has(sid) || hold.has(sid) || queueRepo.paused(sid)) return false;
   const l = live.get(sid);
@@ -106,7 +106,7 @@ export async function pump(sid) {
   try {
     await sender(sid, next.text, next.attachments);
   } catch (e) {
-    queueRepo.restore(next); // gönderilemedi: başa geri koy ve dur
+    queueRepo.restore(next); // could not send: put it back at the front and pause
     queueRepo.pause(sid, 'failed');
     console.error('queue: send failed', e?.message || e);
   } finally {
@@ -116,7 +116,7 @@ export async function pump(sid) {
   return true;
 }
 
-// Tur sonu: normal biterse sıradaki gider; hata/limit/kapanma kuyruğu durdurur. Onay beklerken (waiting) bir şey olmaz.
+// End of turn: on a normal finish the next one goes; error/limit/close pauses the queue. Nothing happens while awaiting approval (waiting).
 statusHooks.add((l, prev, status) => {
   const sid = l.id;
   if (hold.has(sid) || !BUSY.includes(prev)) return;
@@ -131,12 +131,12 @@ export function enqueue(sid, text, attachments = []) {
   if (queueRepo.count(sid) >= QUEUE_MAX) throw Object.assign(new Error(`Up to ${QUEUE_MAX} queued messages`), { status: 400 });
   const r = queueRepo.add(sid, t, attachments);
   changed(sid);
-  // Tur bu arada bittiyse beklemeden gider
+  // If the turn already ended meanwhile, send without waiting
   setImmediate(() => pump(sid).catch(() => {}));
   return r;
 }
 
-/** Kullanıcı Stop'a bastı ya da oturum yeni sürüme taşınıyor: tur sonu sıradaki gitmesin */
+/** The user pressed Stop or the session is moving to a new version: do not send the next one at end of turn */
 export function queueStopped(sid, reason = 'stopped') { pause(sid, reason); }
 
 const settle = async (sid, ms) => {
@@ -144,7 +144,7 @@ const settle = async (sid, ms) => {
   while (Date.now() < end && BUSY.includes(live.get(sid)?.status)) await new Promise((r) => setTimeout(r, 100));
 };
 
-/** Şimdi gönder: çalışan turu durdur, bu mesajı hemen gönder (kuyruğun geri kalanı bu tur bitince sürer) */
+/** Send now: stop the running turn and send this message immediately (the rest of the queue continues after this turn) */
 export async function sendNow(sid, text, attachments = []) {
   hold.add(sid);
   try {
@@ -165,7 +165,7 @@ export function resumeQueue(sid) {
   setImmediate(() => pump(sid).catch(() => {}));
 }
 
-/** HTTP uçları; index.js tek satırla bağlar */
+/** HTTP endpoints; index.js wires them up in one line */
 export function queueRoutes(app, { wrap, fail, send, takeUploads }) {
   sender = send;
   const sessionOf = (id) => { const s = sessionsRepo.get(id); if (!s) throw fail(404, 'Session not found'); return s; };
@@ -196,7 +196,7 @@ export function queueRoutes(app, { wrap, fail, send, takeUploads }) {
     resumeQueue(s.id);
     res.json(state(s.id));
   }));
-  // Şimdi gönder: kuyruktaki bir mesaj ({id}) ya da mesaj kutusundaki yazı ({text, attachments})
+  // Send now: a queued message ({id}) or the text in the message box ({text, attachments})
   app.post('/api/sessions/:id/queue/now', wrap(async (req, res) => {
     const s = sessionOf(req.params.id);
     let text, atts;

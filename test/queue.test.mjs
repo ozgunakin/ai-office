@@ -1,4 +1,4 @@
-// Mesaj kuyruğu: tur bitince sıradaki gider; hata/limit/Stop durdurur; devam ettirince sürer; "şimdi gönder" turu keser
+// Message queue: the next one goes when the turn ends; error/limit/Stop pauses; resuming continues; "send now" cuts the turn
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ const Q = await import('../server/queue.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tick = () => sleep(20);
 
-// Sahte oturum: send kullanıcı mesajı yazar ve "running" olur; tur sonunu test elle verir
+// Fake session: send writes the user message and becomes "running"; the test ends the turn by hand
 class FakeLive extends LiveSession {
   constructor(s) { super(s, { id: 'x' }); this.sent = []; this.interrupted = 0; }
   send(text) { this.sent.push(text); return this.userMessage(text); }
@@ -79,7 +79,7 @@ test('adding while the session is idle sends right away; a paused queue waits', 
   await tick();
   assert.deepEqual(l.sent, ['now']);
   l.setStatus('error');
-  Q.enqueue(l.id, 'later'); // hata sonrası boş kuyruğa eklenen: oturum boşta değil (error) ama durmuş da değil
+  Q.enqueue(l.id, 'later'); // added to an empty queue after an error: the session is not idle (error) but not paused either
   await tick();
   assert.deepEqual(l.sent, ['now', 'later'], 'error with an empty queue does not pause it');
   l.close();
@@ -99,7 +99,7 @@ test('send now stops the turn and sends; the rest goes after it', async () => {
 
 test('order, edit, remove and restore', () => {
   const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: 'claude', account_id: 'x', mode: 'chat', title: 't' });
-  Q.queueRepo.pause(s.id, 'restart'); // gönderilmesin
+  Q.queueRepo.pause(s.id, 'restart'); // must not be sent
   const a = Q.queueRepo.add(s.id, 'a'), b = Q.queueRepo.add(s.id, 'b'), c = Q.queueRepo.add(s.id, 'c');
   Q.queueRepo.reorder(s.id, [c.id, a.id]);
   assert.deepEqual(Q.queueRepo.list(s.id).map((r) => r.text), ['c', 'a', 'b']);

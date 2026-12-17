@@ -1,4 +1,4 @@
-// Claude oturumu (Agent SDK): sohbet = araçsız, ajan = Claude Code. Abonelik ya da API anahtarıyla çalışır.
+// Claude session (Agent SDK): chat = no tools, agent = Claude Code. Works with a subscription or an API key.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +16,7 @@ fs.mkdirSync(CHAT_DIR, { recursive: true });
 export const CLAUDE_MODES = ['default', 'acceptEdits', 'auto', 'plan'];
 const CHAT_PROMPT = 'You are Claude, a helpful assistant inside the user\'s AI Office. Answer in the language the user writes in. Use Markdown when it helps.';
 
-/** Basit kuyruk: SDK'ya streaming input olarak verilir. */
+/** Simple queue: fed to the SDK as streaming input. */
 class InputChannel {
   #items = []; #waiters = []; #closed = false;
   push(item) { const w = this.#waiters.shift(); if (w) w({ value: item, done: false }); else this.#items.push(item); }
@@ -36,7 +36,7 @@ export class ClaudeLive extends LiveSession {
     this.pending = new Map();
     this.input = new InputChannel();
     const chat = session.mode === 'chat';
-    // provider_sid zaten varsa Claude tarafında oturum dosyası vardır: kaldığı yerden devam et
+    // If provider_sid exists there is a session file on Claude's side: resume from where it left off
     const resume = !!session.provider_sid;
     const sid = session.provider_sid || crypto.randomUUID();
     if (!session.provider_sid) sessionsRepo.update(this.id, { provider_sid: sid });
@@ -48,7 +48,7 @@ export class ClaudeLive extends LiveSession {
         env,
         ...(session.model ? { model: session.model } : {}),
         permissionMode: chat ? 'default' : (session.permission || 'default'),
-        // Claude Code oturumu Terminal'deki gibi açılır: AI Office talimat ya da hafıza eklemez (Claude kendi dosyalarını kendisi okur)
+        // The Claude Code session opens as in Terminal: AI Office adds no instructions or memory (Claude reads its own files)
         ...(chat ? { tools: [], systemPrompt: CHAT_PROMPT, settingSources: [] } : { systemPrompt: { type: 'preset', preset: 'claude_code' } }),
         canUseTool: (toolName, input, opts) => this.#askPermission(toolName, input, opts),
       },
@@ -59,14 +59,14 @@ export class ClaudeLive extends LiveSession {
   send(text, attachments = []) {
     const seq = this.userMessage(text, attachments);
     if (!attachments.length && !this.sending) { this.input.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null }); return seq; }
-    // Ekler diskten okunur (PDF'in sayfa sayısı da): mesajlar sırası bozulmadan arka arkaya gider
+    // Attachments are read from disk (PDF page count too): messages go out back to back without reordering
     const turn = async () => {
       const { parts, notes } = await prepareAttachments(attachments, { pdf: 'native', maxPdfPages: CLAUDE_PDF_PAGES });
       for (const n of notes) this.emit({ kind: 'info', text: n });
-      // Resimler ve belgeler metinden önce (Anthropic'in önerdiği sıra)
+      // Images and documents before text (Anthropic's recommended order)
       const content = parts.filter((p) => p.type !== 'text').map((p) => (p.type === 'image' ? { type: 'image', source: { type: 'base64', media_type: p.mime, data: p.data } }
         : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.data }, title: p.name }));
-      // Metin olarak giden PDF'ler mesajla tek metin bloğunda, önde: geçmiş dosyasında tek kullanıcı mesajı olsun (external.js eşleştirmesi)
+      // PDFs sent as text go in a single text block with the message, first: so the history file has a single user message (external.js matching)
       const body = [...parts.filter((p) => p.type === 'text').map((p) => p.text), text].filter(Boolean).join('\n\n');
       if (body) content.push({ type: 'text', text: body });
       if (!this.closed) this.input.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null });
@@ -103,7 +103,7 @@ export class ClaudeLive extends LiveSession {
     return [...this.pending.entries()].map(([reqId, p]) => ({ reqId, toolName: p.toolName }));
   }
 
-  /** Kalıcı olmayan bekleyen onay olayları; yeniden bağlanan istemciye tekrar gönderilir. */
+  /** Non-persistent pending approval events; resent to a reconnecting client. */
   lastPermissionEvents() {
     return [...this.pending.values()].map((p) => p.ev);
   }
@@ -130,7 +130,7 @@ export class ClaudeLive extends LiveSession {
     this.emit({ kind: 'mode', mode }, { persist: false });
   }
 
-  /** Konuşmayı özetleyip bağlamı küçült (Claude Code'daki /compact). Sohbete "/compact" mesajı olarak görünmez. */
+  /** Summarize the conversation to shrink the context (/compact in Claude Code). Not shown in the chat as a "/compact" message. */
   compact() {
     this.lastActivity = Date.now();
     this.emit({ kind: 'info', text: 'Compacting the conversation…' });
@@ -138,14 +138,14 @@ export class ClaudeLive extends LiveSession {
     this.input.push({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null });
   }
 
-  /** Bağlamın ne kadar dolu olduğu (son cevabın kullanımından, ek model çağrısı yok) */
+  /** How full the context is (from the last response's usage, no extra model call) */
   async #updateContext() {
     try {
       const u = await this.q.getContextUsage({ detail: 'summary' });
       if (!u?.maxTokens) return;
       sessionsRepo.setFlags(this.id, { ctx_tokens: u.totalTokens, ctx_max: u.maxTokens });
       this.emit({ kind: 'context', tokens: u.totalTokens, max: u.maxTokens }, { persist: false });
-    } catch { /* eski sürüm ya da kapalı */ }
+    } catch { /* old version or closed */ }
   }
 
   async setModel(model) {
@@ -157,7 +157,7 @@ export class ClaudeLive extends LiveSession {
   dispose() {
     for (const p of this.pending.values()) p.done({ behavior: 'deny', message: 'Session closed' }, 'closed');
     this.input.close();
-    try { this.q.close(); } catch { /* kapalı */ }
+    try { this.q.close(); } catch { /* closed */ }
   }
 
   async #pump() {
@@ -165,8 +165,8 @@ export class ClaudeLive extends LiveSession {
       for await (const msg of this.q) {
         this.lastActivity = Date.now();
         if (msg.type === 'rate_limit_event') { this.#rateLimit(msg.rate_limit_info); continue; }
-        // SDK'nın total_cost_usd'si oturumun bu hesaptaki birikmiş toplamı (süreç yeniden başlasa da devam eder):
-        // bu turun maliyeti = yeni toplam - son görülen toplam. Toplam düşmüşse SDK sıfırlamıştır, hepsi bu turundur.
+        // The SDK's total_cost_usd is the session's running total on this account (continues across process restarts):
+        // this turn's cost = new total - last seen total. If the total dropped, the SDK reset it and all of it is this turn's.
         let turnCost = 0;
         if (msg.type === 'result') {
           const total = msg.total_cost_usd || 0;
@@ -200,7 +200,7 @@ export class ClaudeLive extends LiveSession {
   }
 }
 
-// ---------- Mesaj → arayüz olayı ----------
+// ---------- Message → UI event ----------
 const NOISE = /^\s*<(system-reminder|local-command-|command-|user-prompt-submit-hook|task-notification)/;
 
 function toolResultText(content) {
@@ -244,9 +244,9 @@ function claudeMessageToEvents(msg) {
   }
 }
 
-// ---------- Hesabın kullanabildiği modeller ----------
+// ---------- Models available to the account ----------
 const modelCache = new Map(); // accountId -> { at, list }
-/** SDK'nın listesini almak için mesaj göndermeden kısa bir sorgu açıp kapatıyoruz (model çağrısı yapılmaz). */
+/** To get the SDK's list we open and close a short query without sending a message (no model call). */
 export async function claudeModels(account, env) {
   const c = modelCache.get(account.id);
   if (c && Date.now() - c.at < 6 * 3600 * 1000) return c.list;
@@ -259,13 +259,13 @@ export async function claudeModels(account, env) {
     return out;
   } finally {
     input.close();
-    try { q.close(); } catch { /* kapalı */ }
+    try { q.close(); } catch { /* closed */ }
   }
 }
 
-// ---------- Bu Mac'teki Claude Code oturumları (içe aktarma) ----------
+// ---------- Claude Code sessions on this Mac (import) ----------
 let lock = Promise.resolve();
-/** SDK oturum dosyalarını CLAUDE_CONFIG_DIR'den okur; ek hesaplar için ortamı geçici değiştiriyoruz. */
+/** The SDK reads session files from CLAUDE_CONFIG_DIR; for extra accounts we change the environment temporarily. */
 export function withConfigDir(dir, fn) {
   const runIt = async () => {
     const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -288,7 +288,7 @@ export async function listClaudeCodeSessions(account, limit = 200) {
   }));
 }
 
-/** Claude Code geçmişi: ana konuşmadaki her mesaj için arayüz olayları (alt ajanlar ve sistem mesajları hariç). */
+/** Claude Code history: UI events for each message in the main conversation (excluding subagents and system messages). */
 export async function claudeTranscript(account, providerSid, dir) {
   const msgs = await withConfigDir(account.config_dir, () => getSessionMessages(providerSid, dir ? { dir } : undefined));
   return msgs.filter((m) => !m.parent_tool_use_id && m.type !== 'system')

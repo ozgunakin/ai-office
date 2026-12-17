@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Ask memory: notlar yol ve tarihle modele gider, boş dosya atlanır, çok uzun metin kesilir; desteklenmeyen sağlayıcı reddedilir
+// Ask memory: notes go to the model with path and date, empty files skipped, very long text truncated; unsupported provider rejected
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aio-ask-test-')));
 process.env.HOME = path.join(root, 'home');
-process.env.USERPROFILE = process.env.HOME; // Windows'ta os.homedir() buradan okur
+process.env.USERPROFILE = process.env.HOME; // on Windows os.homedir() reads from here
 process.env.AI_OFFICE_HOME = path.join(root, 'data');
 fs.mkdirSync(process.env.HOME, { recursive: true });
 const { db } = await import('../server/db.js');

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLater, addLater, removeLater, hasRule, ruleCurrent, addRule, removeRule } from '../server/later.js';
 
-// Later: liste projenin not dosyasındaki "## Later" bölümü; ekleme/silme sadece o bölüme, diğer satırlara dokunmadan
+// Later: the list is the "## Later" section of the project's notes file; adds/removes touch only that section, not other lines
 const notes = '# Proj\n\nSome notes.\n\n## Later\n\n- Google sign-in for Gemini\n- [ ] Try Kimi tools with a real model\n\n## Decisions\n\n- keep it simple\n';
 
 test('reads only the Later section', () => {
@@ -25,7 +25,7 @@ test('removes one item and leaves the rest', () => {
   const r = removeLater(notes, 'Try Kimi tools with a real model');
   assert.deepEqual(parseLater(r), ['Google sign-in for Gemini']);
   assert.ok(r.includes('- keep it simple'));
-  assert.equal(removeLater(notes, 'keep it simple'), null); // başka bölümdeki satır silinmez
+  assert.equal(removeLater(notes, 'keep it simple'), null); // a line in another section is not removed
   assert.equal(removeLater('# x\n', 'a'), null);
 });
 
@@ -37,7 +37,7 @@ test('rule block goes in once and comes out cleanly', () => {
   assert.equal(removeRule(on), g);
   assert.equal(removeRule(addRule('')), '');
   assert.equal(removeRule(g), g);
-  // eski metinli blok: Turn on yerine bugünkünü koyar, dosyanın geri kalanı aynı
+  // block with old text: replaced by the current one instead of Turn on, rest of the file unchanged
   const old = `${g}\n<!-- ai-office:later -->\nold text\n<!-- /ai-office:later -->\n`;
   assert.ok(hasRule(old) && !ruleCurrent(old));
   const up = addRule(old);

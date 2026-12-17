@@ -1,4 +1,4 @@
-// Compare: aynı soru 2–4 modele; grup, ortak mesaj, "Continue with this" (+ Undo), Archive all (+ Undo)
+// Compare: same question to 2–4 models; group, shared message, "Continue with this" (+ Undo), Archive all (+ Undo)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ process.env.AI_OFFICE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'aio-compare-
 const { accountsRepo, eventsRepo, sessionsRepo } = await import('../server/db.js');
 const { cleanPicks, compareRepo, lastTurnMs, mountCompare, READ_ONLY } = await import('../server/compare.js');
 
-// Express yerine küçük bir yönlendirici: uçlar doğrudan çağrılır
+// A small router instead of Express: endpoints are called directly
 const routes = new Map();
 const app = { get: (p, h) => routes.set(`GET ${p}`, h), post: (p, h) => routes.set(`POST ${p}`, h) };
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -22,7 +22,7 @@ const deps = {
   takeUploads: () => [],
   broadcastBoard: () => {},
   ensureLive: async (s) => ({ send: (msg) => { sent.push([s.id, msg]); return 1; } }),
-  // index.js'teki createSession'ın sadeleşmiş hali: kaydet, after(s), gönder
+  // Simplified version of createSession in index.js: save, after(s), send
   createSession: async (b, { after } = {}) => {
     if (b.account_id === 'broken') throw fail(400, 'Pick an enabled account');
     const s = sessionsRepo.insert({ id: crypto.randomUUID(), provider: accountsRepo.get(b.account_id).provider, account_id: b.account_id, mode: b.mode, title: b.title, permission: b.permission, model: b.model });
@@ -98,7 +98,7 @@ test('Continue with this: others stop and are archived, chosen leaves the group;
   assert.equal(sessionsRepo.get(b).archived, 0);
   assert.equal(sessionsRepo.get(a).archived, 1);
   assert.equal(compareRepo.get(r.id).chosen, b);
-  // Sonraki mesaj sadece arşivlenmemiş üyelere: hiç kalmadı
+  // The next message goes only to unarchived members: none left
   await assert.rejects(call('POST', '/api/compare/:id/messages', { text: 'x' }, { id: r.id }), /No model/);
   await call('POST', '/api/compare/:id/unchoose', { archived: ch.archived }, { id: r.id });
   assert.equal(compareRepo.get(r.id).chosen, null);

@@ -10,14 +10,14 @@ class AiOffice < Formula
   depends_on :macos
   depends_on "node@22"
 
-  # Paketlerin içindeki hazır programlara (claude, codex…) dokunulmasın
+  # Leave the prebuilt binaries inside the packages (claude, codex…) untouched
   skip_clean "libexec"
 
   def install
     node = Formula["node@22"]
     ENV.prepend_path "PATH", node.opt_bin
-    # Bağımlılıklar burada, bu Mac'in işlemcisine göre iner (sağlayıcıların programları dahil)
-    # (önbellek gizli klasörde: Dir["*"] onu kuruluma almaz)
+    # Dependencies are installed here, for this Mac's CPU (providers' binaries included)
+    # (the cache is in a hidden folder: Dir["*"] does not copy it into the install)
     system "npm", "ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", buildpath/".npm-cache"
     libexec.install Dir["*"]
     (bin/"ai-office").write_env_script libexec/"bin/ai-office",

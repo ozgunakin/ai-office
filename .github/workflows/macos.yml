@@ -1,6 +1,6 @@
-# Mac tek satırlık kurulum denemesi (packaging/macos/install.sh): temiz bir Mac'te kurulum, launchd ile başlatma, birkaç API çağrısı,
-# aynı betikle güncelleme (ikinci çalıştırma), durdurma ve kaldırma. Testler burada çalışmaz (Mac'te geliştirirken zaten çalışıyor;
-# Mac dakikaları on kat sayılıyor). Elle (Actions → macOS install → Run workflow) ya da windows dallarına push'la çalışır; sürüm çıkarmaz.
+# Mac one-line installer check (packaging/macos/install.sh): install on a clean Mac, start with launchd, a few API calls,
+# update with the same script (second run), stop and uninstall. Tests do not run here (they already run during Mac development;
+# Mac minutes count ten times). Runs manually (Actions → macOS install → Run workflow) or on push to windows branches; does not publish a release.
 name: macOS install
 
 on:
@@ -20,7 +20,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 25
     env:
-      # Deneme kurulumu kullanım istatistiği göndermesin (ai-office start bunu servise de geçirir)
+      # The test install must not send usage stats (ai-office start passes this on to the service)
       AI_OFFICE_TELEMETRY: '0'
     steps:
       - uses: actions/checkout@v7
@@ -48,7 +48,7 @@ jobs:
           tok="$("$aio" token)"
           curl -fsS "$base/hello.json" | grep -q '"machine":"Mac"'
           curl -fsS -H "Authorization: Bearer $tok" "$base/api/overview" | grep -q '"machine":"Mac"'
-          # ai-office open'ın kodu: bir kez ana anahtarla değişir, ikinci kez değişmez
+          # The ai-office open code: exchanged for the main key once, not a second time
           code="$(curl -fsS -X POST -H "Authorization: Bearer $tok" "$base/api/local-key/code" | node -pe 'JSON.parse(require("fs").readFileSync(0)).code')"
           body="{\"code\":\"$code\"}"
           curl -fsS -X POST -H "Origin: $base" -H 'Content-Type: application/json' -d "$body" "$base/api/local-key" | grep -q "$tok"
@@ -73,7 +73,7 @@ jobs:
           "$aio" uninstall
           test ! -e "$aio"
           test ! -e "$HOME/.local/share/ai-office"
-          test -d "$HOME/.ai-office" # veri kalır
+          test -d "$HOME/.ai-office" # data stays
 
       - name: Logs
         if: always()

@@ -1,37 +1,37 @@
-// AI Office istemcisi — bağımlılıksız tek dosya.
+// AI Office client — a single dependency-free file.
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = (n, cls = '') => `<svg class="svg ${cls}"><use href="#i-${n}"/></svg>`;
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch { /* özel mod */ } },
-  del(k) { try { localStorage.removeItem(k); } catch { /* özel mod */ } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* private mode */ } },
 };
 
-// Tema: Dark (varsayılan, War Room laciverti) ya da Light; bütün sayfalara uygulanır, tercih cihazda
+// Theme: Dark (default, War Room navy) or Light; applies to all pages, preference stored on the device
 const theme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   store.set('aio-theme', t);
   syncBarColor();
-  // Grid bölmeleri ve War Room penceresi ayrı sayfa: onlar da aynı temaya geçsin
-  document.querySelectorAll('iframe.pane-frame').forEach((f) => { try { f.contentDocument.documentElement.dataset.theme = t; } catch { /* yüklenmemiş */ } });
+  // Grid panes and the War Room window are separate pages: switch them to the same theme too
+  document.querySelectorAll('iframe.pane-frame').forEach((f) => { try { f.contentDocument.documentElement.dataset.theme = t; } catch { /* not loaded */ } });
 }
 window.addEventListener('storage', (e) => { if (e.key === 'aio-theme') { document.documentElement.dataset.theme = e.newValue === 'dark' ? 'dark' : 'light'; syncBarColor(); } });
 /**
- * iPhone'da durum çubuğu (theme-color) sayfanın en üstündeki renkle aynı olsun: üstteki ışık beyaz bir bantla kesilmesin.
- * Renkler telefonda ölçüldü: Home'da ışık daha koyu, diğer sayfalarda açık mavi, oturum sayfasının başlığı telefonda lacivert.
+ * On iPhone, make the status bar (theme-color) match the color at the very top of the page so the glow isn't cut off by a white band.
+ * Colors measured on a phone: darker glow on Home, light blue on other pages, navy session page header on phones.
  */
 function syncBarColor() {
-  let route = ''; try { route = state.route; } catch { /* state henüz yok */ }
+  let route = ''; try { route = state.route; } catch { /* no state yet */ }
   const c = theme() === 'dark' ? '#040a30' : route === 'session' && matchMedia('(max-width: 860px)').matches ? '#0c1940' : route === 'home' ? '#bddff1' : '#ebf4fa';
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c);
-  // Oturum sayfasının lacivert başlığında saat beyaz yazılsın
+  // White clock over the session page's navy header
   document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', c === '#040a30' || c === '#0c1940' ? 'black' : 'default');
 }
 
-// Sol menü varsayılan ikon şeridi (ikonun üstüne gelince adı çıkar); şeridin altındaki düğme menüyü açık sabitler, tercih cihazda (`aio-nav2`).
-// Eski `aio-nav` anahtarı okunmaz: menü uzun süre hep şeritti, eski "full" tercihi kendiliğinden açmasın.
+// Left menu defaults to an icon strip (name shows on hover); the button below the strip pins the menu open, preference on the device (`aio-nav2`).
+// The old `aio-nav` key is ignored: the menu was always a strip for a long time, so an old "full" preference must not open it by itself.
 function setNavMin(min) {
   document.documentElement.classList.toggle('nav-min', min);
   syncNavRail();
@@ -52,11 +52,11 @@ const CLAUDE_MODES = { default: 'Ask before actions', acceptEdits: 'Auto-accept 
 const CODEX_SANDBOX = { 'read-only': 'Read only', 'workspace-write': 'Edit workspace', 'danger-full-access': 'Full access' };
 const GEMINI_MODES = { default: 'Ask before actions', autoEdit: 'Auto-accept edits', yolo: 'Allow everything', plan: 'Plan only (read-only)' };
 const KIMI_MODES = { default: 'Ask before actions', auto: 'Auto (safe actions)', yolo: 'Allow everything', plan: 'Plan only (read-only)' };
-// İzin modu olan ajanlar (Codex'te izin yerine sandbox var)
+// Agents with a permission mode (Codex has a sandbox instead)
 const PERM_MODES = { claude: CLAUDE_MODES, gemini: GEMINI_MODES, kimi: KIMI_MODES };
-// Oturumun AI Office dışında nerede açıldığı (places.js araçların kayıtlarından bulur)
+// Where the session was opened outside AI Office (places.js finds it in the tools' records)
 const ORIGINS = { terminal: ['Terminal', 'terminal'], vscode: ['VS Code', 'code'], desktop: ['Desktop', 'laptop'], app: ['Other app', 'layers'] };
-/** Açıldığı uygulamanın adı (AI Office'te açılanlar ve içe aktarılanlar için boş): başka uygulamada açılmışsa onun adı (Conductor, AI Office…) */
+/** Name of the app it was opened in (empty for sessions opened in AI Office and imported ones): if opened in another app, that app's name (Conductor, AI Office…) */
 const originName = (s) => (s.origin === 'app' ? s.app || 'Other app' : ORIGINS[s.origin]?.[0] || '');
 
 const state = {
@@ -69,13 +69,13 @@ const state = {
   connTab: 'accounts',
   stream: null, lastSeq: 0, tools: new Map(), perms: new Map(),
   current: null,
-  officeView: store.get('aio-office-view') === 'session' ? 'session' : 'project', // By project (varsayılan) | By session
-  projectId: null, // açık proje sayfası (__none = projesiz oturumlar)
+  officeView: store.get('aio-office-view') === 'session' ? 'session' : 'project', // By project (default) | By session
+  projectId: null, // open project page (__none = sessions without a project)
   lastResults: '',
-  memTab: ['overview', 'archive', 'decisions', 'notes', 'files'].includes(store.get('aio-mem-v2-tab')) ? store.get('aio-mem-v2-tab') : 'overview', // Main memory: Notes | Files // By session listesinin son hali (yenilemede liste boşalıp kaydırma zıplamasın)
+  memTab: ['overview', 'archive', 'decisions', 'notes', 'files'].includes(store.get('aio-mem-v2-tab')) ? store.get('aio-mem-v2-tab') : 'overview', // Main memory: Notes | Files // last state of the By session list (so the list doesn't empty and the scroll doesn't jump on refresh)
 };
 
-// 4'lü görünümün bir bölmesi: aynı uygulama, sadece tek oturum (menü, raf ve geri düğmesi yok)
+// A pane of the 4-up view: same app, a single session only (no menu, shelf or back button)
 const EMBED = new URLSearchParams(location.search).has('pane');
 if (EMBED) document.documentElement.classList.add('embed');
 
@@ -98,9 +98,9 @@ async function api(path, opts = {}) {
 }
 
 /**
- * fetch ile SSE (EventSource başlık gönderemiyor).
- * Sunucu 20 sn'de bir canlılık satırı yollar; 60 sn hiçbir şey gelmezse bağlantı ölü sayılır (Mac uykusu, telefon arka planı, ağ değişimi:
- * okuma hata vermeden sonsuza kadar bekliyordu) ve hata atılır, çağıran yeniden bağlanır.
+ * SSE over fetch (EventSource can't send headers).
+ * The server sends a keep-alive line every 20 s; if nothing arrives for 60 s the connection is considered dead (Mac sleep, phone in background, network change:
+ * the read used to wait forever without an error) and an error is thrown so the caller reconnects.
  */
 const SSE_STALL_MS = 60_000;
 async function sse(path, onEvent, signal) {
@@ -137,7 +137,7 @@ async function sse(path, onEvent, signal) {
   }
 }
 
-// ---------- Yardımcılar ----------
+// ---------- Helpers ----------
 function toast(text, ok = true, action = null) {
   const el = document.createElement('div');
   el.className = 'toast ink';
@@ -160,7 +160,7 @@ function ago(ms) {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
   return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
-// Yollar Mac'te /, Windows'ta \ ile ayrılır (sunucunun sistemine göre); yardımcılar ikisini de tanır
+// Paths use / on Mac and \ on Windows (depending on the server's OS); the helpers handle both
 const lastSep = (p) => Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
 const under = (p, dir) => !!p && !!dir && (p.startsWith(`${dir}/`) || p.startsWith(`${dir}\\`));
 const home = (p) => {
@@ -170,7 +170,7 @@ const home = (p) => {
 };
 const base = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : '');
 const acct = (id) => state.data?.accounts.find((a) => a.id === id);
-// Claude ve ChatGPT için kendi logoları, diğerleri için harf
+// Own logos for Claude and ChatGPT, a letter for the others
 const PROV_LOGO = { claude: 'logo-claude', openai: 'logo-openai' };
 const provMark = (p) => `<span class="prov-mark prov-${esc(p)}" style="background:${PROVIDERS[p]?.color || 'var(--dim)'}" title="${esc(PROVIDERS[p]?.name || p)}">${PROV_LOGO[p] ? `<svg aria-hidden="true"><use href="#i-${PROV_LOGO[p]}"/></svg>` : PROVIDERS[p]?.mark || '?'}</span>`;
 function provChip(accountId, withLabel = true) {
@@ -178,7 +178,7 @@ function provChip(accountId, withLabel = true) {
   if (!a) return '';
   return `<span class="prov">${provMark(a.provider)}<span>${PROVIDERS[a.provider].name}</span>${withLabel ? `<small>· ${esc(a.label)}${a.auth === 'api' ? ' (API)' : ''}</small>` : ''}</span>`;
 }
-// ---------- Modeller ----------
+// ---------- Models ----------
 const modelCache = {}; // accountId -> { list, default }
 async function getModels(accountId) {
   if (!modelCache[accountId]) {
@@ -188,11 +188,11 @@ async function getModels(accountId) {
   }
   return modelCache[accountId];
 }
-/** "Default" seçeneğinin etiketi: hesabın varsayılan modelinin adıyla. */
+/** Label of the "Default" option: includes the name of the account's default model. */
 function defaultModelLabel(m) {
   const d = m?.list?.find((x) => x.value === 'default');
   if (d) {
-    // "Opus 5.5 · Best for…" ya da "Use the default model (currently Opus 5.5)" → "Opus 5.5"
+    // "Opus 5.5 · Best for…" or "Use the default model (currently Opus 5.5)" → "Opus 5.5"
     const cur = (d.description || '').match(/currently ([^)]+)\)/);
     return `Default (${cur ? cur[1] : (d.description || '').split(' · ')[0] || 'recommended'})`;
   }
@@ -211,8 +211,8 @@ function modelName(accountId, value) {
 
 const project = (id) => (id ? state.data?.projects?.find((p) => p.id === id) || state.data?.archivedProjects?.find((p) => p.id === id) : null);
 /**
- * Arşivli projeler ayrı listeye alınır: menü, Home kartları ve proje seçicileri onları görmez. Oturumları (onay bekleyen ya da çalışanlar hariç)
- * arşivli sayılır, yani War Room → Archived'da görünür. Sunucu, arşivden sonra açılan yeni oturumda projeyi kendiliğinden geri getirir.
+ * Archived projects go to a separate list: the menu, Home cards and project pickers don't see them. Their sessions (except those awaiting approval or running)
+ * count as archived, i.e. they appear in War Room → Archived. The server brings the project back automatically when a new session is opened in it after archiving.
  */
 function splitProjects(d) {
   const all = [...(d.projects || []), ...(d.archivedProjects || [])];
@@ -220,7 +220,7 @@ function splitProjects(d) {
   d.projects = all.filter((p) => !p.archived_at);
   const off = new Set(d.archivedProjects.map((p) => p.id));
   for (const s of d.sessions || []) if (off.has(s.project_id) && !s.archived && !['running', 'waiting'].includes(s.live || s.status)) { s.archived = 1; s.projArchived = true; }
-  // Kendiliğinden geri gelen proje (yeni oturum açıldı): bir kez haber ver
+  // Project that came back by itself (new session opened): notify once
   if (state.prevArchived) for (const id of state.prevArchived) if (!off.has(id) && !state.unarchiving?.delete(id)) { const p = d.projects.find((x) => x.id === id); if (p) toast(`${p.name} is back from the archive: a new session started there`); }
   state.prevArchived = off;
 }
@@ -228,7 +228,7 @@ const projTag = (id) => { const p = project(id); return p ? `<span class="proj-t
 const starBtn = (s) => `<button class="btn sm icon ghost star ${s.pinned ? 'on' : ''}" type="button" data-star="${s.id}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? 'Unpin' : 'Pin'}" title="${s.pinned ? 'Unpin' : 'Pin'}">${icon(s.pinned ? 'star-fill' : 'star', 'sm')}</button>`;
 const statusPill = (s) => `<span class="status ${s}"${s==='limited'?' title="Paused because the account usage limit was reached. Retry after the limit resets or switch accounts."':''}>${s==='limited'?icon('clock','sm'):'<span class="dot"></span>'}${STATUS[s] || s}</span>`;
 const modeLabel = (s) => (s.mode === 'chat' ? 'Chat' : PROVIDERS[s.provider]?.agent || 'Agent');
-// Oturum kimliği: Claude session id / Codex thread id (yoksa uygulamanın kendi id'si); kısa gösterilir, tıklayınca tamamı kopyalanır
+// Session id: Claude session id / Codex thread id (otherwise the app's own id); shown short, clicking copies the full id
 const sidOf = (s) => s.provider_sid || s.id;
 const sidChip = (s) => sidOf(s) ? `<span class="sid" role="button" tabindex="0" data-copyid="${esc(sidOf(s))}" title="Session ID ${esc(sidOf(s))} (click to copy)">${icon('copy', 'sm')}${esc(sidOf(s).slice(0, 8))}</span>` : '';
 const originTag = (s) => {
@@ -237,7 +237,7 @@ const originTag = (s) => {
   const why = s.app === 'AI Office' ? 'Started in another AI Office on this Mac' : `Started in ${name}, outside AI Office`;
   return `<span class="r-origin" title="${esc(why)}">${icon(o[1], 'sm')}${esc(name)}</span>`;
 };
-/** Details → Started in: oturumun açıldığı yer (AI Office, zamanlı görev, Terminal, VS Code, masaüstü uygulaması, başka uygulama, içe aktarma) */
+/** Details → Started in: where the session was opened (AI Office, scheduled task, Terminal, VS Code, desktop app, another app, import) */
 function startedIn(s) {
   if (s.origin === 'imported') return [icon('download', 'sm'), 'Imported into AI Office'];
   if (!ORIGINS[s.origin]) return [icon(s.schedule_id ? 'timer' : 'session', 'sm'), s.schedule_id ? 'AI Office · scheduled task' : 'AI Office'];
@@ -245,11 +245,11 @@ function startedIn(s) {
   if (s.app === 'AI Office') return [icon('layers', 'sm'), 'Another AI Office on this Mac'];
   return [icon(ORIGINS[s.origin][1], 'sm'), originName(s)];
 }
-/** Oturum başlığındaki Sessions düğmesinin açıklaması: sağdaki oturum listesi (en son hareket eden önde, arama, aralarında geçiş) */
+/** Tooltip for the Sessions button in the session header: the session list on the right (most recent activity first, search, switching between them) */
 const railTip = (on) => (on ? 'Hide the sessions list on the right' : 'Show your sessions on the right: latest first, with search, to jump between them');
 const movedTag = (s) => (s.moved_to ? `<span class="r-moved" title="Its context moved to a new session">${icon('transfer', 'sm')}Moved</span>` : '');
 
-// ---------- Sürümler: bağlamı yeni oturuma aktarılan oturumlar (moved_to) tek oturum sayılır, listelerde son sürüm görünür ----------
+// ---------- Versions: sessions whose context was moved to a new session (moved_to) count as one session; lists show the latest version ----------
 let verCache = { src: null, byId: new Map(), prev: new Map() };
 function verMaps() {
   const ss = state.data?.sessions || [];
@@ -260,7 +260,7 @@ function verMaps() {
   }
   return verCache;
 }
-/** Oturumun bütün sürümleri, ilkinden sonuncusuna (aktarım yoksa sadece kendisi) */
+/** All versions of the session, first to last (just itself if never moved) */
 function versions(s) {
   if (!s) return [];
   const { byId, prev } = verMaps(), seen = new Set();
@@ -270,11 +270,11 @@ function versions(s) {
   while (x && !seen.has(x.id)) { seen.add(x.id); out.push(x); x = x.moved_to ? byId.get(x.moved_to) : null; }
   return out;
 }
-/** Eski sürüm: devamı başka oturumda. Yine de seni bekliyor ya da çalışıyorsa listelerde kalır (kaybolmasın) */
+/** Old version: continued in another session. Still kept in lists if it is waiting for you or running (so it isn't lost) */
 const isOldVersion = (s) => !!s.moved_to && verMaps().byId.has(s.moved_to);
-const isCurrent = (s) => (!isOldVersion(s) || ['waiting', 'running'].includes(s.live)) && !cmpHidden(s); // Compare: grup tek kart (bkz. Compare bölümü)
+const isCurrent = (s) => (!isOldVersion(s) || ['waiting', 'running'].includes(s.live)) && !cmpHidden(s); // Compare: the group is a single card (see the Compare section)
 const versionTag = (s) => { const n = isOldVersion(s) ? 0 : versions(s).length; return n > 1 ? `<span class="r-ver" title="${n} versions: the earlier ones moved their context here. Open the session to go back to them.">v${n}</span>` : ''; };
-/** Sürüm seçici (oturum başlığı ve War Room penceresi): seçince o sürüm açılır */
+/** Version picker (session header and War Room window): selecting one opens that version */
 function versionPill(s, attr) {
   const vs = versions(s); if (vs.length < 2) return '';
   const opts = vs.map((x, i) => `<option value="${x.id}" ${x.id === s.id ? 'selected' : ''}>Version ${i + 1} of ${vs.length}${i === vs.length - 1 ? ' · latest' : ` · ${ago(x.created_at)}`}</option>`).join('');
@@ -283,7 +283,7 @@ function versionPill(s, attr) {
 const branchTag = (s) => (s.branch ? `<span class="r-branch" title="Git branch">${icon('branch', 'sm')}${esc(s.branch)}</span>` : '');
 const effStatus = (s) => s.live || (s.status === 'running' || s.status === 'waiting' ? 'closed' : s.status);
 
-/** Küçük ve güvenli markdown: önce kaçış, sonra sınırlı biçim (kod blokları, başlıklar, tablolar, paragraflar). */
+/** Small, safe markdown: escape first, then limited formatting (code blocks, headings, tables, paragraphs). */
 function md(src) {
   const parts = String(src).split(/```[\w+-]*\n?([\s\S]*?)```/g);
   let html = '';
@@ -299,7 +299,7 @@ function mdBlocks(text) {
   for (let i = 0; i < lines.length;) {
     const l = lines[i];
     if (!l.trim()) { i++; continue; }
-    // Tablo: başlık satırı + ayraç (|---|:---:|) + satırlar
+    // Table: header row + separator (|---|:---:|) + rows
     if (isTableStart(i)) {
       const head = tableCells(l);
       const align = tableCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
@@ -312,19 +312,19 @@ function mdBlocks(text) {
     }
     const h = l.match(/^(#{1,4})\s+(.*)$/);
     if (h) { out += `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`; i++; continue; }
-    // Madde listesi (- / * / 1.)
+    // Bullet list (- / * / 1.)
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
       const ordered = /^\s*\d+\./.test(l);
       const items = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
         let item = lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, '');
-        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) item += `\n${lines[i++].trim()}`; // devam satırı
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) item += `\n${lines[i++].trim()}`; // continuation line
         items.push(`<li>${inline(item)}</li>`);
       }
       out += ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`;
       continue;
     }
-    // Paragraf: boş satıra, başlığa ya da tabloya kadar
+    // Paragraph: up to a blank line, heading or table
     const para = [];
     while (i < lines.length && lines[i].trim() && !isTableStart(i) && !(para.length && (/^#{1,4}\s/.test(lines[i]) || /^\s*([-*]|\d+\.)\s+/.test(lines[i])))) para.push(lines[i++]);
     out += `<p>${inline(para.join('\n'))}</p>`;
@@ -340,9 +340,9 @@ function inline(s) {
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 
-// ---------- Giriş ----------
-// Bu Mac'te anahtar sorulmaz (sunucu /api/local-key); başka cihazlar Connect a device kodu ya da ana anahtarla girer.
-// "Sign out" bu sekmede kendiliğinden yeniden girmeyi durdurur (aio-out); anahtar değişince (401) Mac'teki sekme sessizce yeniden girer.
+// ---------- Sign-in ----------
+// No key is asked on this Mac (server /api/local-key); other devices sign in with a Connect a device code or the main key.
+// "Sign out" stops automatic re-sign-in in this tab (aio-out); when the key changes (401), the tab on the Mac signs in again silently.
 function logout({ manual = false } = {}) {
   store.del('aio-token'); state.token = null;
   if (manual) sessionStorage.setItem('aio-out', '1');
@@ -351,8 +351,8 @@ function logout({ manual = false } = {}) {
 }
 let localTry = null;
 /**
- * Bu Mac'teysek ana anahtarı sunucudan al; başka cihazda ya da elle çıkış yapılmışsa false.
- * code: `ai-office open`'ın adrese koyduğu tek kullanımlık kod (#signin=…; Windows'ta anahtarsız giriş bununla).
+ * On this Mac, get the main key from the server; false on another device or after a manual sign-out.
+ * code: the one-time code `ai-office open` puts in the URL (#signin=…; used for key-less sign-in on Windows).
  */
 function signInHere(code) {
   if (EMBED || (!code && sessionStorage.getItem('aio-out'))) return Promise.resolve(false);
@@ -360,7 +360,7 @@ function signInHere(code) {
     .then((r) => (r.ok ? r.json() : {}))
     .then((d) => { if (!d.token) return false; state.token = d.token; store.set('aio-token', d.token); return true; })
     .catch(() => false)
-    .finally(() => { setTimeout(() => { localTry = null; }, 5000); })); // 401 döngüsüne girmesin: 5 sn'de en çok bir deneme
+    .finally(() => { setTimeout(() => { localTry = null; }, 5000); })); // Avoid a 401 loop: at most one attempt every 5 s
 }
 $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -373,32 +373,32 @@ $('#code-form').addEventListener('submit', (e) => {
   const c = $('#code-input').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (c) pairDevice(c);
 });
-// Yazarken XXXX-XXXX biçimi (kopyalanan kodda tire olsa da olmasa da)
+// XXXX-XXXX format while typing (whether or not the pasted code has a dash)
 $('#code-input').addEventListener('input', (e) => {
   const c = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   e.target.value = c.length > 4 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
 });
-/** Taslak linki girişe yönlendirdiyse (server/index.js MOCKUP_GATE) girişten sonra oraya dön; çerez /api/ping'le alındı */
+/** If a mockup link redirected to sign-in (server/index.js MOCKUP_GATE), go back there after sign-in; the cookie was set via /api/ping */
 function backToMockup() {
   const back = store.get('aio-return'); store.del('aio-return');
   if (!back?.startsWith('/_mockups/')) return false;
   location.assign(back); return true;
 }
 
-// ---------- Menü ----------
+// ---------- Menu ----------
 const NAV = [
-  { id: 'home', label: 'Home', icon: 'home' }, // Office kaldırıldı (2026-10-25); Home = eski Overview
-  { id: 'war', label: 'Workspace', icon: 'panes' }, // eski War Room (2026-12-14): sekmeler Projects · Sessions · Archived, sol kanal sütunu ve Live yok
-  { id: 'session', label: 'Session', icon: 'session' }, // en son açılan oturumun sayfası (lastSessionId; yoksa New session) (2026-12-14)
+  { id: 'home', label: 'Home', icon: 'home' }, // Office removed; Home = former Overview
+  { id: 'war', label: 'Workspace', icon: 'panes' }, // formerly War Room: tabs Projects · Sessions · Archived, no left channel column and no Live
+  { id: 'session', label: 'Session', icon: 'session' }, // page of the most recently opened session (lastSessionId; otherwise New session)
   { id: 'plan', label: 'Plan', icon: 'todo' }, // To-do · Later · Scheduled tek sayfada (2026-12-01)
   { id: 'memory', label: 'Memory', icon: 'layers' },
-  { id: 'artifacts', label: 'Artifacts', icon: 'artifact' }, // oturumların ürettiği sayfalar: claude.ai'de yayınlananlar ve yerel HTML (2026-12-01)
-  { id: 'skills', label: 'Skills', icon: 'bolt' }, // araçların kendi skill klasörleri (2026-11-22)
-  { id: 'addons', label: 'Add-ons', icon: 'puzzle' }, // kişinin ya da şirketin kendi sayfaları; açık olanlar altında (2026-12-03)
+  { id: 'artifacts', label: 'Artifacts', icon: 'artifact' }, // pages produced by sessions: those published on claude.ai and local HTML
+  { id: 'skills', label: 'Skills', icon: 'bolt' }, // the tools' own skill folders
+  { id: 'addons', label: 'Add-ons', icon: 'puzzle' }, // the person's or company's own pages; enabled ones listed below it
   { sep: 'Manage' },
-  { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts ve eski Settings tek sayfa (2026-10-27)
-  { id: 'guide', label: 'Guide', icon: 'book' }, // nasıl kullanılır (2026-11-29: menüye geldi, eskiden sadece Get started'dan açılıyordu)
-]; // Rules (henüz yok) menüde değil (kullanıcı kararı 2026-10-27). To-do artık Plan'ın bir sütunu; Home'daki To-do düğmesi ve T ile ekleme duruyor.
+  { id: 'connections', label: 'Settings', icon: 'gear' }, // Models & hosts and the old Settings in one page
+  { id: 'guide', label: 'Guide', icon: 'book' }, // how to use it (now in the menu; previously only reachable from Get started)
+]; // Rules (not built yet) is not in the menu. To-do is now a column of Plan; the To-do button on Home and adding with T remain.
 state.navAddons = store.get('aio-nav-addons') !== '0';
 document.addEventListener('click', (e) => {
   const f = e.target.closest?.('[data-navfold]'); if (!f) return;
@@ -413,18 +413,18 @@ function renderNav() {
   document.documentElement.classList.toggle('wr-route', state.route === 'warroom');
   syncBarColor();
   syncNavRail();
-  const cur = state.route === 'session' ? 'session' : state.war ? 'war' : state.route === 'project' ? 'projects' : state.route; // oturumdayken menüde Session seçili (2026-12-14)
+  const cur = state.route === 'session' ? 'session' : state.war ? 'war' : state.route === 'project' ? 'projects' : state.route; // Session is selected in the menu while in a session
   const w = waitingCount();
-  // Açık eklentiler Add-ons'un hemen altında (kişi kartından menüden kaldırabilir)
+  // Enabled add-ons right under Add-ons (can be removed from the menu via their card)
   const addons = addonList().filter((a) => addonInMenu(a.id)).map((a, i, all) => ({ id: a.id, label: a.name, addon: a, last: i === all.length - 1 }));
   const items = NAV.flatMap((n) => (n.id === 'addons' ? [n, ...addons] : [n]));
-  // Add-ons'un altındaki eklentiler açılır kapanır (cihazda aio-nav-addons); kapalıyken sadece açık olan sayfa görünür. Dar menüde hep görünür (CSS).
+  // Add-ons listed under Add-ons expand/collapse (aio-nav-addons on the device); when collapsed only the open page is shown. Always shown in the narrow menu (CSS).
   const fold = addons.length ? `<span class="nav-fold" role="button" tabindex="0" data-navfold aria-expanded="${state.navAddons}" aria-label="${state.navAddons ? 'Hide' : 'Show'} add-ons" data-tip="${state.navAddons ? 'Hide' : 'Show'} add-ons"></span>` : '';
   $('#nav-items').classList.toggle('nav-addons-closed', !state.navAddons);
   $('#nav-items').innerHTML = items.map((n) => n.sep
     ? `<div class="nav-sep"></div><div class="nav-label">${n.sep}</div>`
     : `<a class="nav-btn ${cur === n.id ? 'active' : ''}${n.addon ? ` nav-addon${n.last ? ' nav-addon-last' : ''}` : ''}${n.id === 'addons' && addons.length ? ' nav-has-addons' : ''}" href="#${n.id === 'session' && lastSessionId() ? `session-${lastSessionId()}` : n.id}" data-go="${n.id}" aria-label="${esc(n.label)}${n.addon ? ' (add-on)' : ''}">${n.addon ? addonIcon(n.addon) : icon(n.icon)}<span class="nav-t">${esc(n.label)}</span>${n.id === 'war' && w ? `<span class="count">${w}</span>` : ''}${n.addon && addonBadge(n.id) ? `<span class="count">${addonBadge(n.id)}</span>` : ''}${n.soon ? '<span class="soon">Soon</span>' : ''}${n.id === 'addons' ? fold : ''}</a>`).join('');
-  // Telefon: Home · Workspace · + · Plan · More (Search, Settings More'da). Bekleyen sayısı War Room'da.
+  // Phone: Home · Workspace · + · Plan · More (Search, Settings in More). Pending count on War Room.
   const tabs = [
     { id: 'home', label: 'Home', icon: 'home', on: cur === 'home' },
     { id: 'war', label: 'Workspace', icon: 'panes', badge: w, on: cur === 'war' },
@@ -437,31 +437,31 @@ function renderNav() {
     : `<button type="button" class="${t.on ? 'on' : ''}" ${t.act ? `data-act="${t.act}"` : `data-go="${t.id}"`}>${icon(t.icon)}${t.label}${t.badge ? `<span class="badge">${t.badge}</span>` : ''}</button>`).join('');
 }
 
-// ---------- Yönlendirme ----------
+// ---------- Routing ----------
 const ROUTES = ['home', 'project', 'projects', 'plan', 'grid', 'warroom', 'memory', 'artifacts', 'skills', 'addons', 'connections', 'guide', 'session', 'compare'];
 function go(route, opts = {}) {
-  if (state.route === 'home' && route !== 'home') hmLeft(); // "Since you left" için
+  if (state.route === 'home' && route !== 'home') hmLeft(); // for "Since you left"
   if (route !== 'memory') mmFlow.full = false;
-  // Eski adresler (#sessions, #projects) Office'in iki görünümü; #project-<id> proje sayfası
-  if (route === 'sessions') { state.wrProj = 'list'; store.set('aio-wr-sel', 'list'); route = 'warroom'; } // eski adres: War Room → All sessions
-  // War Room: My Sessions ve proje sayfası soldaki kanal listesiyle (state.war). #war → Live panosu. Başka sayfaya geçince çıkılır;
-  // oturum ve karşılaştırma sayfası War Room'dan açılınca geri dönüş yine War Room'a. My Sessions'a menüden gelince pano görünümü List'e döner.
-  if (route === 'war') { state.war = true; route = 'projects'; } // Workspace menüden: Projects sekmesi (Live kalktı, 2026-12-14)
+  // Old addresses (#sessions, #projects) are Office's two views; #project-<id> is the project page
+  if (route === 'sessions') { state.wrProj = 'list'; store.set('aio-wr-sel', 'list'); route = 'warroom'; } // old address: War Room → All sessions
+  // War Room: My Sessions and the project page with the channel list on the left (state.war). #war → Live board. Going to another page exits it;
+  // a session or compare page opened from War Room goes back to War Room. Coming to My Sessions from the menu resets the board view to List.
+  if (route === 'war') { state.war = true; route = 'projects'; } // Workspace from the menu: Projects tab (Live removed)
   else if (route === 'war-archived') { state.war = true; state.wrProj = 'archived'; route = 'warroom'; }
-  else if (route === 'war-all') { state.war = true; if (['board', 'archived'].includes(state.wrProj)) state.wrProj = 'list'; route = 'warroom'; } // War Room → All sessions (geri tuşu için ayrı adres)
-  // My Sessions ve My Projects menüde yok (2026-12-02): oturum listesi, proje kartları ve proje sayfası hep War Room'un içinde
+  else if (route === 'war-all') { state.war = true; if (['board', 'archived'].includes(state.wrProj)) state.wrProj = 'list'; route = 'warroom'; } // War Room → All sessions (separate address for the back button)
+  // My Sessions and My Projects are not in the menu: the session list, project cards and project page always live inside War Room
   else if (opts.war || ['warroom', 'projects', 'project'].includes(route)) state.war = true;
-  else if (route === 'war-projects') { state.war = true; route = 'projects'; } // War Room → Projects: My Projects kartları kanal listesiyle
+  else if (route === 'war-projects') { state.war = true; route = 'projects'; } // War Room → Projects: My Projects cards with the channel list
   else if (!['project', 'session', 'compare'].includes(route) && state.war) { state.war = false; if (state.wrProj === 'board') state.wrProj = 'list'; }
   if (route === 'session' && state.route !== 'session') state.sessionBack = { route: state.route, project: state.projectId, war: !!state.war };
-  // Proje sayfası geri geldi (2026-12-01): #project-<id>; proje yoksa My Projects
+  // Project page: #project-<id>; My Projects if the project doesn't exist
   if (route === 'project') {
     const pid = opts.project || state.projectId;
     if (pid && (project(pid) || pid === '__none' || state.data?.archivedProjects?.some((p) => p.id === pid))) { if (pid !== state.projectId) { state.projTab = 'sessions'; state.pjArtPv = null; } state.projectId = pid; } else route = 'projects';
   }
-  if (route === 'office' || route === 'overview') route = 'home'; // eski adresler (Office kaldırıldı, Overview'ın adı Home)
-  if (route === 'days' || route === 'todo') route = 'plan'; // Days ve To-do sayfaları Plan'a katıldı
-  if (route === 'settings') { state.connTab = 'general'; route = 'connections'; } // eski Settings sayfası: artık Settings → General (projeler klasörü)
+  if (route === 'office' || route === 'overview') route = 'home'; // old addresses (Office removed, Overview renamed Home)
+  if (route === 'days' || route === 'todo') route = 'plan'; // Days and To-do pages merged into Plan
+  if (route === 'settings') { state.connTab = 'general'; route = 'connections'; } // old Settings page: now Settings → General (projects folder)
   if (!ROUTES.includes(route) && !isAddon(route)) route = 'home';
   if (route !== 'session') stopStream();
   if (!FRAME_ROUTES.includes(route)) stopGridStream();
@@ -471,8 +471,8 @@ function go(route, opts = {}) {
   if (opts.session) state.sessionId = opts.session;
   if (opts.compare) state.compareId = opts.compare;
   const hash = route === 'session' ? `#session-${state.sessionId}` : route === 'project' ? `#project-${state.projectId}` : route === 'compare' ? `#compare-${state.compareId}` : route === 'projects' && state.war ? '#war-projects' : route === 'warroom' && state.war ? (state.wrProj === 'archived' ? '#war-archived' : '#war-all') : `#${route}`;
-  // Sayfa değişimi tarayıcı geçmişine eklenir: telefonda kenardan kaydırarak (ve tarayıcının geri düğmesiyle) geri gidilir.
-  // İlk açılış ve geri/ileri hareketinin kendisi geçmişe yazmaz; gömülü bölme hiç yazmaz.
+  // Page changes are added to browser history: on phones, swiping from the edge (and the browser's back button) goes back.
+  // The first load and back/forward moves themselves don't write history; an embedded pane never does.
   if (location.hash !== hash) {
     if (opts.replace || EMBED) history.replaceState(null, '', hash);
     else history.pushState({ aio: 1 }, '', hash);
@@ -481,8 +481,8 @@ function go(route, opts = {}) {
   render();
   $('#view').scrollTop = 0;
 }
-/** Office'te görünüm değiştir (aynı sayfada kalır, kaydırma korunur). */
-/** War Room → All sessions (arama ve tam liste burada; ⌘K, Search, #sessions buraya gelir) */
+/** Switch view in Office (stays on the same page, scroll is kept). */
+/** War Room → All sessions (search and the full list live here; ⌘K, Search, #sessions land here) */
 function openAllSessions({ focus = false } = {}) {
   state.wrProj = 'list';
   if (focus) state.focusSearch = true;
@@ -500,7 +500,7 @@ function render() {
   document.body.classList.toggle('in-session', inSession);
   const v = $('#view');
   if (inSession) { openSession(state.sessionId); return; }
-  // Yeniden çizimde kaydırma yeri ve yazı alanındaki imleç kaybolmasın (30 sn'lik yenileme gibi)
+  // Keep the scroll position and the cursor in text fields on re-render (e.g. the 30 s refresh)
   const y = v.scrollTop;
   const act = document.activeElement;
   const focusId = act && v.contains(act) && act.id ? act.id : null;
@@ -519,33 +519,33 @@ function render() {
   if (state.route === 'connections' && state.connTab === 'hosts') loadDevices();
   if (state.route === 'skills') afterSkills();
   if (isAddon(state.route) && addonOn(state.route)) afterAddon(state.route);
-  // Files: her çizimde (sekme açılınca ve 30 sn'lik yenilemede) diskten tazele
+  // Files: reload from disk on every render (when the tab opens and on the 30 s refresh)
   if (state.route === 'memory') { if(libraryView==='conversations') loadArchive(); else { loadLibrary(); loadMemoryOverview(); } }
   v.scrollTop = y;
   noteUsage();
-  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(...sel); } catch { /* seçilemeyen alan */ } } }
+  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(...sel); } catch { /* non-selectable area */ } } }
 }
 
 async function refresh() {
   state.data = await api('/api/overview');
   splitProjects(state.data);
-  // Menünün altı: bu Mac'in sahibi ve adı (kurulumu yapan kişi)
+  // Bottom of the menu: this Mac's owner and name (the person who installed it)
   const owner = state.data.owner || '';
   $('#me-name').textContent = owner;
   $('#me-initials').textContent = owner.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toLocaleUpperCase()).join('');
   $('#me-host').textContent = state.data.hosts[0]?.name || '';
-  loadAddonClients(); // açık eklentilerin sayfaları (rozet ve canlı olaylar için; bir kez)
-  baselineSeen(); // ilk kez görülen oturumlar (yeni bulunan dış oturumlar dahil) o anki haliyle görülmüş sayılır
-  // 4'lü görünüm: bölmeler (iframe) baştan yüklenmesin, sadece üst çubukları tazelenir
+  loadAddonClients(); // pages of enabled add-ons (for badges and live events; once)
+  baselineSeen(); // sessions seen for the first time (including newly found external sessions) count as seen in their current state
+  // 4-up view: panes (iframes) are not reloaded, only their top bars are refreshed
   if (state.route === 'grid' && $('#panes')) { renderNav(); paintGridChrome(); }
-  else if (state.route === 'compare' && $('#cmp-cols')) { renderNav(); loadCompare(); } // çerçeveler yeniden yüklenmez
+  else if (state.route === 'compare' && $('#cmp-cols')) { renderNav(); loadCompare(); } // frames are not reloaded
   else if (state.route !== 'session') render(); else { renderNav(); paintRail(); }
 }
 let refreshTimer = null;
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh().catch(() => {}), 400); };
 
 // ---------- Office ----------
-/** Hap şeklindeki menülerde görünen etiketi seçili seçenekle eşitle (asıl <select> görünmez ve 16px). */
+/** Sync the visible label of pill-shaped menus with the selected option (the real <select> is invisible and 16px). */
 function syncPills(root = document) {
   root.querySelectorAll('.tool-pill select, .hn-sel select, .ns-sel select').forEach((sel) => {
     const lbl = sel.parentElement.querySelector('.pill-text');
@@ -553,13 +553,13 @@ function syncPills(root = document) {
   });
 }
 
-/** Kart/satır üzerindeki hızlı eylemler: sabitle, projeye taşı, arşivle. */
+/** Quick actions on a card/row: pin, move to project, archive. */
 function cardActs(s) {
   if (s.archived) return `<span class="card-acts"><button class="btn sm ghost" type="button" data-unarchive="${s.id}" title="Move back to the lists">${icon('archive', 'sm')}Unarchive</button></span>`;
   return `<span class="card-acts">${starBtn(s)}<button class="btn sm icon ghost" type="button" data-moveproj="${s.id}" aria-label="${s.project_id ? 'Change project' : 'Add to project'}" title="${s.project_id ? 'Change project' : 'Add to project'}">${icon('folder', 'sm')}</button><button class="btn sm icon ghost" type="button" data-archive="${s.id}" aria-label="Archive" title="Archive">${icon('archive', 'sm')}</button></span>`;
 }
 
-/** Klasörü Mac'te açma düğmeleri (proje kartında) */
+/** Buttons that open the folder on the Mac (on the project card) */
 const openInButtons = (dir) => (dir ? `<button class="btn sm ghost" type="button" data-openin="vscode" data-path="${esc(dir)}" title="Open ${esc(home(dir))} in VS Code">${icon('code', 'sm')}VS Code</button><button class="btn sm ghost" type="button" data-openin="terminal" data-path="${esc(dir)}" title="Open ${esc(home(dir))} in Terminal">${icon('terminal', 'sm')}Terminal</button>` : '');
 const OPEN_IN_NAMES = { vscode: 'VS Code', terminal: 'Terminal', finder: 'Finder' };
 async function openIn(app, dir) {
@@ -567,11 +567,11 @@ async function openIn(app, dir) {
   catch (e) { toast(e.message, false); }
 }
 
-// Hata, sen o oturuma baktıktan sonra artık "seni bekliyor" sayılmaz (kullanıcı isteği 2026-12-02: bakınca takılı kalmasın)
+// An error no longer counts as "waiting for you" once you've looked at that session (so it doesn't stay stuck)
 const errSeen = (s) => Math.max(state.seen?.[s.id] || 0, s.seen_at || 0) >= s.updated_at;
 const isWaiting = (s) => s.live === 'waiting' || (s.status === 'error' && Date.now() - s.updated_at < 86400000 && !errSeen(s));
 
-/** By project: proje kartları; karta tıklayınca proje sayfası açılır. */
+/** By project: project cards; clicking a card opens the project page. */
 function officeByProject(ss, { places = true, head = true } = {}) {
   const active = ss.filter((s) => !s.archived && isCurrent(s));
   const groups = [
@@ -579,10 +579,10 @@ function officeByProject(ss, { places = true, head = true } = {}) {
     { key: '__none', p: null, list: active.filter((s) => !s.project_id) },
   ].filter((g) => g.p || g.list.length);
   const last = (g) => Math.max(0, ...g.list.map((s) => s.updated_at));
-  // En son çalışılan proje başta; projesizler sonda
+  // Most recently worked-on project first; sessions without a project last
   groups.sort((a, b) => (a.p ? 0 : 1) - (b.p ? 0 : 1) || last(b) - last(a));
   const projects = state.data?.projects || [];
-  const unsorted = places ? state.data?.unsorted || [] : []; // Home'da projesiz klasörler zaten Tidy up'ta
+  const unsorted = places ? state.data?.unsorted || [] : []; // On Home, folders without a project are already in Tidy up
   const unsortedBlock = unsorted.length ? `<section class="unsorted">
     <div class="section-title"><h2>Places without a project</h2><span class="meta">you keep working here</span></div>
     ${unsorted.map((u) => `<div class="us-row">
@@ -604,14 +604,14 @@ function officeByProject(ss, { places = true, head = true } = {}) {
     const limited = g.list.filter(s=>effStatus(s)==='limited').length;
     const color = g.p ? g.p.color : 'var(--dim)';
     const name = g.p ? esc(g.p.name) : 'No project';
-    // Kart projenin durumunu gösterir (son oturum zaten Latest sessions'da): oturum sayısı, bu hafta, API harcaması, klasör
+    // The card shows the project's state (the latest session is already in Latest sessions): session count, this week, API spend, folder
     const week = g.list.filter((s) => Date.now() - s.updated_at < 7 * 86400000).length;
     const apiIds = new Set((state.data?.accounts || []).filter((a) => a.auth === 'api').map((a) => a.id));
     const spend = g.list.filter((s) => apiIds.has(s.account_id)).reduce((n, s) => n + (s.cost_usd || 0), 0);
     const initials = (g.p ? g.p.name : 'No project').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toLocaleUpperCase();
     const models = [...new Set(g.list.map((s) => s.provider))];
     const when = last(g) ? (Date.now() - last(g) < 120000 ? 'active now' : ago(last(g))) : 'empty';
-    const folder = g.p ? suggestedFolder(g.p.id).path : ''; // Terminal düğmesi için
+    const folder = g.p ? suggestedFolder(g.p.id).path : ''; // for the Terminal button
     return `<div class="proj-card pa row" role="button" tabindex="0" data-openproject="${g.key}" style="--pc:${color}">
       <div class="pa-top"><span class="pa-ico">${initials}</span>${g.p ? `<a class="pa-name row-link" href="#project-${g.p.id}">${name}</a>` : `<b class="pa-name">${name}</b>`}</div>
       <div class="pa-stats">
@@ -632,7 +632,7 @@ function officeByProject(ss, { places = true, head = true } = {}) {
   }).join('')}</div><button class="btn sm ghost pc-more" type="button" data-projmore hidden></button></section>`;
 }
 
-/** Bu projede şu an açık Claude Code / Codex'ler (AI Office, Terminal, VS Code, masaüstü); aynı repoda birden çok ajan varsa uyarı */
+/** Claude Code / Codex instances currently open in this project (AI Office, Terminal, VS Code, desktop); warning if several agents work in the same repo */
 function nowLine(pid) {
   const list = (state.background?.running || []).filter((r) => r.project_id === pid);
   if (!list.length) return '';
@@ -641,11 +641,11 @@ function nowLine(pid) {
 }
 function renderNow() { document.querySelectorAll('[data-now]').forEach((el) => { el.innerHTML = nowLine(el.dataset.now); }); }
 
-// ---------- Proje klasörü ve yerleri (proje sayfası → Files & memory, Memory sayfası) ----------
+// ---------- Project folder and places (project page → Files & memory, Memory page) ----------
 /**
- * Projenin ana klasörü yok: kendiliğinden seçilmez. Önce projenin oturumlarının açıldığı klasörler önerilir; Settings'te Projects folder varsa
- * onun altında yeni klasör oluşturmak önerilir (sadece kullanıcı isteyince), yoksa Settings'te belirlemesi sorulur.
- * War Room paneli, Memory sayfası ve proje sayfası aynı kutuyu kullanır.
+ * The project has no main folder: none is picked automatically. First the folders where the project's sessions were opened are suggested; if Settings has a Projects folder,
+ * creating a new folder under it is suggested (only when the user asks), otherwise the user is asked to set one in Settings.
+ * The War Room panel, the Memory page and the project page use the same box.
  */
 function homeAsk(p, list) {
   const rows = list.map((x) => `<div class="home-pick">
@@ -658,7 +658,7 @@ function homeAsk(p, list) {
     ${rows ? `<div class="home-picks">${rows}</div>` : ''}${create}
     <button class="btn sm ghost" type="button" data-act="edit-project" data-id="${p.id}">${icon('folder', 'sm')}${list.length ? 'Another folder…' : 'Pick an existing folder…'}</button>`;
 }
-/** Projenin klasörünü oluştur: Settings → Projects folder'ın altında boş klasör; ad değiştirilebilir, varsa "kullan" diye sorar */
+/** Create the project's folder: an empty folder under Settings → Projects folder; the name can be changed, if it exists asks whether to "use" it */
 function sheetCreateFolder(pid, name, exists) {
   const p = project(pid); if (!p || !workDir()) return;
   const n = name ?? slug(p.name);
@@ -697,7 +697,7 @@ async function setHome(pid, dir) {
   } catch (e) { toast(e.message, false); }
 }
 const PLACE_KIND = { folder: 'Project folder', root: 'In your home folder', place: 'Added place' };
-/** Projenin yerleri, her yerdeki talimat dosyaları (üst klasörler dahil) ve hangi aracın ortak AGENTS.md'yi gördüğü */
+/** The project's places, the instruction files in each (parent folders included) and which tool sees the shared AGENTS.md */
 function placesBody(p, pl) {
   const rows = pl.places.map((x) => {
     const h = x.health;
@@ -717,8 +717,8 @@ function placesBody(p, pl) {
       ${sees}
     </div>`;
   }).join('');
-  // Bu projenin oturumlarının çalıştığı, henüz yer olmayan klasörler: tek dokunuşla eklenir
-  // Kök klasörün kendisi bir projenin yeri olmaz (altındaki her klasör ayrı bir proje)
+  // Folders where this project's sessions ran that aren't places yet: added with one tap
+  // The root folder itself is never a project's place (each folder under it is a separate project)
   const covered = (d) => d === workDir() || pl.places.some((x) => d === x.path || d.startsWith(`${x.path}/`));
   const used = [...new Set((state.data?.sessions || []).filter((s) => s.project_id === p.id && s.cwd && home(s.cwd) !== '~').map((s) => s.cwd))].filter((d) => !covered(d)).slice(0, 5);
   return `${rows || `<div class="dim" style="font-size:13.5px">No places yet. Add the folders and repositories this project works in; sessions opened there, from any app, land here.</div>`}
@@ -730,7 +730,7 @@ function placesBody(p, pl) {
     </form>
     ${used.length ? `<span class="folder-chips">${used.map((d) => `<button type="button" class="chip" data-placefill="${esc(home(d))}" title="Used by sessions in this project">${icon('folder', 'sm')}${esc(base(d) || d)}</button>`).join('')}</span>` : ''}`;
 }
-/** Files & memory sekmesindeki Places: projenin yerleri ve hafızası bir kez yüklenir, gelince sekme yeniden çizilir */
+/** Places in the Files & memory tab: the project's places and memory are loaded once; the tab re-renders when they arrive */
 async function afterProject() {
   const id = state.projectId;
   if (!project(id) || state.placesLoading === id) return;
@@ -744,7 +744,7 @@ async function afterProject() {
 }
 function paintPlaces() { const el = $('#wr-pj-side'); if (el && state.route === 'project' && state.projTab === 'files') keepPanelScroll(el, () => { el.innerHTML = wrProjSide(state.projectId); }); }
 
-/** By session: arama + tek düz liste (proje ve model filtresi). Dışarıda açılan oturumlar da burada (kaynağı etiketli). */
+/** By session: search + one flat list (project and model filter). Sessions opened elsewhere are here too (labeled by source). */
 const viewToggle = () => `<div class="seg" role="group" aria-label="Office view">
   <button type="button" class="${state.officeView === 'project' ? 'on' : ''}" data-oview="project" aria-pressed="${state.officeView === 'project'}">${icon('folder', 'sm')}By project</button>
   <button type="button" class="${state.officeView === 'session' ? 'on' : ''}" data-oview="session" aria-pressed="${state.officeView === 'session'}">${icon('sessions', 'sm')}By session</button>
@@ -759,15 +759,15 @@ async function renameProject(id, name) {
   try { await api(`/api/projects/${id}`, { method: 'PATCH', body: { name: v } }); toast(`Renamed to ${v}`); await refresh(); }
   catch (e) { toast(e.message, false); render(); }
 }
-// Yeniden adlandırma: kutudan çıkınca (Enter da kutudan çıkarır) kaydedilir; değişmediyse bir şey yapılmaz
-document.addEventListener('focusout', (e) => { if (!e.target.matches?.('[data-rename]')) return; const { rename } = e.target.dataset, v = e.target.value; setTimeout(() => renameProject(rename, v)); }); // sonraya: sayfa değişirken (kutu silinirken) çizim çakışmasın
+// Rename: saved on blur (Enter also blurs); nothing happens if unchanged
+document.addEventListener('focusout', (e) => { if (!e.target.matches?.('[data-rename]')) return; const { rename } = e.target.dataset, v = e.target.value; setTimeout(() => renameProject(rename, v)); }); // deferred: avoid render conflicts while the page changes (the input is being removed)
 function officeBySession() {
   const ss = state.data?.sessions || [];
   const projects = state.data?.projects || [];
   if (!['all', 'pinned', 'unfiled', 'archived'].includes(state.projFilter) && !project(state.projFilter)) state.projFilter = 'all';
   const cur = project(state.projFilter);
   const opt = (k, label, count) => `<option value="${k}" ${state.projFilter === k ? 'selected' : ''}>${label} (${count})</option>`;
-  const live = ss.filter((s) => !s.archived && isCurrent(s)); // sayılar: aktarılan oturumların son sürümü
+  const live = ss.filter((s) => !s.archived && isCurrent(s)); // counts: latest version of moved sessions
   return `<label class="search-big">${icon('search', 'lg')}<input id="q" type="search" placeholder="Search titles, messages and commands…" value="${esc(state.q)}" autocomplete="off" aria-label="Search sessions"></label>
     <div class="filter-row">
       <label class="tool-pill proj-filter" style="--pc:${cur ? cur.color : 'var(--dim)'}" title="Show sessions from">${cur ? '<span class="pc-dot"></span>' : icon(state.projFilter === 'pinned' ? 'star' : state.projFilter === 'archived' ? 'archive' : 'folder', 'sm')}<span class="pill-text"></span><select id="proj-filter" aria-label="Project">
@@ -784,7 +784,7 @@ function officeBySession() {
     <div class="results" id="results">${state.lastResults || '<div class="loading">Loading…</div>'}</div>`;
 }
 
-/** Sıfırlanma zamanı: bugünse saat, değilse gün + saat; geçmişte kaldıysa boş. */
+/** Reset time: time if today, otherwise day + time; empty if in the past. */
 function fmtReset(t) {
   if (!t) return '';
   const ms = t < 1e12 ? t * 1000 : t;
@@ -811,7 +811,7 @@ function accountCapacity(a) {
     const r = fmtReset(p.resetsAt);
     foot = `5-hour window${r ? ` · resets ${r}` : ''}${wu != null ? ` · weekly ${wu}%` : ''}`;
   } else if (p?.status) {
-    // Claude yüzdeyi sadece limite yaklaşınca gönderiyor; o zamana kadar durum + sıfırlanma
+    // Claude only sends the percentage when close to the limit; until then status + reset
     const r = fmtReset(p.resetsAt);
     foot = `${LIMIT_STATUS[p.status] || p.status}${r ? ` · 5-hour window resets ${r}` : ''}`;
   } else {
@@ -880,7 +880,7 @@ function viewOffice() {
   </div>`;
 }
 
-// ---------- Önizlemeler (localhost'taki geliştirme sunucuları, telefondan) ----------
+// ---------- Previews (dev servers on localhost, from the phone) ----------
 function timeLeft(t) {
   const m = Math.max(0, Math.round((t - Date.now()) / 60000));
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
@@ -900,7 +900,7 @@ function previewList() {
     </span>
   </div>`).join('');
 }
-// ---------- Arka plan: Claude Code'un bıraktığı işler, açık Claude Code / Codex'ler, oturumlar, servisler ----------
+// ---------- Background: jobs left by Claude Code, open Claude Code / Codex instances, sessions, services ----------
 function dur(sec) {
   if (sec >= 86400) return `${Math.floor(sec / 86400)} d`;
   if (sec >= 3600) return `${Math.floor(sec / 3600)} h`;
@@ -908,12 +908,12 @@ function dur(sec) {
 }
 const baseName = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() || '~' : '');
 const stopBtn = (attr, label = 'Stop') => `<button class="btn sm ghost" type="button" ${attr}>${label}</button>`;
-/** Sade liste: önce durdurulabilen şeyler (Claude Code'un açık bıraktığı işler, servisler), en altta tek satırlık özetler. */
+/** Plain list: stoppable things first (jobs Claude Code left running, services), one-line summaries at the bottom. */
 function backgroundList() {
   const b = state.background;
   if (!b) return '<div class="dim">Looking…</div>';
   const items = [];
-  // Claude Code'un başlatıp açık bıraktığı işler (çoğu geliştirme sunucusu)
+  // Jobs Claude Code started and left running (mostly dev servers)
   for (const t of b.tasks) {
     const ended = /ended/.test(t.from);
     items.push(`<div class="bg-item">
@@ -922,14 +922,14 @@ function backgroundList() {
         <small>${dur(t.age)} · started by Claude Code${ended ? ' (that session has ended)' : ''}</small></div>
       ${stopBtn(`data-bgstop="${t.pid}" title="${esc(t.command)}"`)}</div>`);
   }
-  // Run ile AI Office'in başlattığı komutlar (AI Office kapanınca durur)
+  // Commands AI Office started via Run (stop when AI Office stops)
   for (const r of b.runs || []) {
     items.push(`<div class="bg-item"><span class="bg-dot"></span>
       <div class="bg-text"><b>${esc(r.name)}</b> <span class="bg-what">${esc(r.project || baseName(r.cwd))}</span>
         <small>${runAge(r)} · Started by AI Office · Run${r.port ? ` · port ${r.port}` : ''}</small></div>
       ${stopBtn(`data-runstop="${r.id}" title="${esc(r.command)}"`)}</div>`);
   }
-  // Servisler (Mac açılınca başlayanlar)
+  // Services (started when the Mac boots)
   for (const x of b.services) {
     const extra = x.self ? `${b.sessions.length} ${b.sessions.length === 1 ? 'session' : 'sessions'} open` : '';
     items.push(`<div class="bg-item">
@@ -938,7 +938,7 @@ function backgroundList() {
         <small>${x.running ? `running · up ${dur(x.age)}` : 'stopped'}${extra ? ` · ${extra}` : ''}</small></div>
       ${x.self ? '' : x.running ? stopBtn(`data-svc="${x.label}" data-svc-act="stop"`) : stopBtn(`data-svc="${x.label}" data-svc-act="start"`, 'Start')}</div>`);
   }
-  // Özetler: başka yerlerde açık Claude Code / Codex, zamanlanmış işler
+  // Summaries: Claude Code / Codex open elsewhere, scheduled jobs
   const counts = new Map();
   for (const r of b.running.filter((r) => r.where !== 'AI Office')) { const k = r.where === 'ChatGPT desktop' ? 'ChatGPT' : r.where; counts.set(k, (counts.get(k) || 0) + 1); }
   const sched = b.scheduled || [];
@@ -966,7 +966,7 @@ async function loadPreviews(force) {
   paintOvTidy();
   renderSessionPreviews();
 }
-/** Oturumla ilgili önizlemeler: geliştirme sunucusunun klasörü oturum klasörünün içinde ya da tersi (ev klasörü sayılmaz). */
+/** Previews related to the session: the dev server's folder is inside the session folder or vice versa (the home folder doesn't count). */
 function sessionPreviews(s) {
   const cwd = s?.cwd;
   if (!cwd || home(cwd) === '~' || !state.previews?.tailscale) return [];
@@ -980,8 +980,8 @@ function renderSessionPreviews() {
   previewGroup();
 }
 /**
- * Önizlemeler tek yerde: oturumun yazdığı sayfa (#s-preview) ve klasördeki dev sunucuları (#s-previews). Toplam birden fazlaysa
- * "Previews · N" açılır listesi; tekse bugünkü düğme. pvPaintPill ve renderSessionPreviews sonunda çağrılır.
+ * Previews in one place: the page written by the session (#s-preview) and dev servers in the folder (#s-previews). If there is more than one in total,
+ * a "Previews · N" dropdown; if only one, the usual button. Called at the end of pvPaintPill and renderSessionPreviews.
  */
 function previewGroup() {
   const pg = $('#s-preview'), el = $('#s-previews'); if (!pg || !el || !state.current) return;
@@ -1001,7 +1001,7 @@ async function loadStatuses() {
     state.acctStatus[a.id] = null;
     api(`/api/accounts/${a.id}/status`).then((st) => {
       state.acctStatus[a.id] = st;
-      // Office'te sadece kapasite kutusu güncellenir (arama kutusu ve liste yerinde kalsın)
+      // In Office only the capacity box is updated (search box and list stay in place)
       if (state.route === 'office') { const el = $('#cap-list'); if (el) el.innerHTML = (state.data?.accounts || []).filter((x) => x.enabled).map(accountCapacity).join(''); }
       if (state.route === 'connections') render();
       if (state.route === 'home') paintOvLimits();
@@ -1009,12 +1009,12 @@ async function loadStatuses() {
   }
 }
 
-// ---------- By session: arama ve liste ----------
+// ---------- By session: search and list ----------
 function filterSessions(list) {
   const f = state.projFilter;
   let items = state.provFilter === 'all' ? list : list.filter((s) => s.provider === state.provFilter);
   items = items.filter((s) => (f === 'archived' ? s.archived : !s.archived));
-  if (!state.q.trim() && f !== 'archived') items = items.filter(isCurrent); // eski sürümler sadece aramada (içerikleri bulunabilsin)
+  if (!state.q.trim() && f !== 'archived') items = items.filter(isCurrent); // old versions only in search (so their content can be found)
   if (f === 'pinned') items = items.filter((s) => s.pinned);
   else if (f === 'unfiled') items = items.filter((s) => !s.project_id);
   else if (!['all', 'archived'].includes(f)) items = items.filter((s) => s.project_id === f);
@@ -1027,7 +1027,7 @@ async function afterSessions() {
   await runSearch();
 }
 async function runSearch() {
-  // Arama yoksa liste eldeki veriden hemen (beklemeden) çizilir
+  // Without a search, the list is drawn immediately from the data at hand (no waiting)
   const list = state.q.trim() ? await api(`/api/sessions?q=${encodeURIComponent(state.q.trim())}`).catch(() => []) : (state.data?.sessions || []);
   const items = filterSessions(list);
   const el = $('#results'); if (!el) return;
@@ -1040,7 +1040,7 @@ async function runSearch() {
   el.innerHTML = state.lastResults = items.map(sessionRow).join('') || `<div class="empty panel">${emptyText}</div>`;
 }
 
-/** Oturum satırı (By session, proje listeleri): tek satır başlık, altında proje · mod · dal · son mesaj; düğmeler üstüne gelince */
+/** Session row (By session, project lists): one-line title, below it project · mode · branch · last message; buttons on hover */
 function sessionRow(s, { badge = false, proj = true } = {}) {
   const st = effStatus(s);
   const text = s.match ? esc(s.match.snippet).replace(/\[\[/g, '<mark>').replace(/\]\]/g, '</mark>') : esc(s.last || '');
@@ -1054,28 +1054,28 @@ function sessionRow(s, { badge = false, proj = true } = {}) {
   </div>`;
 }
 
-// ---------- Oturum rafı: aynı anda yürüyen oturumlar arasında geçiş ----------
-// "Baktım" bilgisi cihazda: oturumun son değişikliği, sen ona en son baktığından yeniyse okunmamış sayılır.
+// ---------- Session shelf: switching between sessions running at the same time ----------
+// "Seen" info lives on the device: a session is unread if its last change is newer than when you last looked at it.
 const seenStored = (() => { try { return JSON.parse(store.get('aio-seen') || 'null'); } catch { return null; } })();
 state.seen = seenStored || {};
 state.seenReady = !!seenStored;
-// Yarım kalan mesajlar cihazda saklanır: oturumdan çıkınca, sayfa yenilenince ya da bölmede de kaybolmaz; gönderince silinir
+// Unsent drafts are kept on the device: not lost when leaving the session, reloading or in a pane; deleted on send
 state.drafts = new Map(Object.entries((() => { try { return JSON.parse(store.get('aio-drafts') || '{}'); } catch { return {}; } })()));
 let draftsTimer = null;
 const writeDrafts = () => store.set('aio-drafts', JSON.stringify(Object.fromEntries([...state.drafts].slice(-50))));
 const saveDrafts = (now = false) => { clearTimeout(draftsTimer); if (now) writeDrafts(); else draftsTimer = setTimeout(writeDrafts, 300); };
-// Silme hemen yazılır: War Room penceresi gönderince çerçeveyi hemen kaldırıyor, bekleyen kayıt hiç çalışmazsa eski taslak geri geliyordu
+// Deletion is written immediately: the War Room window removes the frame right after sending, and if the pending save never ran the old draft came back
 function setDraft(id, text) { if (!id) return; const keep = !!String(text || '').trim(); if (keep) state.drafts.set(id, text); else state.drafts.delete(id); saveDrafts(!keep); }
-// Başka sekme ya da bölme taslak yazdıysa burada da güncel olsun
-window.addEventListener('storage', (e) => { if (e.key === 'aio-drafts') try { state.drafts = new Map(Object.entries(JSON.parse(e.newValue || '{}'))); } catch { /* bozuk */ } });
-state.railMore = 0; // Recent'e eklenen eski oturum sayısı (Show more)
-state.railTab = store.get('aio-rail-tab') === 'projects' ? 'projects' : 'recent'; // sağ listenin sekmesi: Recent | Projects (cihazda)
-state.railProj = null; // Projects sekmesinde içine girilen proje ('__none' = projesiz oturumlar)
+// Keep it current here when another tab or pane writes a draft
+window.addEventListener('storage', (e) => { if (e.key === 'aio-drafts') try { state.drafts = new Map(Object.entries(JSON.parse(e.newValue || '{}'))); } catch { /* broken */ } });
+state.railMore = 0; // Number of older sessions added to Recent (Show more)
+state.railTab = store.get('aio-rail-tab') === 'projects' ? 'projects' : 'recent'; // right list tab: Recent | Projects (on the device)
+state.railProj = null; // project opened in the Projects tab ('__none' = sessions without a project)
 const saveSeen = () => store.set('aio-seen', JSON.stringify(state.seen));
-/** İlk açılışta (ya da ilk kez görülen oturumda) mevcut hal "görüldü" sayılır; sadece bundan sonraki değişiklikler okunmamış olur */
+/** On first load (or for a session seen for the first time) the current state counts as "seen"; only later changes become unread */
 function baselineSeen() {
   let changed = false;
-  for (const s of state.data?.sessions || []) if (!(s.id in state.seen)) { state.seen[s.id] = s.schedule_id ? s.created_at : s.updated_at; changed = true; } // görevin cevabı (Always) okunmamış görünsün
+  for (const s of state.data?.sessions || []) if (!(s.id in state.seen)) { state.seen[s.id] = s.schedule_id ? s.created_at : s.updated_at; changed = true; } // show the task's answer (Always) as unread
   state.seenReady = true;
   if (changed) saveSeen();
 }
@@ -1085,24 +1085,24 @@ function markSeen(id) {
   saveSeen();
 }
 const inPane = (id) => (state.route === 'grid' && state.grid.slice(0, state.gridN).includes(id)) || (['warroom', 'project'].includes(state.route) && state.wrOpen === id);
-// Ekranda açık olan: oturum sayfası (state.sessionId oturumdan çıkınca da kalıyor, o yüzden sayfaya bakılır), Grid bölmesi ya da War Room penceresi
+// What's open on screen: the session page (state.sessionId persists after leaving the session, so the page is checked), a Grid pane or the War Room window
 const onScreen = (id) => (state.route === 'session' && state.sessionId === id) || inPane(id);
-const isUnread = (s) => !onScreen(s.id) && s.live !== 'running' && s.updated_at > Math.max(state.seen[s.id] || 0, s.seen_at || 0) + 2000; // seen_at: "Only if it needs me" ile biten görev
-// Bölmeler (ve diğer sekmeler) "gördüm" bilgisini yazınca burada da güncel olsun
+const isUnread = (s) => !onScreen(s.id) && s.live !== 'running' && s.updated_at > Math.max(state.seen[s.id] || 0, s.seen_at || 0) + 2000; // seen_at: task finished with "Only if it needs me"
+// Keep it current here when panes (and other tabs) write "seen" info
 window.addEventListener('storage', (e) => {
   if (e.key !== 'aio-seen') return;
   try { state.seen = JSON.parse(e.newValue || '{}'); } catch { return; }
   paintRail();
   if (state.route === 'grid' && $('#panes')) paintGridChrome();
 });
-/** Rafdaki oturumlar: seni bekleyenler (onay, hata, yeni cevap), çalışanlar, son kullanılanlar */
+/** Sessions on the shelf: those waiting for you (approval, error, new reply), running ones, recently used */
 function railGroups() {
   const cur = state.sessionId;
   const ss = (state.data?.sessions || []).filter((s) => !s.archived && (isCurrent(s) || s.id === cur));
-  // Working: çalışanlar ve seni bekleyenler (onay, hata; "Needs you" rozetiyle en üstte). Yeni cevap gelenler Recent'te kalır.
+  // Working: running sessions and those waiting for you (approval, error; on top with a "Needs you" badge). Ones with new replies stay in Recent.
   const working = ss.filter((s) => isWaiting(s) || s.live === 'running');
   const byTime = (a, b) => b.updated_at - a.updated_at;
-  // Recent: hep son 10 (sabitlenenler önde) + açık oturum; "Show more" ile daha eskiler 10'ar 10'ar eklenir
+  // Recent: always the last 10 (pinned first) + the open session; "Show more" adds older ones 10 at a time
   const rest = ss.filter((s) => !working.includes(s)).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || byTime(a, b));
   const recentList = rest.slice(0, 10);
   const open = rest.find((s) => s.id === cur);
@@ -1122,19 +1122,19 @@ function railState(s) {
   if (isUnread(s)) return ['unread', 'New reply'];
   return ['', ago(s.updated_at)];
 }
-/** Listenin üstü (bir kez çizilir; yazarken liste yenilense de kutu kaybolmaz): sekmeler, New session (sadece Recent'te; Projects'te
- *  her projenin + düğmesi var), arama (oturum ya da proje adı) */
+/** Top of the list (drawn once; the box survives list refreshes while typing): tabs, New session (only in Recent; in Projects
+ *  each project has a + button), search (session or project name) */
 function railTop() {
   return `<div class="rail-tabs" id="rail-tabs" role="tablist"></div>
     <button class="btn sm rail-new" id="rail-new" type="button" data-act="new-task">${icon('plus', 'sm')}New session</button>
     <label class="rail-find">${icon('search', 'sm')}<input id="rail-q" type="search" placeholder="Search sessions or projects" value="${esc(state.railQ || '')}" aria-label="Search sessions or projects" autocomplete="off"></label>
     <div id="rail-list"></div>`;
 }
-/** Sağ listedeki oturum satırı (taslak aioffice-rail-tags3 → C1, 2026-12-14): solda projenin baş harfli logosu, aracın logosu köşesinde;
- *  altta sade proje adı, sağda durum ve zaman. Logoya ya da ada tıklayınca oturum açılmaz, liste Projects sekmesinde o projeye geçer
- *  (railpj dinleyicisi); projesizde kesikli kutu ve "No project". Aynı projedeki paralel oturumlar toplanmaz, her satırda logo.
- *  Açıldığı uygulama yazılmaz (proje adı sanılıyordu; kullanıcı istemedi), Details'ta "Started in" var.
- *  noProj: projenin içindeki listede proje tekrar yazılmaz, solda sadece aracın logosu. Dikkat: .map((x) => railRow(x)) sıra numarasını noProj diye geçirir, hep (s) => railRow(s) */
+/** Session row in the right list: the project's initials logo on the left, the tool's logo in its corner;
+ *  plain project name below, status and time on the right. Clicking the logo or name doesn't open the session; the list switches to that project in the Projects tab
+ *  (railpj listener); without a project, a dashed box and "No project". Parallel sessions in the same project are not grouped; every row has a logo.
+ *  The app it was opened in is not shown (it was mistaken for the project name); Details has "Started in".
+ *  noProj: inside a project's list the project isn't repeated, only the tool's logo on the left. Careful: .map(railRow) would pass the index as noProj; always use (s) => railRow(s) */
 function railRow(s, noProj = false) {
   const [cls, label] = railState(s);
   const p = noProj ? null : project(s.project_id);
@@ -1145,18 +1145,18 @@ function railRow(s, noProj = false) {
   return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}${p ? ` · ${esc(p.name)}` : ''}" style="--pc:${p ? p.color : 'var(--dim)'}">
       ${lead}<span class="rail-text"><b>${esc(s.title)}</b><small>${pj}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}<span class="rail-when">${esc(label)}</span></small></span></button>`;
 }
-const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // "UI" → "uı" olmasın: ı ile i aynı sayılır
+const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // Avoid "UI" → "uı": treat ı and i as the same
 function railTabs() {
   const n = wrProjectKeys().length;
   const tab = (k, label, extra = '') => `<button class="${state.railTab === k ? 'on' : ''}" type="button" role="tab" aria-selected="${state.railTab === k}" data-act="rail-tab" data-id="${k}">${label}${extra}</button>`;
   return tab('recent', 'Recent') + tab('projects', 'Projects', n ? ` <span class="n">${n}</span>` : '');
 }
-/** Projeye yeni oturum: New session penceresi o proje (ya da projesiz) seçili açılır */
+/** New session in a project: the New session window opens with that project (or no project) selected */
 function railNewBtn(k) {
   const tip = k === '__none' ? 'New session without a project' : `New session in ${project(k)?.name || 'this project'}`;
   return `<button class="btn icon sm ghost rail-pjnew" type="button" data-act="new-in-project" data-id="${k === '__none' ? '' : esc(k)}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon('plus', 'sm')}</button>`;
 }
-/** Projects sekmesi: önce projeler (sayı, son hareket, bekleyen/çalışan rozeti); tıklayınca o projenin oturumları, geri ile projelere */
+/** Projects tab: projects first (count, last activity, waiting/working badge); clicking shows that project's sessions, back returns to projects */
 function railProjects() {
   const q = railFold((state.railQ || '').trim());
   const ss = wrSessions();
@@ -1177,15 +1177,15 @@ function railProjects() {
     const w = list.filter(isWaiting).length, r = list.filter((s) => s.live === 'running').length, u = list.filter(isUnread).length;
     const pill = w ? `<span class="rail-pill w">${w} needs you</span>` : r ? `<span class="rail-pill r">${r} working</span>` : u ? `<span class="rail-pill u">${u} new</span>` : '';
     const sub = list.length ? `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${ago(list[0].updated_at)}` : 'No sessions yet';
-    // Satırın sağında doğrudan yeni oturum (satır düğme olduğu için + yanında, kapsayıcıda)
+    // New session button on the right of the row (next to +, in the container, since the row itself is a button)
     return `<div class="rail-pjrow"><button class="rail-item rail-proj" type="button" data-act="rail-in" data-id="${esc(key)}" title="${esc(pname(key))}">${logo(key)}<span class="rail-text"><b>${esc(pname(key))}</b><small>${sub}</small></span>${pill}<span class="rail-chev">›</span></button>${railNewBtn(key)}</div>`;
   }).join('');
   return rows || `<p class="rail-empty">${q ? 'No project matches.' : 'No projects yet.'}</p>`;
 }
 function railBody() {
   if (state.railTab === 'projects') return railProjects();
-  // Ctrl+1…9 kısayolları çalışmaya devam eder; numaralar rafta yazmaz (kullanıcı kararı 2026-10-27)
-  // Arama: bütün (arşivlenmemiş) oturumlarda, oturum ya da proje adında; tek liste
+  // Ctrl+1…9 shortcuts keep working; numbers are not shown on the shelf
+  // Search: across all (unarchived) sessions, by session or project name; one list
   const fold = railFold;
   const q = fold((state.railQ || '').trim());
   if (q) {
@@ -1196,7 +1196,7 @@ function railBody() {
   }
   return railGroups().map((g) => `<div class="rail-group"><div class="rail-title">${g.title}</div>${g.list.map((x) => railRow(x)).join('')}${g.key === 'recent' && (g.more || state.railMore) ? `<div class="rail-more">${g.more ? '<button class="btn sm ghost" type="button" data-act="rail-more">Show more</button>' : ''}${state.railMore ? '<button class="btn sm ghost" type="button" data-act="rail-less">Show less</button>' : ''}</div>` : ''}</div>`).join('');
 }
-/** Telefon ve dar ekran: başlığın altında yatay şerit (sadece en az iki oturum varsa) */
+/** Phone and narrow screen: horizontal strip below the header (only if there are at least two sessions) */
 function stripBody() {
   const list = railOrder();
   if (list.length < 2) return '';
@@ -1207,7 +1207,7 @@ function paintRail() {
   const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-tabs').innerHTML = railTabs(); $('#rail-new').hidden = state.railTab !== 'recent'; $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
   const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
 }
-/** Satırdaki proje etiketi: oturum açılmaz, sağ liste Projects sekmesinde o projenin oturumlarına geçer (arama temizlenir) */
+/** Project label in a row: doesn't open the session; the right list switches to that project's sessions in the Projects tab (search is cleared) */
 document.addEventListener('click', (e) => {
   const tag = e.target.closest?.('#rail [data-railpj]'); if (!tag) return;
   e.preventDefault(); e.stopPropagation();
@@ -1223,13 +1223,13 @@ function switchSession(id) {
   go('session', { session: id, replace: true });
 }
 
-// ---------- 4'lü görünüm: dört oturum yan yana; her bölme tek oturumluk bir çerçeve (onay, akış, mesaj kutusu aynen çalışır) ----------
+// ---------- 4-up view: four sessions side by side; each pane is a single-session frame (approvals, stream and message box work as usual) ----------
 state.gridN = store.get('aio-grid-n') === '2' ? 2 : 4;
 const gridSlots = () => [0, 1, 2, 3].slice(0, state.gridN);
 state.grid = (() => { try { const g = JSON.parse(store.get('aio-grid') || '[]'); return [0, 1, 2, 3].map((i) => g[i] || null); } catch { return [null, null, null, null]; } })();
 const saveGrid = () => store.set('aio-grid', JSON.stringify(state.grid));
 const gridSession = (id) => (id ? state.data?.sessions.find((x) => x.id === id) : null);
-/** Boş bölmeleri seni bekleyen, çalışan ve son oturumlarla doldur */
+/** Fill empty panes with sessions waiting for you, running and recent ones */
 function fillGrid() {
   const queue = railOrder().map((s) => s.id).filter((id) => !state.grid.slice(0, state.gridN).includes(id));
   state.grid = state.grid.map((id, i) => (i >= state.gridN ? id : id && gridSession(id) ? id : queue.shift() || null));
@@ -1244,7 +1244,7 @@ function paneOptions(sel) {
 function paneBar(i) {
   const id = state.grid[i];
   const s = gridSession(id);
-  // War Room görünümü: durum, kartlardaki gibi renkli ışık + büyük harf etiket; çalışırken çubuğun altında tarama çizgisi
+  // War Room look: status as a colored light + uppercase label like on cards; a scanning line under the bar while running
   const st = s ? wrState(s) : '';
   return `${s ? provMark(s.provider) : icon('panes', 'sm')}
     <label class="tool-pill pane-pick" title="${esc(s?.title || 'Pick a session')}"><span class="pill-text"></span><select data-panepick="${i}" aria-label="Session in pane ${i + 1}">${paneOptions(id)}</select></label>
@@ -1273,7 +1273,7 @@ function viewGrid() {
     <div class="panes n${state.gridN}" id="panes">${gridSlots().map((i) => `<section class="pane" data-pane="${i}"><div class="pane-bar" id="pane-bar-${i}">${paneBar(i)}</div><div class="pane-body" id="pane-body-${i}">${paneBody(i)}</div></section>`).join('')}</div>
   </div>`;
 }
-/** Bir projenin son oturumlarını bölmelere yükler (en son güncellenen önce); oturumu az olan projede kalan bölmeler boşalır */
+/** Loads a project's latest sessions into panes (most recently updated first); remaining panes are emptied if the project has few sessions */
 function loadProjectIntoGrid(pid) {
   const p = project(pid); if (!p) return;
   const list = (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s) && s.project_id === pid).sort((a, b) => b.updated_at - a.updated_at).slice(0, state.gridN);
@@ -1283,7 +1283,7 @@ function loadProjectIntoGrid(pid) {
   regridStream();
   toast(`${list.length} ${list.length === 1 ? 'session' : 'sessions'} from ${p.name}`);
 }
-/** Sadece üst çubuklar (durum, seçici); çerçeveler yeniden yüklenmez */
+/** Only the top bars (status, picker); frames are not reloaded */
 function paintGridChrome() {
   for (const i of gridSlots()) {
     const bar = $(`#pane-bar-${i}`); if (bar) bar.innerHTML = paneBar(i);
@@ -1293,7 +1293,7 @@ function paintGridChrome() {
 }
 function setPane(i, id) {
   const other = state.grid.indexOf(id);
-  if (id && other !== -1 && other !== i) { state.grid[other] = state.grid[i]; } // zaten başka bölmedeyse yer değiştir
+  if (id && other !== -1 && other !== i) { state.grid[other] = state.grid[i]; } // if it's already in another pane, swap
   state.grid[i] = id || null;
   saveGrid();
   regridStream();
@@ -1305,15 +1305,15 @@ function setPane(i, id) {
   regridStream();
 }
 
-/** Bölmelerin olayları tek bağlantıdan: bölmeler kaydolur (oturum + son gördüğü seq), olaylar ilgili bölmeye iletilir */
+/** Pane events over one connection: panes register (session + last seen seq), events are forwarded to the right pane */
 state.gridSubs = new Map();
 let gridCtrl = null, gridTimer = null;
-const FRAME_ROUTES = ['grid', 'warroom', 'project', 'compare']; // project: proje sayfasındaki kartlar da War Room penceresini açar
+const FRAME_ROUTES = ['grid', 'warroom', 'project', 'compare']; // project: cards on the project page also open the War Room window
 function stopGridStream() { gridCtrl?.abort(); gridCtrl = null; }
 function regridStream() { clearTimeout(gridTimer); gridTimer = setTimeout(openGridStream, 150); }
 async function openGridStream() {
   stopGridStream();
-  // Çerçeveler: Grid'de bölmeler, War Room'da ortadaki pencere
+  // Frames: panes in Grid, the center window in War Room
   const shown = new Set(state.route === 'grid' ? state.grid.slice(0, state.gridN).filter(Boolean) : state.route === 'compare' ? cmpFrameIds() : state.wrOpen ? [state.wrOpen] : []);
   for (const id of state.gridSubs.keys()) if (!shown.has(id)) state.gridSubs.delete(id);
   if (!FRAME_ROUTES.includes(state.route) || !state.gridSubs.size) return;
@@ -1337,7 +1337,7 @@ window.addEventListener('message', (e) => {
   if (EMBED || e.origin !== location.origin) return;
   const f = [...document.querySelectorAll('iframe.pane-frame')].find((x) => x.contentWindow === e.source);
   if (!f) return;
-  // War Room penceresi: çerçevede Esc ya da gönderim (ayar açıksa) pencereyi kapatır
+  // War Room window: Esc in the frame or sending (if the setting is on) closes the window
   if (f.classList.contains('wr-frame') && f.dataset.sid === state.wrOpen) {
     if (e.data?.type === 'pane-escape') { wrClose(); return; }
     if (e.data?.type === 'pane-moved' && e.data.id) { const id = e.data.id; refresh().then(() => { if (state.wrOpen) wrOpenSession(id); }); return; }
@@ -1348,10 +1348,10 @@ window.addEventListener('message', (e) => {
   regridStream();
 });
 
-// ---------- My Sessions (eski adı War Room): bütün oturumlar tek panoda; kutuya tıklayınca oturum ortadaki pencerede açılır (Grid bölmesiyle aynı çerçeve) ----------
-// Görünüm: 'latest' (kartlar, varsayılan; ⋯ → Group by project ile projelere göre), 'list' (All sessions listesi) ya da 'archived'.
-// Projeler My Projects'e, To-do · Later · Scheduled Plan'a taşındı (2026-12-01); eski kayıtlı seçimler Latest açılır.
-state.wrProj = 'list'; // her açılışta List (kullanıcı isteği 2026-12-01); Cards seçimi sayfa yenilenene kadar kalır
+// ---------- My Sessions (formerly War Room): all sessions on one board; clicking a box opens the session in the center window (same frame as a Grid pane) ----------
+// View: 'latest' (cards, default; by project via ⋯ → Group by project), 'list' (All sessions list) or 'archived'.
+// Projects moved to My Projects, To-do · Later · Scheduled to Plan; old saved selections open Latest.
+state.wrProj = 'list'; // List on every open; a Cards choice lasts until the page reloads
 state.wrGroup = store.get('aio-wr-group') === '1';
 state.wrLatestN = 20;
 state.wrFilter = 'all'; state.wrQ = ''; state.wrOpen = null; state.wrMore = new Set(); state.wrLog = null;
@@ -1372,9 +1372,9 @@ function wrLine(s, st) {
   if (st === 'error') return s.act?.startsWith('Error') ? s.act : s.last || 'Stopped with an error';
   return s.last || '';
 }
-// Aktarılan oturumların sadece son sürümü (eski sürümlere oturumun içindeki sürüm seçiciden gidilir)
+// Only the latest version of moved sessions (older versions are reached via the version picker inside the session)
 const wrSessions = () => (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s));
-// War Room → Archived: arşivlenenler (diğer listelerde yok, aramada var); en son değişen önde, üstteki arama kutusu burada da süzer
+// War Room → Archived: archived sessions (not in other lists, but in search); most recently changed first, the search box at the top filters here too
 const wrArchived = () => {
   const q = state.wrQ.trim().toLocaleLowerCase('tr');
   return (state.data?.sessions || []).filter((s) => s.archived).filter(wrInPf)
@@ -1382,11 +1382,11 @@ const wrArchived = () => {
     .sort((a, b) => b.updated_at - a.updated_at);
 };
 /**
- * My Sessions'ın iki görünümü (List, Cards) aynı süzgeçleri kullanır: arama, proje, durum, model.
- * Arama sunucuda başlık, mesaj ve komutlarda yapılır (eski All sessions listesi gibi); cevap gelene kadar eldeki veride başlık, proje, klasör, son mesaj.
+ * The two My Sessions views (List, Cards) share the same filters: search, project, status, model.
+ * Search runs on the server over titles, messages and commands (like the old All sessions list); until the reply arrives, local data is matched on title, project, folder, last message.
  */
 state.wrProv = 'all'; state.wrFrom = 'all'; state.wrHits = null; let wrSearchTimer = null;
-/** Oturumun açıldığı yer (Started in süzgeci): office | terminal | vscode | desktop | app | imported */
+/** Where the session was opened (Started in filter): office | terminal | vscode | desktop | app | imported */
 const wrFrom = (s) => (ORIGINS[s.origin] || s.origin === 'imported' ? s.origin : 'office');
 function wrSearch() {
   clearTimeout(wrSearchTimer);
@@ -1413,8 +1413,8 @@ function wrList(anyStatus = false) {
     .sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at);
 }
 /**
- * Latest: en son güncellenen en önde (kullanıcı kararı 2026-10-26; proje sırası yok). İlk 20, "Show more" ile +20.
- * Arama ya da filtre varken sınır yok (eşleşen hepsi, aynı sırayla).
+ * Latest: most recently updated first (no project order). First 20, +20 with "Show more".
+ * No limit while searching or filtering (all matches, same order).
  */
 function wrLatest(list) {
   const all = !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all' || state.wrFrom !== 'all';
@@ -1435,8 +1435,8 @@ function wrTile(s) {
   </button>`;
 }
 /**
- * List görünümünün satırı: kartla aynı bilgiler (durum: sadece renkli nokta, adı üstüne gelince; onay düğmeleri, ⏱ / sürüm / kuyruk etiketleri; hesap ve model yazılmaz),
- * altta proje · dal · son satır (aramada eşleşen yer). Araç adı yazılmaz (ikonu var), açıldığı uygulama oturumun içinde görünür. Tıklayınca pencere; düğmeler kendi işini yapar.
+ * List view row: same info as the card (status: just a colored dot, name on hover; approval buttons, ⏱ / version / queue tags; no account or model),
+ * below it project · branch · last line (the matching spot when searching). No tool name (it has an icon); the app it was opened in shows inside the session. Click opens a window; buttons do their own thing.
  */
 function wrRow(s) {
   const st = wrState(s);
@@ -1452,7 +1452,7 @@ function wrRow(s) {
     <span class="sr-end"><span class="sr-when">${ago(s.updated_at)}</span>${s.archived ? cardActs(s) : cardActs(s).replace('<span class="card-acts">', `<span class="card-acts">${wrPopBtn(s.id, 'btn sm icon ghost hide-mobile')}`)}</span>
   </div>`;
 }
-/** Kartta pencere açmadan onay: Allow · Always · Deny (Codex'te Always yok); seçenekli soru pencerede cevaplanır */
+/** Approve on the card without opening a window: Allow · Always · Deny (no Always in Codex); multiple-choice questions are answered in the window */
 function wrAsk(s) {
   const a = s.ask;
   if (!a) return '';
@@ -1461,7 +1461,7 @@ function wrAsk(s) {
   const b = (k, label) => `<span class="wr-ab wr-ab-${k}" role="button" data-wrask="${k}" data-sid="${s.id}" data-req="${esc(a.reqId)}">${label}</span>`;
   return `<span class="wr-ask">${b('allow', 'Allow')}${s.provider === 'openai' ? '' : b('always', 'Always')}${b('deny', 'Deny')}${n}</span>`;
 }
-// Karttaki onay düğmeleri kartı açmasın; cevap mevcut /permission ucuyla gider
+// Approval buttons on the card don't open the card; the answer goes through the existing /permission endpoint
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-wrask]');
   if (!b) return;
@@ -1475,21 +1475,21 @@ document.addEventListener('click', async (e) => {
     if (!r.ok) throw new Error('Already answered');
     toast(`${{ allow: 'Allowed', always: 'Allowed for this session', deny: 'Denied' }[k]} · ${s?.title || 'session'}`);
   } catch (er) { toast(er.status === 404 ? 'This approval was already answered' : er.message, false); }
-  refresh().catch(() => {}); // kart yeni durumuyla (Working ya da sıradaki onay) yeniden çizilir
+  refresh().catch(() => {}); // the card is redrawn with its new state (Working or the next approval)
 }, true);
 const wrSec = (key, title, color, list, extra = '', more = 0) => `<section class="wr-sec">
   <div class="wr-sec-h"><i style="background:${color}"></i><span class="wr-sec-t" title="${esc(title)}">${esc(title)}</span><span class="n">${list.length + more}</span>${extra}</div>
   <div class="wr-grid">${list.map(wrTile).join('')}${more ? `<button class="wr-more" type="button" data-wrmore="${esc(key)}">Show ${more} more</button>` : ''}</div></section>`;
 const wrBoard = () => wrProjectView(wrList());
-/** Projeler en son açılan önde (eşitlikte ada göre); projesiz oturum varsa en sonda '__none' */
+/** Projects ordered by most recently opened (ties by name); '__none' at the end if there are sessions without a project */
 function wrProjectKeys() {
-  // Elle sıralandıysa o sıra (Channels ile ortak); sırası olmayan (yeni açılan) projeler en başta, en yeni önde
+  // If ordered manually, use that order (shared with Channels); projects without a position (newly opened) go first, newest first
   const ps = [...(state.data?.projects || [])].sort((a, b) => (a.sort_order != null) - (b.sort_order != null) || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.created_at - a.created_at || a.name.localeCompare(b.name)).map((p) => p.id);
   return wrSessions().some((s) => !project(s.project_id)) ? [...ps, '__none'] : ps;
 }
 const wrInProject = (ss, k) => ss.filter((s) => (k === '__none' ? !project(s.project_id) : s.project_id === k));
 const WR_VIEWS = ['latest', 'list', 'board', 'archived'];
-// Push'lanmamış iş: projenin depolarında commit'lenmemiş dosya / uzağa gitmemiş commit (sunucu dakikada bir tarar, sadece okur)
+// Unpushed work: uncommitted files / commits not on the remote in the project's repos (the server scans once a minute, read-only)
 state.gitState = null; state.gitAt = 0;
 function loadGitState() {
   if (Date.now() - state.gitAt < 60_000) return;
@@ -1504,15 +1504,15 @@ function loadGitState() {
 }
 const gitText = (r) => [r.dirty ? `${r.dirty} ${r.dirty === 1 ? 'file' : 'files'} not committed` : '', r.unpushed ? `${r.unpushed} ${r.unpushed === 1 ? 'commit' : 'commits'} not pushed` : ''].filter(Boolean).join(' · ');
 const gitDot = (pid) => { const l = state.gitState?.[pid]; return l?.length ? `<span class="git-dot" title="${esc(l.map((r) => `${base(r.root)}: ${gitText(r)}`).join('\n'))}"></span>` : ''; };
-/** Proje panelinde: bekleyen işi olan her depo için turuncu satır (klasörü VS Code / Terminal ile açılabilir) */
+/** In the project panel: an orange row for each repo with pending work (its folder can be opened in VS Code / Terminal) */
 function gitWarn(pid) {
   const l = state.gitState?.[pid] || [];
   return l.map((r) => `<div class="git-warn">${icon('branch', 'sm')}<span><b title="${esc(home(r.root))}">${esc(base(r.root))}</b>${r.branch && r.branch !== 'HEAD' ? ` <small>${esc(r.branch)}</small>` : ''}<br>${esc(gitText(r))}<br><button class="btn sm git-act" type="button" data-gitcommit="${esc(r.root)}" data-pid="${esc(pid)}" data-push="${r.dirty ? '' : '1'}" title="Opens New session in this folder with the request written; nothing runs until you press Start">${icon(r.dirty ? 'check' : 'send', 'sm')}${r.dirty ? 'Commit' : 'Push'}</button></span>
     <span class="wr-ps-open"><button class="btn sm icon ghost" type="button" data-openin="vscode" data-path="${esc(r.root)}" title="Open in VS Code" aria-label="Open in VS Code">${icon('code', 'sm')}</button><button class="btn sm icon ghost" type="button" data-openin="terminal" data-path="${esc(r.root)}" title="Open in Terminal" aria-label="Open in Terminal">${icon('terminal', 'sm')}</button><button class="btn sm icon ghost" type="button" data-gitdismiss="${esc(r.root)}" data-sig="${esc(r.sig)}" title="Hide until this repository changes" aria-label="Hide">${icon('x', 'sm')}</button></span></div>`).join('');
 }
 /**
- * Commit (ya da sadece push): New session penceresi o depoda, proje seçili, istek mesaj kutusunda yazılı açılır.
- * Start'a basılmadan hiçbir şey çalışmaz; hesap ve model kullanıcının seçimi (commit/push sadece kullanıcı isteyince kuralı).
+ * Commit (or just push): the New session window opens in that repo, with the project selected and the request written in the message box.
+ * Nothing runs until Start is pressed; account and model are the user's choice (commit/push only when the user asks).
  */
 function gitCommit(root, pid, pushOnly) {
   saveDraft();
@@ -1521,7 +1521,7 @@ function gitCommit(root, pid, pushOnly) {
       : `Review the uncommitted changes in ${base(root)}, write a commit message, commit and push. Show me the message before committing.` });
   closeSheet(); sheetNew();
 }
-/** Uyarıyı gizle: depo aynı kaldıkça gizli (sunucuda, bütün cihazlarda); yeni değişiklik ya da commit gelince yine çıkar. Undo'lu. */
+/** Hide the warning: hidden while the repo stays the same (on the server, across devices); shows again on a new change or commit. With Undo. */
 async function gitDismiss(root, sig) {
   const set = async (v) => { await api('/api/git-state/dismiss', { method: 'POST', body: { root, sig: v } }); state.gitAt = 0; loadGitState(); };
   try {
@@ -1532,7 +1532,7 @@ async function gitDismiss(root, sig) {
     toast(`Hidden until ${base(root)} changes`, true, { label: 'Undo', fn: () => set(null).catch((e) => toast(e.message, false)) });
   } catch (e) { toast(e.message, false); }
 }
-/** Proje süzgeci (My Sessions başlığında): bütün projeler, tek proje ya da projesizler; tercih cihazda */
+/** Project filter (in the My Sessions header): all projects, a single project or those without a project; preference on the device */
 state.wrPf = store.get('aio-wr-pf') || 'all';
 const wrPfOk = () => { if (state.wrPf !== 'all' && state.wrPf !== '__none' && !project(state.wrPf)) state.wrPf = 'all'; return state.wrPf; };
 const wrInPf = (s) => { const f = wrPfOk(); return f === 'all' || (f === '__none' ? !project(s.project_id) : s.project_id === f); };
@@ -1544,13 +1544,13 @@ function wrPfSelect() {
     ${opt('all', 'All projects')}${ps.map((x) => opt(x.id, `${esc(x.name)} (${wrInProject(all, x.id).length})`)).join('')}${all.some((s) => !project(s.project_id)) ? opt('__none', 'No project') : ''}
   </select></label>`;
 }
-/** List | Cards ikonları: listede listenin süzgeç satırının sağında, kartlarda arama satırının sağında (başlıkta değil; kullanıcı isteği) */
+/** List | Cards icons: in the list, to the right of the filter row; in cards, to the right of the search row (not in the header) */
 const wrViewSeg = () => {
   const v = state.wrProj === 'list' ? 'list' : state.wrProj === 'board' ? 'board' : 'cards';
   const b = (k, to, ic, t, l) => `<button type="button" class="${v === k ? 'on' : ''}" data-wrproj="${to}" aria-pressed="${v === k}" title="${t}" aria-label="${l}">${icon(ic, 'sm')}</button>`;
-  return `<div class="seg wr-vseg" role="group" aria-label="View">${b('list', 'list', 'menu', 'Show as a list', 'List')}${b('cards', 'latest', 'grid', 'Show as cards', 'Cards')}</div>`; // canlı pano War Room → Live'da
+  return `<div class="seg wr-vseg" role="group" aria-label="View">${b('list', 'list', 'menu', 'Show as a list', 'List')}${b('cards', 'latest', 'grid', 'Show as cards', 'Cards')}</div>`; // the live board is in War Room → Live
 };
-/** Durum süzgeci (eski sayaç kutularının yerine; kutular hem düğme hem süzgeçti, kullanıcı istemedi) */
+/** Status filter (replaces the old counter boxes, which were both buttons and filters) */
 function wrStatusSelect() {
   const all = wrSessions().filter(wrInPf);
   const opts = [['all', 'Any status'], ['need', 'Needs you'], ['working', 'Working'], ['unread', 'New reply'], ['idle', 'Idle']];
@@ -1558,7 +1558,7 @@ function wrStatusSelect() {
     ${opts.map(([k, l]) => `<option value="${k}" ${state.wrFilter === k ? 'selected' : ''}>${l}${k === 'all' ? '' : ` (${all.filter((s) => wrIn(s, k)).length})`}</option>`).join('')}</select></label>`;
 }
 const wrFiltered = () => !!state.wrQ.trim() || state.wrFilter !== 'all' || state.wrProv !== 'all' || state.wrFrom !== 'all' || wrPfOk() !== 'all';
-/** Started in süzgeci: sadece oturumu olan yerler; tek yer varsa görünmez */
+/** Started in filter: only places that have sessions; hidden if there is only one */
 const WR_FROM = { office: 'AI Office', terminal: 'Terminal', vscode: 'VS Code', desktop: 'Desktop app', app: 'Other app', imported: 'Imported' };
 function wrFromSelect() {
   const n = {}; for (const s of wrSessions()) n[wrFrom(s)] = (n[wrFrom(s)] || 0) + 1;
@@ -1567,7 +1567,7 @@ function wrFromSelect() {
   return `<label class="tool-pill wr-ff${state.wrFrom !== 'all' ? ' on' : ''}" title="Show sessions started in">${icon('laptop', 'sm')}<span class="pill-text"></span><select id="wr-ff" aria-label="Started in">
     <option value="all" ${state.wrFrom === 'all' ? 'selected' : ''}>Started anywhere</option>${ks.map((k) => `<option value="${k}" ${state.wrFrom === k ? 'selected' : ''}>${WR_FROM[k]} (${n[k]})</option>`).join('')}</select></label>`;
 }
-/** Model süzgeci: sadece oturumu olan sağlayıcılar */
+/** Model filter: only providers that have sessions */
 function wrProvSelect() {
   const have = new Set(wrSessions().map((s) => s.provider));
   const ps = Object.keys(PROVIDERS).filter((k) => have.has(k));
@@ -1576,19 +1576,19 @@ function wrProvSelect() {
     <option value="all" ${state.wrProv === 'all' ? 'selected' : ''}>Any model</option>${ps.map((k) => `<option value="${k}" ${state.wrProv === k ? 'selected' : ''}>${esc(PROVIDERS[k].name)}</option>`).join('')}</select></label>`;
 }
 /**
- * Seni bekleyenler: varsa süzgeç satırının hemen altında kutu (Home'daki Needs you satırları; onay satırda verilir).
- * Proje süzgecine uyar, durum ve model süzgecine uymaz; oturumlar aşağıdaki listede de durur. Yoksa kutu hiç yok.
+ * Waiting for you: if any, a box right below the filter row (the Needs you rows from Home; approvals are given in the row).
+ * Follows the project filter, not the status or model filter; the sessions also stay in the list below. No box if none.
  */
 state.wrNeedsAll = false;
 function wrNeedsBox() {
-  if (state.wrProj === 'archived' || state.wrProj === 'board') return ''; // War Room panosunda ilk sütun zaten bekleyenler
+  if (state.wrProj === 'archived' || state.wrProj === 'board') return ''; // On the War Room board the first column is already the waiting ones
   const ss = wrSessions().filter(wrInPf).filter((s) => ['need', 'error'].includes(wrState(s))).sort((a, b) => b.updated_at - a.updated_at);
   if (!ss.length) return '';
   const SHOW = 5;
   return `<section class="panel hm-sec hm-needs wr-needs"><div class="hm-sh"><h2>Needs you</h2><span class="hm-n warn">${ss.length}</span><span class="spacer"></span><span class="hm-hint hide-mobile">Press <kbd>N</kbd> for the next one</span>${ss.length > SHOW ? `<button class="linkish hm-more" type="button" data-wrneedsall>${state.wrNeedsAll ? 'Show less' : `Show all ${ss.length}`}</button>` : ''}</div>
     <div class="hm-rows">${(state.wrNeedsAll ? ss : ss.slice(0, SHOW)).map(hmNeedRow).join('')}</div></section>`;
 }
-// Kutudaki satır ve Open/Answer: masaüstünde pencere, telefonda oturum sayfası (onay düğmelerinin kendi işleyicisi var)
+// Row and Open/Answer in the box: window on desktop, session page on phone (approval buttons have their own handler)
 document.addEventListener('click', (e) => {
   if (state.route !== 'warroom') return;
   if (e.target.closest('[data-wrneedsall]')) { state.wrNeedsAll = !state.wrNeedsAll; const el = $('#wr-needs'); if (el) el.innerHTML = wrNeedsBox(); return; }
@@ -1598,15 +1598,15 @@ document.addEventListener('click', (e) => {
   wrOpen(r.dataset.session);
 }, true);
 const wrCount = (n) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
-/** Başlığın altında düz yazı: kaç oturum, kaçı seni bekliyor, kaçı çalışıyor (tıklanmaz) */
+/** Plain text below the header: how many sessions, how many wait for you, how many are running (not clickable) */
 function wrSummary(ss) {
   const n = (sts) => ss.filter((s) => sts.includes(wrState(s))).length;
   const need = n(['need', 'error']), work = n(['working']), nw = n(['unread']);
   return [`${ss.length} ${ss.length === 1 ? 'session' : 'sessions'}`, need ? `<b class="wr-sum-need">${need} need${need === 1 ? 's' : ''} you</b>` : '', work ? `<b class="wr-sum-work">${work} working</b>` : '', nw ? `<b class="wr-sum-new">${nw} new</b>` : ''].filter(Boolean).join(' · ');
 }
 /**
- * Başlığın sağındaki düğmeler (eski ⋯ menüsü; kullanıcı: "üç noktada kayboluyor"): Organize unfiled (varsa, sayısıyla),
- * Archived, tam ekran. Group by project süzgeç satırında (wrGroupBtn).
+ * Buttons to the right of the header (replacing the old ⋯ menu, where they were easy to miss): Organize unfiled (if any, with count),
+ * Archived, full screen. Group by project is in the filter row (wrGroupBtn).
  */
 function wrHeadBtns() {
   const n = (state.data?.sessions || []).filter((s) => s.archived).length;
@@ -1616,9 +1616,9 @@ function wrHeadBtns() {
     ${state.war ? '' : `<button class="btn sm icon ghost wr-hb${arch ? ' on' : ''}" type="button" data-wrproj="${arch ? 'list' : 'archived'}" aria-pressed="${arch}" title="${arch ? 'Back to sessions' : `Archived sessions (${n}); still in search`}" aria-label="Archived sessions">${icon('archive', 'sm')}</button>`}
     <button class="btn sm icon ghost wr-hb wr-fsb hide-mobile" type="button" data-wrfull title="Full screen" aria-label="Full screen"><span class="wr-fs-on">${icon('expand', 'sm')}</span><span class="wr-fs-off">${icon('minimize', 'sm')}</span></button>`;
 }
-/** Group by project: her proje ayrı bölüm (List'te de, Cards'ta da) */
+/** Group by project: one section per project (in both List and Cards) */
 const wrGroupBtn = () => `<button class="btn sm ghost wr-groupbtn${state.wrGroup ? ' on' : ''}" type="button" data-wrgroup aria-pressed="${state.wrGroup}" title="${state.wrGroup ? 'One list, latest on top' : 'A section for each project'}">${icon('folder', 'sm')}<span>By project</span></button>`;
-state.liveFocus = null; state.liveDoneN = 10; // Recently finished: 10, "Show 10 more" ile uzar
+state.liveFocus = null; state.liveDoneN = 10; // Recently finished: 10, grows with "Show 10 more"
 function liveQueue(all) {
   const byNew = (a, b) => b.updated_at - a.updated_at;
   const need = all.filter((s) => wrState(s) === 'need').sort(byNew).concat(all.filter((s) => wrState(s) === 'error').sort(byNew));
@@ -1640,8 +1640,8 @@ function liveQueue(all) {
       <div class="lq-acts">${acts}<span class="spacer"></span><button class="btn ghost hide-mobile" type="button" data-wrpop="${hero.id}" data-tip="Open in a window over this page">${icon('popup', 'sm')}Window</button><button class="btn ghost" type="button" data-pjgo="${hero.id}">Open session ›</button></div></div>`;
   }
   const qrow = (s) => `<button type="button" class="lq-q ${wrState(s)}" data-livefocus="${s.id}"><span class="lq-dot"></span>${lead(s, 'lq-sm')}<span class="t"><b>${esc(s.title || 'Untitled')}</b> · ${pname(s)} · ${esc(wrLine(s, wrState(s)).replace(/^Needs approval:?\s*/, ''))}</span>${pop(s)}<em>${esc(ago(s.updated_at).replace(/ ago$/, ''))}</em></button>`;
-  // Satır: logo, ad, ne zaman; altında projenin adı (renginde) ve varsa o anki adım / son cevap
-  // Pencerede aç (kart ve listedeki gibi; masaüstü): satırın içinde, üstüne gelince görünür
+  // Row: logo, name, when; below it the project name (in its color) and the current step / last reply if any
+  // Open in a window (as on cards and the list; desktop): inside the row, visible on hover
   const pop = (s) => `<span class="lq-pop hide-mobile" role="button" tabindex="0" data-wrpop="${s.id}" data-tip="Open in a window over this page" aria-label="Open in a window">${icon('popup', 'sm')}</span>`;
   const pname = (s) => { const p = project(s.project_id); return p ? `<span class="lq-pn" style="color:${p.color}">${esc(p.name)}</span>` : '<span class="lq-pn">No project</span>'; };
   const side = (s, line, cls = '') => `<button type="button" class="lq-w ${cls}" data-pjgo="${s.id}"><span class="lq-wt">${lead(s, 'lq-sm')}<b>${esc(s.title || 'Untitled')}</b>${pop(s)}<em>${esc(ago(s.updated_at).replace(/ ago$/, ''))}</em></span><span class="lq-sub">${pname(s)}${line ? `<code>${esc(line)}</code>` : ''}</span>${cls === 'run' ? '<span class="lq-scan"></span>' : ''}</button>`;
@@ -1661,7 +1661,7 @@ document.addEventListener('click', (e) => {
   if (e.target.closest?.('[data-livemore]')) { state.liveDoneN += 10; wrPaintBoard(); return; }
   const b = e.target.closest?.('[data-livefocus]'); if (!b || e.target.closest('[data-wrpop]')) return; state.liveFocus = b.dataset.livefocus; wrPaintBoard();
 });
-/** Sıradaki zamanlı görev: kartların üstünde ince şerit (Plan'a götürür); bugün başka varsa sayısı. Süzgeçteki projeye uyar. */
+/** Next scheduled task: a thin strip above the cards (goes to Plan); count of others today if any. Follows the project in the filter. */
 function wrNextSched() {
   loadSchedules();
   if (state.wrProj === 'archived') return '';
@@ -1688,15 +1688,15 @@ async function archiveProject(id, on) {
 function wrProjectView(list) {
   if (!WR_VIEWS.includes(state.wrProj)) state.wrProj = 'latest';
   const sel = state.wrProj;
-  // All sessions: yukarıdan aşağı liste (başlık, mesaj ve komutlarda arama; proje ve model filtresi)
-  // War Room → Live · Odak kuyruğu (2026-12-02, taslak aioffice-live.html → A, kullanıcı seçimi): en önde seni bekleyen sıradaki iş
-  // büyük onay düğmeleriyle, altında kuyruk, çalışanlar (o an ne yaptığı) ve yeni cevaplar; sağda son bitenler. N sıradaki, A onayla, D reddet.
+  // All sessions: top-to-bottom list (search in titles, messages and commands; project and model filter)
+  // War Room → Live · Focus queue: in front, the next job waiting for you
+  // with big approval buttons, below it the queue, running sessions (what they're doing right now) and new replies; recently finished on the right. N next, A approve, D deny.
   if (sel === 'board') return `<div class="wr-pj-main wr-warboard lq">${liveQueue(wrList(true))}</div>`;
-  // List: aynı oturumlar satır satır (sabitlenenler önde, sonra en son hareket eden); aramada eşleşen yer satırda
+  // List: the same sessions row by row (pinned first, then most recent activity); the matching spot shown in the row when searching
   if (sel === 'list') {
     const rows = [...list].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updated_at - a.updated_at);
     if (state.wrGroup) {
-      // Projelere göre: bölüm sırası kartlardaki gibi (elle sıra, projesizler en sonda); bölümde en son hareket eden önde
+      // By project: section order as on cards (manual order, no project last); most recent activity first within a section
       const f = wrPfOk();
       const secs = wrProjectKeys().filter((k) => f === 'all' || k === f).map((k) => {
         const g = rows.filter((s) => (k === '__none' ? !project(s.project_id) : s.project_id === k));
@@ -1709,14 +1709,14 @@ function wrProjectView(list) {
     }
     return `<div class="wr-pj-main wr-list"><div class="results" id="wr-results">${rows.map(wrRow).join('') || `<div class="wr-empty">${wrFiltered() ? 'No sessions match.' : 'No sessions yet.'}</div>`}</div></div>`;
   }
-  // Projelere göre: sıra sabit (durum değişince yer değişmez), bölümde en son açılan önde; başlıkta yeni oturum ve proje sayfası
+  // By project: fixed order (doesn't move when status changes), most recently opened first within a section; new session and project page in the header
   const section = (k, cap) => {
     const g = wrInProject(list, k);
     if (!g.length) return '';
     const p = project(k);
     const n = (sts) => g.filter((s) => sts.includes(wrState(s))).length;
     const mini = [[n(['need', 'error']), '#f0a64a', 'need you'], [n(['working']), 'var(--ok)', 'working'], [n(['unread']), '#8fb0ff', 'new']].filter((x) => x[0]).map(([c, col, l]) => `<span style="color:${col}">${c} ${l}</span>`).join('');
-    // İlk oturumlar + daha eskilerden seni bekleyen/çalışan olanlar (yerlerinde); gerisi "Show more"
+    // First sessions + older ones waiting for you/running (in place); the rest under "Show more"
     const sorted = [...g].sort((a, b) => b.created_at - a.created_at);
     const every = state.wrMore.has(k) || state.wrQ;
     const shown = every ? sorted : sorted.filter((s, i) => i < cap || wrState(s) !== 'idle');
@@ -1740,7 +1740,7 @@ function wrProjectView(list) {
   return `<div class="wr-pj-main by-${state.wrGroup && sel !== 'archived' ? 'project' : 'latest'}">${body || `<div class="wr-empty">${wrFiltered() ? 'No sessions match.' : 'No sessions yet.'}</div>`}</div>`;
 }
 
-// ---------- My Projects (#projects): proje kartları, arama, sıralama/yeniden adlandırma, altta arşivlenmiş projeler ----------
+// ---------- My Projects (#projects): project cards, search, ordering/renaming, archived projects at the bottom ----------
 state.pjQ = '';
 function viewProjects() {
   loadLater(); loadSchedules(); loadGitState();
@@ -1763,10 +1763,10 @@ function viewProjects() {
   </div>`;
 }
 function paintProjects() { const g = $('#pj-grid'); if (g) g.innerHTML = pjCards(); }
-/** Projenin baş harfleri ("Adin UI" → AU) ve gradyan logosu (My Projects, proje sayfası, Home) */
+/** Project initials ("Web App" → WA) and gradient logo (My Projects, project page, Home) */
 const pjIni = (p) => (p ? p.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toLocaleUpperCase('tr') : '—');
 const pjLogo = (p, cls = '') => `<span class="pjb-logo ${cls}" style="--pc:${p ? p.color : '#7c839a'}">${esc(pjIni(p))}</span>`;
-/** Yumuşak alan grafiği (SVG; eğri catmull-rom → bezier, altı projenin renginde gradyan). Kartlarda son 14 günün etkinliği. */
+/** Soft area chart (SVG; catmull-rom curve → bezier, gradient fill in the project's color). Last 14 days of activity on cards. */
 let areaN = 0;
 function areaChart(vals, color, h = 56) {
   const w = 300, n = vals.length, max = Math.max(1, ...vals);
@@ -1780,9 +1780,9 @@ function areaChart(vals, color, h = 56) {
   return `<svg class="area-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".32"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><path d="${d} L${w},${h} L0,${h} Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round"/></svg>`;
 }
 /**
- * Proje kartı · Dashboard (taslak aioffice-projekart2.html → 2, kullanıcı seçimi; Bento da denendi, kaldırıldı):
- * baş harfli gradyan logo (proje sayfasındaki gibi), ad + durum çipi (bekleyen / çalışan / yeni cevap; tıklayınca o oturum; üstüne gelince yerine ad, arşiv, sil),
- * büyük "N sessions this week", son 2 oturum (aracın logosu, durum varsa logonun köşesinde renkli nokta; tıklayınca açılır), sayılar, kartın dibinde son 14 günün yumuşak grafiği.
+ * Project card · Dashboard:
+ * initials gradient logo (as on the project page), name + status chip (waiting / running / new reply; click opens that session; on hover rename, archive, delete instead),
+ * big "N sessions this week", last 2 sessions (tool logo, colored dot on the logo corner if there is a status; click opens), counts, a soft chart of the last 14 days at the bottom.
  */
 function pjCards() {
   const q = foldText(state.pjQ), all = wrSessions();
@@ -1797,7 +1797,7 @@ function pjCards() {
     const later = p ? laterItems().filter((x) => x.project_id === k).length : 0;
     const sch = p ? schOn().filter((x) => x.project_id === k) : [];
     const next = sch.filter((x) => x.next_run_at && !x.hold_reason).sort((a, b) => a.next_run_at - b.next_run_at)[0];
-    // Son 14 gün: her gün açılan ya da hareket eden oturum; son 7 günde etkin oturum sayısı
+    // Last 14 days: sessions opened or active each day; number of active sessions in the last 7 days
     const inDay = (s, t, e) => (s.created_at >= t && s.created_at < e) || (s.updated_at >= t && s.updated_at < e);
     const perDay = days.map((t) => g.filter((s) => inDay(s, t, t + 864e5)).length);
     const thisWk = g.filter((s) => inDay(s, wk, wk + 7 * 864e5)).length;
@@ -1818,7 +1818,7 @@ function pjCards() {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-pjgo]'); if (!b || e.target.closest('[data-wrpop]')) return; e.preventDefault(); e.stopPropagation(); wrOpen(b.dataset.pjgo); }, true);
 document.addEventListener('input', (e) => { if (e.target.id === 'pj-q') { state.pjQ = e.target.value; paintProjects(); } });
-// ---------- Proje sayfası (#project-<id>): başlıkta klasör, Open in, Run, ⋯; sekmeler Sessions · Plan · Skills · Files & memory · Artifacts ----------
+// ---------- Project page (#project-<id>): folder, Open in, Run, ⋯ in the header; tabs Sessions · Plan · Skills · Files & memory · Artifacts ----------
 state.projTab = 'sessions';
 const PJ_TABS = [['sessions', 'Sessions'], ['plan', 'Plan'], ['skills', 'Skills'], ['files', 'Files & memory'], ['art', 'Artifacts']];
 const projOn = (pid) => state.route === 'project' && state.projectId === pid;
@@ -1836,7 +1836,7 @@ function viewProject() {
       <button type="button" data-openin="vscode" data-path="${esc(dir)}">${icon('code', 'sm')}VS Code</button>
       <button type="button" data-openin="terminal" data-path="${esc(dir)}">${icon('terminal', 'sm')}Terminal</button>
       <button type="button" data-openin="finder" data-path="${esc(dir)}">${icon('folder', 'sm')}Finder</button></div></details>` : '';
-  // ⋯ menüsü yerine görünür düğmeler (kullanıcı isteği): ad başlıkta yerinde, renk ve klasör pencerede, arşiv, silme
+  // Visible buttons instead of a ⋯ menu: name edited in place in the header, color and folder in a dialog, archive, delete
   const more = p ? `<button class="btn sm icon ghost" type="button" data-act="edit-project" data-id="${p.id}" data-tip="Color and folder" aria-label="Color and folder">${icon('gear', 'sm')}</button>
       <button class="btn sm icon ghost" type="button" data-wrparch="${p.id}" data-tip="Archive project: hidden from the lists, comes back when a new session starts there" aria-label="Archive project">${icon('archive', 'sm')}</button>
       <button class="btn sm icon ghost" type="button" data-act="delete-project-ask" data-id="${p.id}" data-tip="Delete project: its sessions, folders and files stay" aria-label="Delete project">${icon('trash', 'sm')}</button>` : '';
@@ -1853,8 +1853,8 @@ function viewProject() {
     <div class="wr-board">${tab === 'sessions' ? projSessions(id, p, active, archived) : `<div class="pj-tabbody pj-${tab}" id="wr-pj-side">${wrProjSide(id)}</div>`}</div>
   </div>`;
 }
-/** Sessions sekmesi: en son hareket eden önde (Latest gibi); sağda Running, Later, Scheduled, Artifacts */
-// Proje sayfasında oturumlar: Cards (varsayılan) ya da List (My Sessions'taki satırlar); seçim cihazda
+/** Sessions tab: most recent activity first (like Latest); Running, Later, Scheduled, Artifacts on the right */
+// Sessions on the project page: Cards (default) or List (the rows from My Sessions); choice stored on the device
 state.pjSesView = store.get('aio-pj-ses-view') === 'list' ? 'list' : 'cards';
 function projSessions(id, p, active, archived) {
   const sorted = [...active].sort((a, b) => b.updated_at - a.updated_at);
@@ -1869,8 +1869,8 @@ function projSessions(id, p, active, archived) {
   return p ? `<div class="wr-pp"><div class="wr-pp-main">${main}</div><aside class="wr-pp-side wr-pj-side" id="wr-pj-side">${wrProjSide(id)}</aside></div>` : `<div class="wr-pp-main">${main}</div>`;
 }
 /**
- * Proje sayfasında yenilenen kısım (#wr-pj-side): Sessions sekmesinde yan panel, diğer sekmelerde sekmenin kendisi.
- * Later, zamanlı görevler, Run, artifact'ler ve hafıza gelince burası yeniden çizilir.
+ * Refreshed part of the project page (#wr-pj-side): the side panel in the Sessions tab, the tab itself in other tabs.
+ * Re-rendered when Later, scheduled tasks, Run, artifacts and memory arrive.
  */
 function wrProjSide(pid) {
   const p = project(pid); if (!p) return '';
@@ -1880,7 +1880,7 @@ function wrProjSide(pid) {
   if (state.projTab === 'art') return projArt(pid);
   return `<div id="wr-runbox">${runBox(pid)}</div>${laterBox(pid)}${schBox(pid)}${artBox(pid)}`;
 }
-/** Plan sekmesi: projenin Later maddeleri ve zamanlı görevleri (bütün projeler Plan sayfasında) */
+/** Plan tab: the project's Later items and scheduled tasks (all projects on the Plan page) */
 function projPlan(pid) {
   loadLater(); loadSchedules();
   const g = state.later ? laterItems().filter((x) => x.project_id === pid) : null;
@@ -1892,7 +1892,7 @@ function projPlan(pid) {
     <section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Scheduled</h2>${sch.length ? `<span class="n">${sch.length}</span>` : ''}<span class="spacer"></span><button class="btn sm" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>
       ${!state.schedules ? '<div class="dim">Loading…</div>' : sch.length ? `<div class="sch-rows">${sch.map(schRow).join('')}</div>` : '<p class="later-note">Nothing runs by itself in this project yet. For example: every Monday at 09:00, summarize what changed last week.</p>'}</section>`;
 }
-/** Sessions sekmesinin yan panelinde: projenin zamanlı görevleri (yoksa bölüm yok) */
+/** In the Sessions tab side panel: the project's scheduled tasks (no section if none) */
 function schBox(pid) {
   loadSchedules();
   const l = (state.schedules || []).filter((x) => x.project_id === pid);
@@ -1900,7 +1900,7 @@ function schBox(pid) {
   return `<section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Scheduled</h2><span class="n">${l.length}</span><span class="spacer"></span><button class="linkish" type="button" data-pjtab="plan">All ›</button></div>
     <div class="later-list">${l.map((x) => `<div class="later-row"><button class="linkish later-t" type="button" data-schedit="${x.id}" title="Edit">${esc(x.name)}</button><small class="dim">${x.enabled ? esc(x.next_run_at ? schWhen(x.next_run_at) : '') : 'Paused'}</small></div>`).join('')}</div></section>`;
 }
-// Proje → Artifacts: yerel sayfanın önizlemesi pencere yerine sağda panelde (oturumdaki Preview gibi; kenarından genişlik)
+// Project → Artifacts: local page preview in a right-hand panel instead of a dialog (like the session's Preview; width set by dragging its edge)
 state.pjArtPv = null;
 function projArt(pid) {
   if (!state.artifacts) { loadArtifacts(); return '<div class="dim">Loading…</div>'; }
@@ -1913,15 +1913,15 @@ function projArt(pid) {
     : `<p class="dim art-none">No artifacts in this project yet. Pages Claude publishes to claude.ai, or HTML pages a session writes, show up here.${state.artifacts.shared ? '' : ' Turn on shared memory to include sessions from Terminal and VS Code.'}</p>`;
 }
 /**
- * Files & memory sekmesi: projenin klasörü (tam yol, aç düğmeleri; yoksa seç ya da oluştur), push'lanmamış iş, skill'ler,
- * altında Memory: notu olan klasörler (açılıp kapanır, her dosya ayrı tıklanır).
+ * Files & memory tab: the project's folder (full path, open buttons; otherwise pick or create), unpushed work, skills,
+ * below it Memory: folders with notes (collapsible, each file clickable).
  */
 function projFiles(pid) {
   const p = project(pid); if (!p) return '';
   const m = projMemFor(pid, () => { const el = $('#wr-pj-side'); if (el && projOn(pid)) keepPanelScroll(el, () => { el.innerHTML = wrProjSide(pid); }); });
   const main = m?.main || p.home?.path || null;
   const folders = (m?.folders || []).filter((f) => f.claude.length || f.instr.length);
-  // Klasörler açılıp kapanır (ana klasör açık gelir); açıkken tam yol ve her dosya ayrı tıklanır. Açık olanlar yeniden çizimde korunur.
+  // Folders collapse (main folder starts open); when open, the full path and each file are clickable. Open state is kept across re-renders.
   const open = (state.wrPsOpen ||= {})[pid] ||= new Set(main ? [main] : []);
   const pl = state.places?.pid === pid ? state.places : null;
   if (!pl) afterProject();
@@ -1933,7 +1933,7 @@ function projFiles(pid) {
         <span class="wr-ps-path"><i class="wr-ps-chev" aria-hidden="true"></i><b>${esc(f.home ? '~' : base(f.dir))}</b>${f.main ? '<span class="mem-main">main</span>' : ''}</span><small>${esc(meta)}${f.home ? ' · every topic' : f.shared ? ' · mostly other work' : ''}</small></button>
       ${on ? `<div class="wr-ps-files">${f.home ? '' : `<code class="wr-ps-full">${esc(home(f.dir))}</code>`}${f.claude.length ? `<div class="wr-ps-sub">Claude memory · <span title="${esc(home(path_dir(f.claude[0].path)))}">~/.claude/…/memory</span></div>${f.claude.map(file).join('')}` : ''}${f.instr.length ? `${f.claude.length ? '<div class="wr-ps-sub">In the folder</div>' : ''}${f.instr.map(file).join('')}` : ''}</div>` : ''}</div>`;
   };
-  // Projenin klasörü: tam yol + aç düğmeleri; henüz oluşturulmadıysa Create; hiç yoksa seç/oluştur kutusu
+  // Project folder: full path + open buttons; Create if not created yet; a pick/create box if none
   const missing = !!main && m?.main_exists === false;
   const rootBox = !m ? '<div class="dim">Loading…</div>' : !main ? `<div class="home-ask">${homeAsk(p, m.suggest || [])}</div>`
     : `<div class="wr-ps-root-row"><code class="wr-ps-rootpath" title="${esc(main)}">${esc(home(main))}</code>${missing
@@ -1957,9 +1957,9 @@ function projFiles(pid) {
 }
 const path_dir = (p) => String(p).replace(/\/[^/]*$/, '');
 
-// ---------- Later: sonraya bırakılan işler ----------
-// Asıl liste projelerin not dosyalarındaki "## Later" bölümleri (sunucu okur). Ajanlar oraya kendileri yazar (genel kurallardaki tek satırla,
-// kullanıcı "Turn on" derse); burada sadece gösterilir, Start ile yeni oturum açılır, eklemek/silmek dosyaya yazar (Undo'lu).
+// ---------- Later: work left for later ----------
+// The real list is the "## Later" sections in the projects' notes files (read by the server). Agents write there themselves (via the one line in the global rules,
+// if the user chooses "Turn on"); here it is only shown, Start opens a new session, adding/removing writes to the file (with Undo).
 state.later = null; state.laterAt = 0;
 const laterItems = () => (state.later?.items || []).filter((it) => !state.data?.archivedProjects?.some((p) => p.id === it.project_id));
 function loadLater(force = false) {
@@ -1968,14 +1968,14 @@ function loadLater(force = false) {
   api('/api/later').then((r) => {
     state.later = r;
     paintOvTidy(); paintSetup();
-    if (state.route === 'home') hmPaintProjects(); // Home'daki proje kartlarında Later sayısı
+    if (state.route === 'home') hmPaintProjects(); // Later count on Home's project cards
     const v = $('#later-list'); if (v && !v.contains(document.activeElement)) v.innerHTML = laterList();
     planCounts();
     if (state.route === 'projects') paintProjects();
     const side = $('#wr-pj-side'); if (side && state.route === 'project' && !side.contains(document.activeElement)) keepPanelScroll(side, () => { side.innerHTML = wrProjSide(state.projectId); });
   }).catch((e) => { state.laterErr = e.status === 404 ? 'Restart AI Office to see this list (the running server is older than this page).' : e.message; const v = $('#later-list'); if (v) v.innerHTML = laterList(); });
 }
-/** Genel kurala eklenebilecek araçlar: bağlı hesabı olanlar */
+/** Tools that can be added to the global rule: those with a connected account */
 const laterTools = () => { const pv = new Set((state.data?.accounts || []).filter((a) => a.enabled).map((a) => a.provider)); return (state.later?.rule || []).filter((r) => pv.has({ Claude: 'claude', Codex: 'openai', Gemini: 'gemini' }[r.tool])); };
 const laterRow = (it, compact = false) => { const i = laterItems().indexOf(it); return `<div class="later-row">${compact ? '' : '<span class="later-bul" aria-hidden="true"></span>'}<span class="later-t" title="${esc(it.text)}">${esc(it.text)}</span><span class="later-acts">
   <button class="btn sm ghost ${compact ? 'icon' : ''}" type="button" data-laterstart="${i}" title="Start a session on this" aria-label="Start">${icon('play', 'sm')}${compact ? '' : 'Start'}</button>
@@ -1989,15 +1989,15 @@ function laterRuleNote() {
   return on ? `<p class="later-note">Your agents add things here on their own. <button class="linkish" type="button" data-act="later-rule">Change</button></p>`
     : `<div class="later-on"><span>Let your agents add what you leave for later here, on their own.</span><button class="btn sm primary" type="button" data-act="later-rule">Turn on</button></div>`;
 }
-/** Later kuralı: null = bilinmiyor / eklenecek araç yok, 'on' | 'old' (eski metin) | 'off' */
+/** Later rule: null = unknown / no tool to add to, 'on' | 'old' (old text) | 'off' */
 function laterRuleState() {
   const tools = laterTools();
   if (!state.later || !tools.length) return null;
   return tools.some((t) => t.on && !t.current) ? 'old' : tools.some((t) => t.on) ? 'on' : 'off';
 }
 /**
- * Shared memory ve Later kuralı: hoş geldin penceresinden sonra da görünsün diye Settings → General'da her zaman, Home'da (biri kapalıyken)
- * şerit olarak. Düğmeler mevcut pencereleri açar (mem-search, later-rule).
+ * Shared memory and the Later rule: always in Settings → General so they stay visible after the welcome dialog, and on Home (while either is off)
+ * as a strip. Buttons open the existing dialogs (mem-search, later-rule).
  */
 function setupItems() {
   const m = state.memSearch, lr = laterRuleState();
@@ -2010,7 +2010,7 @@ function setupItems() {
       btn: lr === 'old' ? `<button class="btn sm primary" type="button" data-act="later-rule">Update</button>` : lr === 'on' ? `<button class="btn sm ghost" type="button" data-act="later-rule">Change</button>` : `<button class="btn sm primary" type="button" data-act="later-rule">Turn on</button>` },
   ];
 }
-let setupAsked = false; // bir kez sor (hata olursa döngüye girmesin; durum gelince paintSetup yeniden çizer)
+let setupAsked = false; // ask once (avoid looping on error; paintSetup redraws when the state arrives)
 function setupSec() {
   if (!setupAsked) { setupAsked = true; if (!state.memSearch) loadMemSearch(); if (!state.later) loadLater(); }
   return `<section class="st-panel"><div class="st-ph"><div><b>Memory & agents</b><small>What your AI tools share and keep track of</small></div></div>
@@ -2018,7 +2018,15 @@ function setupSec() {
       <div class="st-ctl st-setup-c"><p>${x.d}</p>${x.known ? x.btn : ''}</div></div>`).join('')}
   </section>`;
 }
-/** Home'da: Shared memory ya da Later kapalıyken tek satırlık şerit; × o cihazda gizler (ikisi de açılınca kendiliğinden kalkar) */
+/** On Home: a one-line strip while Shared memory or Later is off; × hides it on that device (removed automatically once both are on) */
+// Usage stats are off until the user says yes. The welcome guide asks; installs welcomed before that are asked once here.
+const tmChoosable = (tm) => !!tm && (tm.reason === 'off' || !tm.reason);
+function hmTelemetryAskHTML() {
+  const st = state.data?.settings, tm = st?.telemetry;
+  if (!tm || tm.asked || tm.reason !== 'off' || !st.welcomed || wz.open) return '';
+  return `<div class="hm-setup hm-tmask"><span class="hm-setup-t">${icon('gauge', 'sm')}<b>Help improve AI Office?</b><span class="dim hide-mobile">Share anonymous usage counts, like which pages are used. Never your messages or files. Off unless you turn it on.</span></span>
+    <span class="hm-setup-a"><button class="btn sm ghost" type="button" data-act="welcome-privacy">What's sent</button><button class="btn sm" type="button" data-tmask="0">No thanks</button><button class="btn sm primary" type="button" data-tmask="1">Share anonymous stats</button></span></div>`;
+}
 function hmSetupHTML() {
   if (store.get('aio-setup-hide') === '1') return '';
   const off = setupItems().filter((x) => x.known && !x.on);
@@ -2028,16 +2036,16 @@ function hmSetupHTML() {
     <button class="btn sm icon ghost" type="button" data-act="setup-hide" aria-label="Hide" data-tip="Hide on this device. It stays in Settings → General.">${icon('x', 'sm')}</button></span></div>`;
 }
 function paintSetup() {
-  const h = $('#hm-setup'); if (h) h.innerHTML = hmSetupHTML();
+  const h = $('#hm-setup'); if (h) h.innerHTML = hmTelemetryAskHTML() + hmSetupHTML();
   if (state.route === 'connections' && state.connTab === 'general' && !document.querySelector('.st-body')?.contains(document.activeElement)) render();
 }
-// ---------- Plan → Later: projelerin "## Later" maddeleri, projeye göre; üstte arama (iş bitince ajan satırı siler) ----------
+// ---------- Plan → Later: the projects' "## Later" items, by project; search at the top (the agent deletes the line when the work is done) ----------
 state.laterQ = '';
 const foldText = (x) => String(x || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i');
 const laterHit = (text) => { const w = foldText(state.laterQ).split(/\s+/).filter(Boolean); const t = foldText(text); return w.every((x) => t.includes(x)); };
 /**
- * Later maddesi tek satır metin: başlık olarak ilk cümle (ya da ilk ~90 karakter), gerisi ayrıntı (tek satır, tıklayınca tamamı).
- * Maddeler projelerin not dosyasındaki satırlar olduğu için ayrı başlık alanı yok; kesim sadece görünüm.
+ * A Later item is one line of text: the first sentence (or first ~90 characters) as the title, the rest as detail (one line, click for all).
+ * Items are lines in the projects' notes files, so there is no separate title field; the split is display only.
  */
 function laterSplit(text) {
   const t = String(text || '').trim();
@@ -2087,13 +2095,13 @@ document.addEventListener('input', (e) => {
 });
 function laterBox(pid) {
   loadLater();
-  if (!state.later) return ''; // liste gelmeden boş kutu gösterme
+  if (!state.later) return ''; // don't show an empty box before the list arrives
   const g = laterItems().filter((x) => x.project_id === pid);
   const off = laterTools().length && !laterTools().some((t) => t.on);
   return `<section class="panel panel-pad proj-box wr-ps"><div class="section-title"><h2>Later</h2>${g.length ? `<span class="n">${g.length}</span>` : ''}<span class="spacer"></span><button class="linkish later-all" type="button" data-pjtab="plan" title="This project's Later list and scheduled tasks">All ›</button></div>
     ${g.length ? `<div class="later-list later-scroll">${g.map((x) => laterRow(x, true)).join('')}</div>` : `<p class="later-note">Nothing left for later in this project.${off ? ' <button class="linkish" type="button" data-act="later-rule">Let agents add here</button>' : ''}</p>`}${laterAddRow(pid)}</section>`;
 }
-/** Dosyaya yazılan bir değişikliği geri al (yedekten) */
+/** Undo a change written to a file (from the backup) */
 const undoFile = (r) => api('/api/places/file/undo', { method: 'POST', body: { path: r.path, mtime: r.mtime, backup: r.backup } });
 async function laterAdd(form) {
   const text = form.t.value.trim(); if (!text) return;
@@ -2113,7 +2121,7 @@ async function laterRemove(i) {
     toast('Removed', true, { label: 'Undo', fn: async () => { try { await undoFile(r); loadLater(true); } catch (e) { toast(e.message, false); } } });
   } catch (e) { toast(e.message, false); loadLater(true); }
 }
-/** Start: yeni oturum, proje seçili, iş mesaj kutusunda. Madde listede kalır; iş bitince ajan (ya da sen) siler. */
+/** Start: new session, project selected, task in the message box. The item stays in the list; the agent (or you) deletes it when done. */
 function laterStart(i) {
   const it = laterItems()[i]; if (!it) return;
   draft.project = it.project_id; draft.cwdTouched = false; draft.text = it.text; draft.title = '';
@@ -2142,12 +2150,12 @@ async function laterRule(on) {
     toast(on ? `Turned on in ${r.changed.map((x) => home(x.path)).join(', ')}` : 'Turned off', true, { label: 'Undo', fn: async () => { try { for (const x of r.changed) await undoFile(x); loadLater(true); } catch (e) { toast(e.message, false); } } });
   } catch (e) { toast(e.message, false); }
 }
-// ---------- To-do: kullanıcının kendi basit işleri (sadece elle; ajanlar yazmaz, Later'dan ayrı) ----------
-// AI Office'in veritabanında (`/api/todos`). War Room → To-do tam liste, Home'da kutu, her sayfadan hızlı ekleme (menüdeki düğme, T tuşu, telefonda More).
-// Yıldızlı (önemli) maddeler açıkların en üstünde. Kutucuk işaretlenince madde altta "Done"a iner (son 30 gün görünür); silme Undo'lu.
+// ---------- To-do: the user's own simple tasks (manual only; agents don't write them, separate from Later) ----------
+// In AI Office's database (`/api/todos`). War Room → To-do full list, a box on Home, quick add from every page (menu button, T key, More on phone).
+// Starred (important) items at the top of the open ones. Checking an item moves it down to "Done" (last 30 days shown); delete with Undo.
 state.todos = null; state.todosAt = 0; state.todoDoneOpen = store.get('aio-todo-done') === '1';
 state.todoEditing = null; state.todoDraft = '';
-// Açıklar: önemliler önde, sonra en yeni önde; yapılanlar en son yapılan önde (sunucuyla aynı sıra)
+// Open: important first, then newest first; done: most recently done first (same order as the server)
 const todoSort = (l) => [...l].sort((a, b) => !!a.done_at - !!b.done_at || (a.done_at ? b.done_at - a.done_at : (b.important || 0) - (a.important || 0) || b.created_at - a.created_at));
 const todoOpen = () => (state.todos || []).filter((x) => !x.done_at);
 function loadTodos(force = false) {
@@ -2157,21 +2165,21 @@ function loadTodos(force = false) {
     .catch((e) => { state.todoErr = e.status === 404 ? 'Restart AI Office to see this list (the running server is older than this page).' : e.message; paintTodos(); });
 }
 const setTodos = (l) => { state.todos = todoSort(l); paintTodos(); };
-/** Plan'daki liste ve sayı, Home kutusu yerinde güncellenir (madde düzenlenirken liste ezilmez) */
+/** The list and count in Plan and the Home box are updated in place (the list isn't overwritten while an item is being edited) */
 function paintTodos() {
   if (state.todoEditing && document.querySelector('.todo-edit')) return;
   for (const l of document.querySelectorAll('.todo-listbox')) l.innerHTML = todoList({ groups: l.dataset.groups === '1', pid: l.dataset.pid || '' });
   planCounts();
-  if (state.route === 'guide') paintGuide(); // kurulum adımlarındaki "Add a to-do"
+  if (state.route === 'guide') paintGuide(); // "Add a to-do" in the setup steps
   const ot = $('#ov-todos'); if (ot) {
     const f = document.activeElement?.id === 'ov-todo-new', top = ot.querySelector('.hm-todo-scroll')?.scrollTop || 0;
     ot.innerHTML = ovTodos(); if (f) $('#ov-todo-new')?.focus();
-    const sc = ot.querySelector('.hm-todo-scroll'); if (sc) sc.scrollTop = top; // işaretleyince liste başa atlamasın
+    const sc = ot.querySelector('.hm-todo-scroll'); if (sc) sc.scrollTop = top; // don't jump the list to the top when checking
     const n = $('#hm-todo-n'); if (n) n.textContent = hmTodoN();
   }
   const b = $('.ov-todo-btn'); if (b) b.innerHTML = ovTodoBtn();
 }
-/** "today 14:05", "yesterday", "2 Nov" (başka yılsa "2 Nov 2025"); tam tarih üstüne gelince */
+/** "today 14:05", "yesterday", "2 Nov" ("2 Nov 2025" in another year); full date on hover */
 function todoDay(t) {
   const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
   const diff = Math.floor((today - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
@@ -2193,9 +2201,9 @@ function todoRow(x) {
     : `<button class="todo-t" type="button" data-todoedit="${x.id}" title="Click to edit">${esc(x.text)}</button>`}<small class="todo-when">${meta}${pl}</small></span>
   <span class="later-acts">${x.done_at ? '' : `<button class="btn sm icon ghost todo-star${x.important ? ' on' : ''}" type="button" data-todostar="${x.id}" aria-pressed="${!!x.important}" title="${x.important ? 'Not important' : 'Important: keep it at the top'}" aria-label="${x.important ? 'Not important' : 'Important'}">${icon(x.important ? 'star-fill' : 'star', 'sm')}</button>`}<button class="btn sm icon ghost" type="button" data-tododel="${x.id}" title="Delete" aria-label="Delete">${icon('trash', 'sm')}</button></span></div>`;
 }
-/** Ekleme satırı; withProj: isteğe bağlı proje seçici (Plan), pid: proje sabit (proje sayfası) */
+/** Add row; withProj: optional project picker (Plan), pid: fixed project (project page) */
 const todoAddForm = (id, ph = 'Add something to do…', withProj = false, pid = '') => `<form class="later-add todo-add" data-todoadd${pid ? ` data-pid="${esc(pid)}"` : ''}><input class="input" name="t" id="${id}" maxlength="300" placeholder="${ph}" value="${esc(state.todoDraft)}" autocomplete="off" aria-label="Add something to do">${withProj && !pid && (state.data?.projects || []).length ? `<select class="input todo-psel" name="p" aria-label="Project (optional)"><option value="">No project</option>${(state.data?.projects || []).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>` : ''}<label class="todo-imp" title="Important: keep it at the top"><input type="checkbox" name="imp">${icon('star', 'sm')}<span>Important</span></label><button class="btn sm" type="submit">Add</button></form>`;
-/** groups: Plan'da Today (yıldızlılar) / Any time; pid: sadece o projenin maddeleri (proje sayfası); Plan'da arama süzer */
+/** groups: Today (starred) / Any time in Plan; pid: only that project's items (project page); search filters in Plan */
 function todoList({ groups = false, pid = '' } = {}) {
   if (!state.todos) return state.todoErr ? `<p class="wr-empty">${esc(state.todoErr)}</p>` : '<div class="dim">Loading…</div>';
   const q = state.route === 'plan' && !pid ? state.laterQ : '';
@@ -2208,13 +2216,13 @@ function todoList({ groups = false, pid = '' } = {}) {
   return `${open.length ? openHtml : `<p class="dim later-empty">${q ? 'Nothing matches.' : done.length ? 'All done.' : pid ? 'No to-dos for this project.' : 'Nothing to do yet. Write the small things you will do yourself here.'}</p>`}
     ${done.length ? `<details class="todo-done"${state.todoDoneOpen ? ' open' : ''}><summary>Done <em>${done.length}</em> <small>last 30 days</small></summary><div class="later-list">${done.map(todoRow).join('')}</div></details>` : ''}`;
 }
-// Home: hızlı düğmelerde sayılı "To-do" (yıldızlı varsa yanında); tıklayınca tam liste pencerede (sheetTodoList)
+// Home: a "To-do" quick button with count (starred count next to it if any); click opens the full list in a dialog (sheetTodoList)
 function ovTodoBtn() {
   loadTodos();
   const open = todoOpen(), imp = open.filter((x) => x.important).length;
   return `${icon('todo', 'sm')}To-do<b class="ov-todo-n" id="ov-todo-n">${state.todos ? open.length : ''}</b>${imp ? `<span class="ov-todo-imp" title="${imp} important">${icon('star-fill', 'sm')}${imp}</span>` : ''}`;
 }
-/** Tam liste pencerede: ekleme satırı, açıklar (yıldızlılar önde), altta Done. Satırlar Plan'dakiyle aynı. */
+/** Full list in a dialog: add row, open items (starred first), Done at the bottom. Rows are the same as in Plan. */
 function sheetTodoList() {
   loadTodos();
   openSheet(`${sheetHead('To-do', 'Small things you will do yourself')}
@@ -2222,7 +2230,7 @@ function sheetTodoList() {
     <div class="sheet-foot"><button class="btn ghost" type="button" data-act="todo-all">Open full page</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
 }
 function openTodoAll() { closeSheet(); planGo('todo'); }
-/** Her sayfadan hızlı ekleme: menüdeki düğme, T tuşu, telefonda More */
+/** Quick add from every page: menu button, T key, More on phone */
 function sheetTodo() {
   openSheet(`${sheetHead('Add to-do', 'Something small you will do yourself')}
     <form class="sheet-body todo-quick" data-todoadd data-quick>
@@ -2230,11 +2238,11 @@ function sheetTodo() {
       <label class="check"><input type="checkbox" name="imp"><span><b>Important</b><small>Stays at the top of the list</small></span></label>
       <div class="sheet-foot" style="padding:0"><button class="btn ghost" type="button" data-act="todo-all">See all</button><span class="spacer"></span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Add</button></div>
     </form>`);
-  setTimeout(() => $('#todo-quick-t')?.focus(), 30); // telefonda da klavye açılsın
+  setTimeout(() => $('#todo-quick-t')?.focus(), 30); // open the keyboard on phones too
 }
 document.addEventListener('toggle', (e) => { if (e.target.matches?.('.todo-done')) { state.todoDoneOpen = e.target.open; store.set('aio-todo-done', e.target.open ? '1' : '0'); } }, true);
 document.addEventListener('input', (e) => {
-  if (e.target.matches?.('.todo-add input[name=t]')) state.todoDraft = e.target.value; // Home yeniden çizilince yazılan kaybolmasın
+  if (e.target.matches?.('.todo-add input[name=t]')) state.todoDraft = e.target.value; // keep typed text when Home re-renders
   if (e.target.matches?.('.todo-edit') && state.todoEditing) state.todoEditing.text = e.target.value;
 });
 async function todoAdd(form) {
@@ -2269,8 +2277,8 @@ async function todoDel(id) {
   } catch (e) { toast(e.message, false); loadTodos(true); }
 }
 /**
- * Yerinde düzenleme: Enter ya da dışarı tıklama kaydeder, Esc vazgeçer. Düzenlenen madde state'te; sayfa (Home'un yenilenmesi gibi) yeniden
- * çizilse de aynı id'li kutu yeniden çıkar ve render() odağı geri verir, bu yüzden odak kaybı ancak gerçekten dışarı tıklanınca kaydeder.
+ * Inline editing: Enter or clicking outside saves, Esc cancels. The edited item is kept in state; even if the page re-renders (e.g. a Home refresh)
+ * the box with the same id comes back and render() restores focus, so losing focus saves only on a real click outside.
  */
 function todoEdit(id) {
   const x = state.todos?.find((t) => t.id === id); if (!x) return;
@@ -2301,7 +2309,7 @@ function wrMemDue(pid) {
   return memDueHtml(pid, '');
 }
 const wrClock = () => new Date().toTimeString().slice(0, 8);
-// Alt şerit: oturumlardan gelen son olaylar (ilk açılışta son güncellenen oturumların son satırıyla dolar)
+// Bottom strip: latest events from sessions (on first load, filled with the last line of the most recently updated sessions)
 function wrSeedLog() {
   if (state.wrLog) return;
   state.wrLog = wrSessions().filter((s) => s.act || s.last).sort((a, b) => b.updated_at - a.updated_at).slice(0, 8).map((s) => ({ t: s.updated_at, id: s.id, text: s.act || s.last }));
@@ -2317,7 +2325,7 @@ function wrLogHtml() {
 }
 function viewWarRoom() {
   const all = wrSessions();
-  const board = wrBoard(); // önce pano: seçili görünümü doğrular
+  const board = wrBoard(); // board first: validates the selected view
   return `<div class="wr navy wr-sessions${state.wrProj === 'list' ? ' wr-listmode' : ''}${state.wrProj === 'board' ? ' wr-boardmode' : ''}">
     <header class="wr-head">
       ${state.war ? wsBrand() : `<div class="wr-brand"><span class="wr-mark">${icon('radar')}</span><div><h1>My Sessions</h1><small id="wr-sum">${wrSummary(all)}</small></div></div>`}
@@ -2338,14 +2346,14 @@ function viewWarRoom() {
     <footer class="wr-comms"><span class="wr-lbl">LIVE</span><div class="wr-log" id="wr-log">${wrLogHtml()}</div><span class="wr-keys"><kbd>N</kbd> next needing you · <kbd>/</kbd> search · <kbd>Esc</kbd> close</span></footer>
   </div>`;
 }
-/** Yeniden çizimde proje panelindeki kaydırmalı kutuların (Memory klasörleri, Later) yeri korunur */
+/** Keep the scroll position of scrollable boxes in the project panel (Memory folders, Later) on re-render */
 function keepPanelScroll(root, paint) {
   const sel = ['.wr-ps-list', '.later-scroll'];
   const ys = sel.map((s) => root?.querySelector(s)?.scrollTop || 0);
   paint();
   sel.forEach((s, i) => { const el = root?.querySelector(s); if (el && ys[i]) el.scrollTop = ys[i]; });
 }
-/** Sadece pano, sayaçlar ve zamanlı görev şeridi (arama yazarken ya da filtre değişince sayfa baştan çizilmez) */
+/** Only the board, counters and the scheduled task strip (the page isn't redrawn while typing a search or changing a filter) */
 function wrPaintBoard() {
   if (state.route !== 'warroom') return;
   const b = $('#wr-board'); if (b) keepPanelScroll(b, () => { b.innerHTML = wrBoard(); });
@@ -2371,9 +2379,9 @@ function wrPopHead(s) {
     </div>
   </div>`;
 }
-/** "Close after sending" düğme satırında açılır/kapanır hap (eskiden altta ayrı satırda onay kutusuydu) */
+/** "Close after sending" as a toggle pill in the button row (previously a checkbox on a separate row below) */
 const wrAutoBtn = () => `<button class="btn sm ghost wr-auto ${state.wrAutoClose ? 'on' : ''}" type="button" data-wrauto aria-pressed="${state.wrAutoClose}" title="${state.wrAutoClose ? 'On: this window closes after you send a message or answer. Click to keep it open.' : 'Off: this window stays open after you send. Click to close it after sending.'}">${icon('exit', 'sm')}Auto-close</button>`;
-/** Başlık çubuğunun yüksekliği: proje menüsü onun hemen altında yapışık durur */
+/** Height of the header bar: the project menu sticks right below it */
 function wrHeadHeight() { const h = $('.wr-head'), w = $('.wr'); if (h && w) w.style.setProperty('--wr-hh', `${h.offsetHeight}px`); }
 window.addEventListener('resize', () => { if (state.route === 'warroom') wrHeadHeight(); });
 function wrPaintHead() {
@@ -2381,7 +2389,7 @@ function wrPaintHead() {
   const s = gridSession(state.wrOpen), h = $('#wr-pop-head');
   if (s && h && !$('#wr-rename')) { h.innerHTML = wrPopHead(s); syncPills(h); }
 }
-/** Penceredeki başlık yerinde düzenlenir: Enter ya da dışarı tıklama kaydeder, Esc vazgeçer */
+/** The title in the window is edited in place: Enter or clicking outside saves, Esc cancels */
 function wrRename() {
   const s = gridSession(state.wrOpen), h = $('#wr-ph-title');
   if (!s || !h || $('#wr-rename')) return;
@@ -2416,7 +2424,7 @@ function wrOpenSession(id) {
     <iframe class="pane-frame wr-frame" data-sid="${s.id}" src="/?pane=1#session-${s.id}" title="${esc(s.title)}"></iframe>
   </div></div>`;
   syncPills(root);
-  // Çerçeve yüklenince mesaj kutusuna odaklan: yaz, gönder, kapan
+  // Focus the message box when the frame loads: type, send, close
   const f = root.querySelector('iframe');
   f.addEventListener('load', () => { const t0 = Date.now(); const tick = () => { const ta = f.contentDocument?.getElementById('composer-text'); if (ta) ta.focus(); else if (Date.now() - t0 < 4000) setTimeout(tick, 120); }; tick(); });
   wrPaintBoard();
@@ -2429,30 +2437,30 @@ function wrClose() {
   $('#wr-root')?.replaceChildren();
   regridStream();
   wrPaintBoard();
-  if (state.route === 'project') render(); // kartların durumu (New reply vb.) tazelensin
+  if (state.route === 'project') render(); // refresh the cards' state (New reply etc.)
 }
 /**
- * Oturuma tıklayınca oturum sayfası açılır (My Sessions, proje sayfası, Needs you kutusu, N tuşu, yeni oturum).
- * Pencerede açmak kartın ve liste satırının pencere ikonuyla (`data-wrpop`); genel ayar yok (kullanıcı: "anlaşılmıyor").
+ * Clicking a session opens the session page (My Sessions, project page, Needs you box, N key, new session).
+ * Opening in a window is done via the window icon on the card and list row (`data-wrpop`); no global setting.
  */
 const wrOpen = (id) => go('session', { session: id });
 const wrPopBtn = (id, cls = 'btn sm icon ghost') => `<button class="${cls}" type="button" data-wrpop="${id}" title="Open in a window over this page" aria-label="Open in a window">${icon('popup', 'sm')}</button>`;
-/** Seni bekleyenler önce (onay, hata), sonra yeni cevaplar */
+/** Waiting for you first (approval, error), then new replies */
 const wrNext = () => wrSessions().filter((s) => ['need', 'error', 'unread'].includes(wrState(s))).sort((a, b) => WR_RANK[wrState(a)] - WR_RANK[wrState(b)] || b.updated_at - a.updated_at)[0];
 function wrKey(e) {
   if (state.wrOpen || e.metaKey || e.ctrlKey || e.altKey || $('#sheet-root').innerHTML) return false;
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { if (e.key === 'Escape' && document.activeElement.id === 'wr-q') document.activeElement.blur(); return false; }
   if (e.key === '/') { e.preventDefault(); $('#wr-q')?.focus(); return true; }
-  if (state.wrProj === 'board') { // Live: N sıradakini öne alır, A / D öndeki işi onaylar / reddeder
+  if (state.wrProj === 'board') { // Live: N brings the next one to the front, A / D approve / deny the front job
     if (e.key === 'n' || e.key === 'N') { const q = [...document.querySelectorAll('.lq-q[data-livefocus]')]; if (q.length) { state.liveFocus = q[0].dataset.livefocus; wrPaintBoard(); } else toast('Nothing else needs you'); return true; }
     if (/^[aAdD]$/.test(e.key)) { const b = document.querySelector(`.lq-hero [data-wrask="${/a/i.test(e.key) ? 'allow' : 'deny'}"]`); if (b) { b.click(); return true; } }
   }
   if (e.key === 'n' || e.key === 'N') { const s = wrNext(); if (s) wrOpen(s.id); else toast('Nothing needs you right now'); return true; }
   return false;
 }
-/** Pano akışından gelen olay: kutunun satırı ve alt şerit yerinde güncellenir (durum değişirse özet zaten tazelenir) */
+/** Event from the board stream: the box's row and the bottom strip update in place (if the status changes the summary is refreshed anyway) */
 function wrBoardEvent(ev) {
-  // Yeni oturum (uygulamadan ya da taşımayla): şeride düşer; kutusu özet tazelenince gelir
+  // New session (from the app or by moving): lands in the strip; its box appears when the summary refreshes
   if (ev.type === 'new' && ev.id) { wrSeedLog(); state.wrLog.unshift({ t: Date.now(), id: ev.id, text: 'New session started' }); state.wrLog.length = Math.min(state.wrLog.length, 30); return; }
   if (ev.type !== 'session' || !state.data) return;
   const s = state.data.sessions.find((x) => x.id === ev.id);
@@ -2460,7 +2468,7 @@ function wrBoardEvent(ev) {
   if (ev.act) s.act = ev.act;
   const label = ev.status ? { running: 'Working', waiting: 'Needs approval', idle: 'Ready', error: 'Error', limited: 'Limit reached' }[ev.status] : '';
   const text = label || ev.act || ev.last;
-  if (!text || label === 'Working') return; // "Working" satırı yerine hemen arkasından gelen ilk adım görünür
+  if (!text || label === 'Working') return; // show the first step that follows instead of the "Working" line
   wrSeedLog();
   state.wrLog.unshift({ t: Date.now(), id: s.id, text });
   state.wrLog.length = Math.min(state.wrLog.length, 30);
@@ -2479,17 +2487,17 @@ function wrBoardEvent(ev) {
 setInterval(() => { if (state.route === 'warroom') { const c = $('#wr-clock'); if (c) c.textContent = wrClock(); } }, 1000);
 document.addEventListener('input', (e) => { if (e.target.id === 'ask-q') askFlow.q = e.target.value; if (e.target.id === 'conv-q') convSearch(e.target.value); if (e.target.id === 'wr-q') { state.wrQ = e.target.value; wrSearch(); wrPaintBoard(); } });
 document.addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-wrver]') && e.target.value !== state.wrOpen) wrOpenSession(e.target.value); // penceredeki sürüm seçici
-  if (e.target.id === 'wr-pf') { state.wrPf = e.target.value; store.set('aio-wr-pf', state.wrPf); render(); } // başlıktaki proje süzgeci
-  if (e.target.id === 'wr-sf') { state.wrFilter = e.target.value; render(); } // durum süzgeci
-  if (e.target.id === 'wr-mf') { state.wrProv = e.target.value; render(); } // model süzgeci
-  if (e.target.id === 'wr-ff') { state.wrFrom = e.target.value; render(); } // Started in süzgeci
+  if (e.target.matches?.('[data-wrver]') && e.target.value !== state.wrOpen) wrOpenSession(e.target.value); // version picker in the window
+  if (e.target.id === 'wr-pf') { state.wrPf = e.target.value; store.set('aio-wr-pf', state.wrPf); render(); } // project filter in the header
+  if (e.target.id === 'wr-sf') { state.wrFilter = e.target.value; render(); } // status filter
+  if (e.target.id === 'wr-mf') { state.wrProv = e.target.value; render(); } // model filter
+  if (e.target.id === 'wr-ff') { state.wrFrom = e.target.value; render(); } // Started in filter
 });
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-wrparch], [data-wrpunarch], [data-wrrename], [data-wrauto], [data-wrmovectx], [data-wredit], [data-wrpmove], [data-wrpdel], [data-wrlatest], [data-wrproj], [data-wrgroup], [data-wrpop], [data-wr], [data-wrmore], [data-wrclose], [data-wrfullsession], [data-wrfull], [data-wrscrim]');
   if (!t) return;
-  // Kartın içindeki "Edit": kartı açma, düzenleme penceresini aç (ad, proje, sabitleme, arşiv)
-  // Kartın ve liste satırının pencere ikonu: oturum sayfası yerine bu sayfanın üstünde pencere
+  // "Edit" inside the card: don't open the card, open the edit dialog (name, project, pin, archive)
+  // Window icon on cards and list rows: a window over this page instead of the session page
   const pop = e.target.closest('[data-wrpop]');
   if (pop) { e.preventDefault(); e.stopPropagation(); wrOpenSession(pop.dataset.wrpop); return; }
   const mv = e.target.closest('[data-wrmove]');
@@ -2501,11 +2509,11 @@ document.addEventListener('click', async (e) => {
   if ('wrauto' in d) { state.wrAutoClose = !state.wrAutoClose; store.set('aio-wr-autoclose', state.wrAutoClose ? '1' : '0'); t.outerHTML = wrAutoBtn(); toast(state.wrAutoClose ? 'The window closes after you send' : 'The window stays open after you send'); return; }
   if (d.wr) {
     if (e.metaKey || e.ctrlKey) window.open(`${location.pathname}#session-${d.wr}`, '_blank');
-    else wrOpen(d.wr); // sayfa ya da (tercihe göre) pencere; telefonda hep sayfa
+    else wrOpen(d.wr); // page or (by preference) window; always a page on phones
     return;
   }
   if ('wredit' in d) { state.wrEdit = !state.wrEdit; render(); return; }
-  // Projeyi sil: sadece AI Office'teki proje (etiket) gider; oturumlar projesiz kalır, diskteki klasör ve dosyalar yerinde kalır. İki tık.
+  // Delete project: only the project (label) in AI Office goes; sessions become project-less, folders and files on disk stay. Two clicks.
   if (d.wrparch) { archiveProject(d.wrparch, true); return; }
   if (d.wrpunarch) { archiveProject(d.wrpunarch, false); return; }
   if (d.wrpdel) {
@@ -2532,7 +2540,7 @@ document.addEventListener('click', async (e) => {
   if (d.wrfullsession) { wrClose(); go('session', { session: d.wrfullsession }); return; }
   if ('wrfull' in d) wrFocus(!document.documentElement.classList.contains('wr-focus'));
 });
-// War Room menüsünde sürükle-bırak: bırakılan projenin önüne yerleşir (sıra Channels ile ortak)
+// Drag and drop in the War Room menu: the dropped project goes before the target (order shared with Channels)
 let wrDragPid = null;
 document.addEventListener('dragstart', (e) => { const el = e.target.closest?.('[data-wrdrag]'); if (!el) return; wrDragPid = el.dataset.wrdrag; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
 document.addEventListener('dragend', (e) => { e.target.closest?.('[data-wrdrag]')?.classList.remove('dragging'); document.querySelectorAll('[data-wrdrag].drop').forEach((x) => x.classList.remove('drop')); wrDragPid = null; });
@@ -2543,7 +2551,7 @@ document.addEventListener('drop', (e) => {
   ids.splice(ids.indexOf(el.dataset.wrdrag), 0, wrDragPid);
   saveProjectOrder(ids);
 });
-/** Tam ekran: menü gizlenir, tarayıcı da izin verirse tam ekrana geçer (pencere çerçevenin dışında kaldığı için sayfanın tamamı) */
+/** Full screen: the menu is hidden, and the browser goes full screen if allowed (the whole page, since the window is outside the frame) */
 function wrFocus(on) {
   const root = document.documentElement;
   if (!on && !root.classList.contains('wr-focus')) return;
@@ -2553,12 +2561,12 @@ function wrFocus(on) {
 }
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.documentElement.classList.remove('wr-focus'); });
 
-// ---------- Plan (#plan): henüz oturum olmamış işler ----------
-// Üstte Coming up (zamanlı görevlerin bu haftası; hiç yoksa tek satır, şablonlar Templates ile), solda For you (kişisel to-do'lar),
-// sağda For agents (Later: ajanların bıraktıkları, projeye göre, kısaltılmış). Telefonda üçü sekme (seçili sekme cihazda). Başlıktaki arama Later ve to-do'yu süzer.
-// Telefonda sekmeler: To-do ilk ve varsayılan (kullanıcı isteği 2026-12-03; anahtar değişti ki herkes To-do ile başlasın)
+// ---------- Plan (#plan): work that isn't a session yet ----------
+// Coming up at the top (this week of scheduled tasks; a single line if none, templates via Templates), For you on the left (personal to-dos),
+// For agents on the right (Later: what agents left, by project, shortened). On phones the three are tabs (selected tab on the device). The header search filters Later and to-dos.
+// Phone tabs: To-do first and default (the key changed so everyone starts on To-do)
 state.planCol = store.get('aio-plan-tab') || 'todo';
-// Home'daki gibi For you (kendi to-do'ların) / For agents (Later: ajanların bıraktığı işler); Later'ın ajanlara ait olduğu adından anlaşılsın
+// For you (your own to-dos) / For agents (Later: work left by agents), as on Home; the name makes clear that Later belongs to agents
 const PLAN_COLS = [['todo', 'For you'], ['sched', 'Coming up'], ['later', 'For agents']];
 const planN = (k) => (k === 'todo' ? (state.todos ? todoOpen().length : '') : k === 'later' ? (state.later ? laterItems().length : '') : (state.schedules ? state.schedules.length : ''));
 function planCounts() { if (state.route === 'plan') for (const [k] of PLAN_COLS) { const el = $(`#plan-n-${k}`); if (el) el.textContent = planN(k); } }
@@ -2575,7 +2583,7 @@ const SCH_TEMPLATES = [
   { name: 'Weekly report', kind: 'weekly', days: [5], time: '17:00', when: 'Every Friday at 17:00', prompt: 'Write a short weekly report of what changed in this project, from the commits and sessions.' },
   { name: 'Cost check', kind: 'weekly', days: [1], time: '08:30', when: 'Every Monday at 08:30', prompt: 'Check cloud costs against last week and flag anything that grew more than 10%.' },
 ];
-/** Şablonla yeni görev: pencere dolu açılır, kaydetmeden hiçbir şey olmaz */
+/** New task from a template: the dialog opens prefilled, nothing happens until saved */
 function schTemplate(i) {
   const t = SCH_TEMPLATES[i], accounts = (state.data?.accounts || []).filter((a) => a.enabled);
   if (!t) return;
@@ -2586,12 +2594,12 @@ function schTemplate(i) {
   sheetSchedule();
 }
 state.planSchAll = false; state.planTpl = false;
-/** Coming up: bugünden 7 gün; bugün çalışmış olan ✓ (ya da hata), sıradakiler saatiyle. Görevlerin tam listesi (düzenle, durdur, sil) "Manage" altında. */
+/** Coming up: 7 days from today; tasks that ran today get ✓ (or an error), upcoming ones show their time. The full task list (edit, pause, delete) is under "Manage". */
 function planUp() {
   const head = `<div class="plan-ch"><span class="hm-ico" style="--c:#0284c7">${icon('timer', 'sm')}</span><h2>Coming up</h2><span class="n" id="plan-n-sched">${planN('sched')}</span><small class="hide-mobile">· ${state.schedules && !state.schedules.length ? 'no scheduled tasks yet' : 'scheduled tasks'} · runs by itself on this Mac</small><span class="spacer"></span>${state.schedules?.length ? `<button class="btn sm ghost" type="button" data-planschall>${state.planSchAll ? 'Show the week' : `Manage ${state.schedules.length} ${state.schedules.length === 1 ? 'task' : 'tasks'}`}</button>` : state.schedules ? `<button class="btn sm ghost" type="button" data-plantpl aria-expanded="${state.planTpl}">Templates ${icon('down', 'sm')}</button>` : ''}<button class="btn sm primary" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
   const sub = `<p class="plan-sub">A scheduled task opens a normal session at the time you pick, with the same account, model and permissions every time. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p>`;
   if (!state.schedules) return `${head}<div class="plan-body"><div class="dim">${state.schErr ? esc(state.schErr) : 'Loading…'}</div></div>`;
-  // Hiç görev yokken tek satır (to-do'lar üste çıksın); şablonlar Templates ile açılır
+  // A single line when there are no tasks (so to-dos move up); templates open via Templates
   if (!state.schedules.length) return state.planTpl ? `${head}${sub}<div class="plan-tpl">${SCH_TEMPLATES.map((t, i) => `<div class="plan-tp"><b>${esc(t.when)}</b><span>“${esc(t.prompt)}”</span><button class="btn sm" type="button" data-schtpl="${i}">Use this</button></div>`).join('')}</div>` : head;
   if (state.planSchAll) return `${head}${sub}<div class="plan-body" id="sch-list">${schList()}</div>`;
   const day0 = new Date(); day0.setHours(0, 0, 0, 0);
@@ -2611,7 +2619,7 @@ function viewPlan() {
   if (!PLAN_COLS.some(([k]) => k === state.planCol)) state.planCol = 'todo';
   const on = (k) => (state.planCol === k ? ' m-on' : '');
   const initials = (state.data?.owner || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  // To-do önde ve geniş (her gün elle kullanılan liste), Later yanında; masaüstünde ikisi de kendi içinde kayar
+  // To-do first and wide (the list used by hand every day), Later beside it; on desktop both scroll on their own
   return `<div class="wr navy wr-plan">
     <header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('todo')}</span><div><h1>Plan</h1><small>What comes next, before it becomes a session</small></div></div>
       <div class="wr-tools"><input class="input wr-search" id="plan-q" type="search" placeholder="Search to-dos and later…" value="${esc(state.laterQ)}" autocomplete="off" aria-label="Search to-dos and later"></div></header>
@@ -2654,7 +2662,7 @@ document.addEventListener('click', (e) => {
   if (t.dataset.pjtab) { state.projTab = t.dataset.pjtab; if (state.route === 'project') { render(); $('#view').scrollTop = 0; } }
 });
 
-// ---------- Home (eski adı Overview): ana sayfa — limitler, kullanım özeti, proje kartları, War Room'a geçiş. Office kaldırıldı. ----------
+// ---------- Home (formerly Overview): main page — limits, usage summary, project cards, link to War Room. Office removed. ----------
 state.usage = null; let usageAt = 0;
 async function loadUsage(force) {
   if (!force && Date.now() - usageAt < 30000) return;
@@ -2663,7 +2671,7 @@ async function loadUsage(force) {
   if (state.route === 'home') { paintOvLimits(); ovCharts(); }
 }
 const msOf = (t) => (t < 1e12 ? t * 1000 : t);
-/** Bir hesabın limit satırları. Sıfırlanma zamanı geçmişse eski yüzde gösterilmez (yeni okuma ilk oturumda gelir). */
+/** An account's limit rows. If the reset time has passed, the old percentage isn't shown (the new reading arrives with the first session). */
 function ovLimitRows(a) {
   if (a.auth === 'api') {
     const today = state.data?.stats?.costTodayByAccount?.[a.id] || 0;
@@ -2683,7 +2691,7 @@ function ovLimitRows(a) {
   return rows;
 }
 const ovPeak = (a) => Math.max(-1, ...ovLimitRows(a).map((r) => (r.full ? 101 : r.p ?? (r.warn ? 80 : -1))));
-/** Limit hücresi: tek satır etiket + değer, altında ince çubuk (para satırında çubuk yok). Telefonda kısa etiket (`.ov-ls`), sıfırlanma notu gizli. */
+/** Limit cell: one-line label + value, a thin bar below (no bar on the money row). On phones a short label (`.ov-ls`), reset note hidden. */
 const OV_SHORT = { '5-hour window': ['5-hour', '5h'], Weekly: ['Weekly', 'Week'], 'Spend today': ['Spend today', 'Today'], 'This month': ['This month', 'Month'], Usage: ['', ''] };
 function ovMeter(r) {
   if (!r) return '<div></div>';
@@ -2694,22 +2702,22 @@ function ovMeter(r) {
     <div class="ov-mt"><span><span class="ov-ll">${esc(long)}</span><span class="ov-ls">${esc(short)}</span>${foot ? `<em>${esc(foot)}</em>` : ''}</span><b>${r.money || `${r.full ? '⛔ ' : r.warn ? '⚠ ' : ''}${esc(r.txt)}`}</b></div>
     ${r.money ? '' : `<div class="ov-track"><i style="width:${r.p != null ? Math.max(r.p, 1.5) : 0}%"></i></div>`}</div>`;
 }
-/** Hesap adı tek satırda: sağlayıcı (+ API) ve yanında soluk hesap adı; hesap adı sağlayıcı adıyla aynıysa yazılmaz */
+/** Account name on one line: provider (+ API) and the account name dimmed next to it; the account name is omitted if it equals the provider name */
 function ovAcctHead(a) {
   const prov = `${PROVIDERS[a.provider]?.name || a.provider}${a.auth === 'api' ? ' API' : ''}`;
   const sub = a.label && a.label !== prov && a.label !== PROVIDERS[a.provider]?.name ? a.label : '';
   return `<div class="ov-ah" title="${esc([prov, sub].filter(Boolean).join(' · '))}">${provMark(a.provider)}<b>${esc(prov)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
 }
 /**
- * Limitler: tek kutuda hesap başına tek satır (hesap · 5 saatlik / bugün · haftalık / bu ay). Home'un yüksekliği hesap sayısıyla büyümesin diye
- * ilk 4 hesap (limite en yakın en üstte); sınıra yakın ya da dolu hesap 4'ün dışında kalmaz. Gerisi "+N more" ile yerinde açılır. Kapalı hesaplar görünmez.
+ * Limits: one box, one row per account (account · 5-hour / today · weekly / this month). So Home doesn't grow with the number of accounts,
+ * only the first 4 accounts (closest to the limit on top); an account near or at its limit is never left out of the 4. The rest open in place with "+N more". Disabled accounts are hidden.
  */
 const OV_LIMIT_ROWS = 4;
 function ovLimitsHtml() {
   const accts = (state.data?.accounts || []).filter((a) => a.enabled);
   if (!accts.length) return '<div class="ov-empty">Your plan limits show here after your first session on each account: how much of the 5-hour and weekly limit is used.</div>';
   const sorted = [...accts].sort((a, b) => ovPeak(b) - ovPeak(a));
-  const shown = sorted; // Home'da hepsi açık (kullanıcı isteği 2026-11-21; "+N more" kalktı)
+  const shown = sorted; // All shown on Home (no "+N more")
   return `${shown.map((a) => {
     const rows = ovLimitRows(a);
     const r5 = rows.find((r) => r.l === '5-hour window' || r.l === 'Spend today') || rows[0];
@@ -2719,9 +2727,9 @@ function ovLimitsHtml() {
 }
 function paintOvLimits() { const el = $('#ov-limits'); if (el) el.innerHTML = ovLimitsHtml(); }
 /**
- * Home = "şimdi ne yapmalıyım" (kullanıcı kararı 2026-11-21; taslak public/_mockups/home-today.html): en üstte seni bekleyenler (onay kartın üstünde),
- * yan yana "kaldığın yerden devam et" ile To-do + Later, altta yan yana toparlanacaklar (git, dev sunucuları, projesiz klasörler) ile Limits.
- * Grafikler kalktı (kodu duruyor: ovCharts). En altta proje kartları (2026-11-24 kullanıcı isteğiyle geri geldi; ilk 2 sıra, ovFitProjects).
+ * Home = "what should I do now": at the top what's waiting for you (approval on the card),
+ * side by side "continue where you left off" with To-do + Later, below them side by side things to tidy up (git, dev servers, folders without a project) and Limits.
+ * Charts removed (code remains: ovCharts). Project cards at the very bottom (first 2 rows, ovFitProjects).
  */
 function viewOverview() {
   const d = state.data;
@@ -2730,7 +2738,7 @@ function viewOverview() {
   const h = new Date().getHours();
   const name = (d.owner || '').split(/\s+/)[0];
   loadUsage(); loadLater(); loadTodos(); if (!state.memSearch) loadMemSearch();
-  // Okyanus paleti (kullanıcı seçimi 2026-12-02; taslak aioffice-home-palet.html): üstte ışık, bölüm başlıklarında renkli ikon kareleri
+  // Ocean palette: a glow at the top, colored icon squares in section headers
   const ico = (ic, c) => `<span class="hm-ico" style="--c:${c}">${icon(ic, 'sm')}</span>`;
   return `<div class="wr navy ov hm">
     <div class="hm-aurora" aria-hidden="true"></div>
@@ -2741,7 +2749,7 @@ function viewOverview() {
           <button class="hm-search" type="button" data-act="search">${icon('search', 'sm')}<span>Search sessions…</span><kbd>⌘K</kbd></button></div>
           <div class="hm-limit" id="hm-limit">${hmLimitWarn()}</div></div>
       </div>
-      <div id="hm-setup">${hmSetupHTML()}</div>
+      <div id="hm-setup">${hmTelemetryAskHTML()}${hmSetupHTML()}</div>
       ${hmComposerHTML()}
       ${hmFirstHTML(ss)}
       <section class="panel hm-sec" id="hm-continue">${hmContinueHTML(ss)}</section>
@@ -2764,12 +2772,12 @@ function viewOverview() {
     </div>
   </div>`;
 }
-// ---------- Home parçaları ----------
-/** Son ziyaretten beri: biten, yeni cevap, hata. Son ziyaret zamanı cihazda (Home'dan çıkınca ya da sekme gizlenince yazılır). */
+// ---------- Home parts ----------
+/** Since the last visit: finished, new reply, error. Last visit time is on the device (written on leaving Home or when the tab is hidden). */
 state.homeSince = null;
 function hmSinceHTML(ss) {
   const since = (state.homeSince ??= Number(store.get('aio-home-left')) || 0);
-  if (!since || Date.now() - since < 60_000) return ''; // ilk ziyaret ya da az önce buradaydı
+  if (!since || Date.now() - since < 60_000) return ''; // first visit or was here a moment ago
   const after = ss.filter((s) => s.updated_at > since);
   const done = after.filter((s) => ['idle', 'unread'].includes(wrState(s))).length;
   const unread = ss.filter((s) => wrState(s) === 'unread').length;
@@ -2781,7 +2789,7 @@ function hmSinceHTML(ss) {
 }
 function hmLeft() { if (state.route === 'home') { store.set('aio-home-left', Date.now()); } state.homeSince = null; }
 globalThis.document?.addEventListener('visibilitychange', () => { if (document.hidden) hmLeft(); });
-/** Haftalık limit %80'i geçen abonelik: başlığın altında tek satır uyarı */
+/** Subscription past 80% of its weekly limit: a one-line warning below the header */
 function hmLimitWarn() {
   let worst = null;
   for (const a of (state.data?.accounts || []).filter((x) => x.enabled && x.auth !== 'api')) {
@@ -2790,7 +2798,7 @@ function hmLimitWarn() {
   }
   return worst ? `${icon('gauge', 'sm')}${esc(PROVIDERS[worst.a.provider]?.name || '')} weekly limit ${worst.r.p}%${worst.r.foot ? ` · ${esc(worst.r.foot)}` : ''}` : '';
 }
-/** Bekleyen satırı: onay ise komut ve Allow / Always / Deny; hata ise neden ve Switch account (limit) / Open */
+/** Waiting row: for an approval, the command and Allow / Always / Deny; for an error, the reason and Switch account (limit) / Open */
 function hmNeedRow(s) {
   const st = wrState(s), p = project(s.project_id), limited = effStatus(s) === 'limited';
   const tag = st === 'need' ? '<span class="hm-tag approve">Approve</span>' : `<span class="hm-tag bad">${limited ? 'Limit' : 'Error'}</span>`;
@@ -2799,18 +2807,18 @@ function hmNeedRow(s) {
     : `${limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>` : ''}<button class="btn sm ghost" type="button" data-session="${s.id}">Open</button>`;
   return `<div class="hm-row hm-need" data-session="${s.id}">${tag}<span class="hm-main"><b>${esc(s.title || 'Untitled')}</b>${p ? `<span class="hm-pn">${esc(p.name)}</span>` : ''}${cmd}</span><span class="hm-acts">${acts}</span></div>`;
 }
-/** Proje kartları: en son hareket edenler; çalışan ve bekleyen sayısı */
+/** Project cards: most recently active; running and waiting counts */
 function hmProjects(ss) {
   const by = new Map();
   for (const s of ss) if (s.project_id) { const x = by.get(s.project_id) || { last: 0, run: 0, need: 0 }; x.last = Math.max(x.last, s.updated_at); if (wrState(s) === 'working') x.run++; if (['need', 'error'].includes(wrState(s))) x.need++; by.set(s.project_id, x); }
   const q = (state.hmProjQ || '').trim().toLocaleLowerCase('tr').replace(/ı/g, 'i');
   const all = (state.data.projects || []).filter((p) => !state.data.archivedProjects?.some((a) => a.id === p.id)).sort((a, b) => (by.get(b.id)?.last || 0) - (by.get(a.id)?.last || 0));
   const hits = q ? all.filter((p) => p.name.toLocaleLowerCase('tr').replace(/ı/g, 'i').includes(q)) : all;
-  const SHOW = state.hmProjCols || 6, open = state.hmProjOpen || q; // kapalıyken tek sıra: ekrana sığan kart sayısı (hmFitProjects)
+  const SHOW = state.hmProjCols || 6, open = state.hmProjOpen || q; // collapsed: a single row, as many cards as fit on screen (hmFitProjects)
   const ps = open ? hits : hits.slice(0, SHOW);
   if (!hits.length) return `<p class="ov2-empty">No project matches “${esc(state.hmProjQ)}”.</p>`;
   const more = !q && all.length > SHOW ? `<button class="hm-pmore${state.hmProjOpen ? ' open' : ''}" type="button" data-hmprojopen>${state.hmProjOpen ? 'Show less' : `Show all ${all.length} projects`}${icon('down', 'sm')}</button>` : '';
-  // My Projects kartının küçük hali: logo, ad, durum çipi (yoksa bu hafta kaç oturum), 14 günlük dalga
+  // Small version of the My Projects card: logo, name, status chip (otherwise sessions this week), 14-day wave
   const d0 = new Date(); d0.setHours(0, 0, 0, 0);
   const days = [...Array(14)].map((_, i) => d0.getTime() - (13 - i) * 864e5);
   return `<div class="hm-projs">${ps.map((p) => {
@@ -2822,7 +2830,7 @@ function hmProjects(ss) {
     return `<button type="button" class="hm-proj${x.need ? ' hot' : ''}" data-openproject="${p.id}" style="--pc:${p.color}"><span class="hmp-hd">${pjLogo(p, 'hmp-logo')}<b>${esc(p.name)}</b></span><span class="hmp-meta">${st}</span><span class="hmp-nums"><span><b>${g.length}</b> ${g.length === 1 ? 'session' : 'sessions'}</span>${(() => { const l = laterItems().filter((x) => x.project_id === p.id).length; return l ? `<span><b>${l}</b> later</span>` : ''; })()}</span>${perDay.some(Boolean) ? areaChart(perDay, p.color, 34) : '<span class="hmp-flat"></span>'}</button>`;
   }).join('')}</div>${more}`;
 }
-/** Sessions kutusunda bir satıra kaç kart sığıyor; değiştiyse kutu o kadar kartla (tam satırlar) yeniden çizilir */
+/** How many cards fit in a row of the Sessions box; if it changed, the box is redrawn with that many cards (full rows) */
 function hmFitCards() {
   const g = $('#hm-continue .hm-cards'); if (!g) return;
   const n = getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length;
@@ -2830,20 +2838,20 @@ function hmFitCards() {
 }
 function hmPaintContinue() { const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
 function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
-/** Satıra kaç kart sığıyor (auto-fill boş sütunları da sayar); değiştiyse şerit o kadar kartla yeniden çizilir */
+/** How many cards fit in a row (auto-fill also counts empty columns); if it changed, the strip is redrawn with that many cards */
 function hmFitProjects() {
   const g = $('#hm-projs .hm-projs'); if (!g) return;
   const n = getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length;
-  const cols = n < 3 ? 6 : n; // telefon ve dar ekran: alt alta 6 kart (eskisi gibi)
+  const cols = n < 3 ? 6 : n; // phone and narrow screen: 6 cards stacked (as before)
   if (n && cols !== state.hmProjCols) { state.hmProjCols = cols; hmPaintProjects(); }
 }
 /**
- * Continue (taslak aioffice-home-continue.html, kullanıcı onayı 2026-12-08): eski Needs you, Running now ve Continue tek bölüm, kartlarla.
- * Sıra: seni bekleyen (onay / hata) → çalışan → yeni cevap → en son açılanlar. 8 kart, "Show 8 more" ile uzar. Çipler: durum sayıları + en çok oturumu olan 3 proje.
- * Süzgeç state.hmProj: 'all' | 'st:need' | 'st:working' | 'st:unread' | proje id.
+ * Continue: the old Needs you, Running now and Continue in one section, as cards.
+ * Order: waiting for you (approval / error) → running → new reply → most recently opened. 8 cards, grows with "Show 8 more". Chips: status counts + the 3 projects with the most sessions.
+ * Filter state.hmProj: 'all' | 'st:need' | 'st:working' | 'st:unread' | project id.
  */
-state.hmProj = 'all'; state.hmCols = 4; state.hmRows = 2; // kart sayısı = satırdaki sütun × satır (hmFitCards ölçer); boş yer kalmasın
-const hmCardN = () => (state.hmCols < 2 ? 3 : state.hmCols) * state.hmRows; // telefonda tek sütun: 6, sonra +6
+state.hmProj = 'all'; state.hmCols = 4; state.hmRows = 2; // card count = columns per row × rows (measured by hmFitCards); no empty space
+const hmCardN = () => (state.hmCols < 2 ? 3 : state.hmCols) * state.hmRows; // single column on phones: 6, then +6
 const HM_RANK = { need: 0, error: 0, working: 1, unread: 2, idle: 3 };
 const HM_ST = { need: ['Needs you', 'need'], error: ['Error', 'bad'], working: ['Working', 'work'], unread: ['New reply', 'new'] };
 function hmContinueHTML(ss) {
@@ -2867,8 +2875,8 @@ function hmContinueHTML(ss) {
     ${(() => { const more = hits.length > shown.length, less = state.hmRows > 2; return more || less ? `<div class="hm-cmore">${more ? `<button class="btn sm ghost" type="button" data-hmcmore>Show more</button>` : ''}${less ? '<button class="btn sm ghost" type="button" data-hmcless>Show less</button>' : ''}</div>` : ''; })()}`;
 }
 /**
- * Telefon ipucu (kullanıcı: hoş geldinde değil, işe yaradığı anda): bir oturum ilk kez onay beklerken ya da 5 oturumdan sonra, Continue'nun altında tek satır.
- * Bağlı cihaz yoksa ve bu sayfa Mac'in kendisindeyse; × ya da Connect bir daha göstermez (cihazda aio-phone-tip).
+ * Phone tip (shown when it's useful, not in the welcome): one line under Continue when a session first waits for approval or after 5 sessions.
+ * Only if no device is connected and this page is on the Mac itself; × or Connect hides it for good (aio-phone-tip on the device).
  */
 let hmDevAsked = false;
 function hmPhoneTip(list, n) {
@@ -2877,7 +2885,7 @@ function hmPhoneTip(list, n) {
   if (state.devices.current || state.devices.devices?.length) return '';
   return `<div class="hm-tip">${icon('phone', 'sm')}<span><b>${n.need ? 'Answer from your phone too.' : 'Follow your sessions from your phone.'}</b> Approve, answer and watch them from anywhere.</span><button class="btn sm" type="button" data-act="phone-tip-go">Connect a device</button><button class="btn sm icon ghost" type="button" data-act="phone-tip-hide" aria-label="Hide" data-tip="Don't show again. It stays in Settings → Devices.">${icon('x', 'sm')}</button></div>`;
 }
-/** Continue kartı: durum çipi + ne zaman, başlık, proje (yoksa aracın logosu) + açıldığı yer, son satır (çalışırken o anki adım), işlem düğmeleri */
+/** Continue card: status chip + when, title, project (or the tool's logo) + where it was opened, last line (current step while running), action buttons */
 function hmCard(s) {
   const st = wrState(s), p = project(s.project_id), limited = effStatus(s) === 'limited';
   const where = s.schedule_id ? 'scheduled' : ORIGINS[s.origin] && s.origin !== 'imported' ? originName(s) : '';
@@ -2885,7 +2893,7 @@ function hmCard(s) {
   const acts = st === 'need' ? (s.ask && !s.ask.choice ? `<span class="hm-ask">${wrAsk(s)}</span>` : `<button class="btn sm" type="button" data-session="${s.id}">Answer</button>`)
     : st === 'error' && limited ? `<button class="btn sm" type="button" data-hmswitch="${s.id}">Switch account</button>`
     : st === 'working' ? `<button class="btn sm ghost" type="button" data-hmstop="${s.id}">Stop</button>` : '';
-  // Üstte her kartta dolu satır: proje (yoksa aracın logosu) + açıldığı yer + ne zaman; durum çipi alttaki satırın başında (boş üst satır kalmasın)
+  // Each card's top row is filled: project (or the tool's logo) + where it was opened + when; status chip at the start of the bottom row (no empty top row)
   return `<div class="hm-cc hmc-${st}" role="button" tabindex="0" data-session="${s.id}">
     <span class="hmcc-pj">${p ? `${pjLogo(p, 'hmf-logo')}<em style="color:${p.color}">${esc(p.name)}</em>` : `${provMark(s.provider)}<span>No project</span>`}${where ? `<span class="hmcc-w">· ${esc(where)}</span>` : ''}<span class="spacer"></span><span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></span>
     <b class="hmcc-t">${esc(s.title || 'Untitled')}</b>
@@ -2893,7 +2901,7 @@ function hmCard(s) {
     ${acts ? `<span class="hmcc-acts">${acts}</span>` : ''}
   </div>`;
 }
-/** Hiç oturum yokken görev kutusunun altında: yeni oturumun nerede başlayacağı (home folder) ve hazır başlangıçlar (dokununca kutuya yazılır) */
+/** With no sessions yet, below the task box: where new sessions start (home folder) and ready-made starters (tap to fill the box) */
 const HM_TRY = [['book', 'Explain this project', 'Explain what this project does, how it is organized and how to run it.'], ['alert', 'Fix an error', 'Help me fix this error: '], ['file', 'Make a page from a file', 'Make a clear one-page summary from this file: '], ['check', 'Run the tests', 'Run the tests and tell me what fails and why.']];
 function hmFirstHTML(ss) {
   if (ss.length || !(state.data?.accounts || []).some((a) => a.enabled)) return '';
@@ -2901,14 +2909,14 @@ function hmFirstHTML(ss) {
   return `<div class="hm-first"><div class="hm-wd">${icon('folder', 'sm')}<span>${wd ? `New sessions start in <code>${esc(home(wd))}</code>, your home folder. Pick a project and it starts in that project's folder instead.` : 'Choose your home folder: where new sessions start and new projects get their folder.'}</span><button class="btn sm ghost" type="button" data-browse="wd-home">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="wd-home" value="${esc(home(wd || ''))}"></div>
     <div class="hm-try"><span class="dim">Try:</span>${HM_TRY.map(([ic, l, t], i) => `<button type="button" class="hm-tryb" data-hmtry="${i}">${icon(ic, 'sm')}${esc(l)}</button>`).join('')}</div></div>`;
 }
-/** For agents: Later maddeleri, projesiyle ve Start düğmesiyle */
+/** For agents: Later items, with their project and a Start button */
 function hmLaterHTML() {
   const items = laterItems();
   if (!items.length) return `<p class="ov2-empty">${(state.data?.sessions || []).length ? 'Nothing left for later.' : 'Things your sessions leave for later show up here.'} When a session says “do this later”, it lands here and you start it with one click.</p>`;
   return `<div class="hm-rows">${items.slice(0, 3).map((it) => { const p = project(it.project_id); return `<div class="hm-row hm-later">${pjLogo(p, 'hmc-logo')}<span class="hm-main"><b title="${esc(it.text)}">${esc(it.text)}</b><small${p ? ` style="color:${p.color}"` : ''}>${esc(p?.name || home(it.file))}</small></span>
     <button class="btn sm" type="button" data-laterstart="${laterItems().indexOf(it)}">Start</button></div>`; }).join('')}</div>${items.length > 3 ? `<div class="hm-foot"><span>${items.length - 3} more</span><button class="linkish hm-more" type="button" data-act="open-later">Show more ›</button></div>` : ''}`;
 }
-// ---------- Home'daki görev kutusu: yeni oturum penceresinin taslağıyla (draft) aynı, pencere açmadan ----------
+// ---------- Task box on Home: same as the new session dialog's draft, without opening a dialog ----------
 function hmComposerHTML() {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
   if (!accounts.length) return `<section class="panel hm-new hm-new-empty"><p>Add a model account to start working.</p><button class="btn primary" type="button" data-go="connections">Add account</button></section>`;
@@ -2916,7 +2924,7 @@ function hmComposerHTML() {
   const a = acct(draft.accts[0]), p = a.provider, agent = draft.mode === 'agent';
   const models = state.models?.[a.id];
   if (!models) getModels(a.id).then(() => hmPaintComposer());
-  // Proje seçiliyse projenin klasörü; "No project"ta varsayılan klasör (Settings → General'taki projeler klasörü, yoksa ev klasörü)
+  // Project folder if a project is selected; with "No project", the default folder (projects folder in Settings → General, otherwise the home folder)
   if (agent && !draft.cwdTouched) draft.cwd = home(draft.project ? suggestedFolder(draft.project).path : workDir() || '~');
   const pr = project(draft.project);
   return `<section class="panel hm-new" id="home-new">
@@ -2953,8 +2961,8 @@ async function hmStart() {
 }
 const ovIc = (n) => `<span class="ov2-ic">${icon(n, 'sm')}</span>`;
 /**
- * Home satırındaki alt yazı okunur olsun: çalışan oturumda ham komut yerine kısa özet ("Running npm test", "Writing style.css", "Reading app.js"),
- * boştakinde son cevabın ilk cümlesi. Bekleyen/hatalı oturumda War Room'daki satır (onay ya da hata ne diyorsa).
+ * Make the subtitle in Home rows readable: for a running session a short summary instead of the raw command ("Running npm test", "Writing style.css", "Reading app.js"),
+ * for an idle one the first sentence of the last reply. For waiting/errored sessions, the War Room row (whatever the approval or error says).
  */
 function ovLine(s, st) {
   if (st === 'need' || st === 'error') return wrLine(s, st);
@@ -2968,8 +2976,8 @@ function humanAct(a) {
   if (a.startsWith('› ')) return `Starting: ${a.slice(2)}`;
   if (!a.startsWith('$ ')) return a;
   const c = a.slice(2).trim();
-  if (/^[~/][^\s]*$/.test(c)) return `Working on ${base(c)}`; // Read / Edit / Write: dosya yolu
-  // Birleşik komutta asıl iş sondaki parça (cd … && npm test); ortam değişkenleri ve yol atılır
+  if (/^[~/][^\s]*$/.test(c)) return `Working on ${base(c)}`; // Read / Edit / Write: file path
+  // In a compound command the real work is the last part (cd … && npm test); env vars and paths are dropped
   const seg = c.split(/&&|\|\||;/).map((x) => x.trim()).filter((x) => x && !/^cd\s/.test(x)).pop() || c;
   const out = seg.match(/^(?:cat|tee|printf|echo)\b[^>]*>>?\s*['"]?([^\s'"<|;&]+)/);
   if (out) return `Writing ${base(out[1])}`;
@@ -2980,7 +2988,7 @@ function humanAct(a) {
   if (/^(sed|cat|head|tail|less|grep|rg)$/.test(prog)) { const f = words.slice(1).reverse().find((w) => /[\w-]\.[a-z]{1,5}$/i.test(w)); if (f) return `Reading ${base(f.replace(/['"]/g, ''))}`; }
   return prog ? `Running ${prog}${sub}` : 'Working…';
 }
-/** Oturum satırı: durum noktası, başlık, son satır, proje; bekleyende onay düğmeleri. Satıra tıklayınca oturum açılır. */
+/** Session row: status dot, title, last line, project; approval buttons when waiting. Clicking the row opens the session. */
 function ovRow(s, need = false) {
   const st = wrState(s), p = project(s.project_id);
   return `<div class="ov2-row" role="button" tabindex="0" data-session="${s.id}"${cmpAttr(s)}>
@@ -2990,23 +2998,23 @@ function ovRow(s, need = false) {
     ${need && st === 'need' && s.ask && !s.ask.choice ? wrAsk(s) : `<span class="ov2-ago">${esc(ago(s.updated_at)).replace(/ ago$/, '')}</span>`}
   </div>`;
 }
-/** To-do: ekleme satırı + ilk 4 açık madde (yıldızlılar önde) */
+/** To-do: add row + first 4 open items (starred first) */
 function ovTodos() {
   loadTodos();
   if (!state.todos) return '<div class="dim">Loading…</div>';
   const open = todoOpen();
-  // Hepsi kutunun içinde kayar (ilk 4 + "N more" yerine; kullanıcı listeyi her gün kullanıyor)
+  // All of them scroll inside the box (instead of first 4 + "N more"; the list is used daily)
   return `${todoAddForm('ov-todo-new', 'Add a to-do… (T)')}${open.length ? `<div class="later-list hm-todo-scroll">${open.map(todoRow).join('')}</div>` : '<p class="ov2-empty">Nothing to do.</p>'}`;
 }
 const hmTodoN = () => (state.todos && todoOpen().length ? `· ${todoOpen().length}` : '');
-/** Projelerde Later'a bırakılanlardan ilk 3 (Start ile oturum açılır) */
+/** First 3 items left in Later across projects (Start opens a session) */
 function ovLater() {
   loadLater();
   const items = laterItems();
   if (!items.length) return '';
   return `<div class="ov2-sub">Later in your projects <em>${items.length}</em><button class="linkish" type="button" data-act="open-later">All ›</button></div><div class="later-list">${items.slice(0, 3).map((x) => laterRow(x, true)).join('')}</div>`;
 }
-/** Toparlanacaklar: commit/push bekleyen depolar, açık kalmış dev sunucuları, projesiz klasörler */
+/** To tidy up: repos waiting for commit/push, dev servers left running, folders without a project */
 function ovTidyItems() {
   loadGitState();
   const repos = new Map();
@@ -3027,13 +3035,13 @@ function ovTidy() {
   ];
   return rows.length ? `<div class="ov2-rows">${rows.join('')}</div>` : '<p class="ov2-empty">Nothing to tidy up: everything is committed and no dev server is left running.</p>';
 }
-/** Home'daki kutular yerinde tazelenir (git / önizleme / Later sonradan gelir) */
+/** Home boxes refresh in place (git / preview / Later arrive later) */
 function paintOvTidy() {
   if (state.route !== 'home') return;
   const t = $('#ov-tidy'); if (t) { t.innerHTML = ovTidy(); syncPills(t); }
   const l = $('#ov-later'); if (l) l.innerHTML = hmLaterHTML();
 }
-/** Grafikler: tek seri, ince çubuk (≤22px, 4px yuvarlak uç), ızgarasız, sadece en yüksek ve bugün etiketli; üstüne gelince değer */
+/** Charts: single series, thin bars (≤22px, 4px rounded ends), no grid, only the max and today labeled; value on hover */
 function ovCharts() {
   const days = $('#ov-days'), proj = $('#ov-proj');
   if (!days) return;
@@ -3042,14 +3050,14 @@ function ovCharts() {
   const NS = 'http://www.w3.org/2000/svg';
   const el = (t, a, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); p.append(e); return e; };
   const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  // Son 14 gün (boş günler 0); sunucu verisi yoksa oturumların son hareket gününden
+  // Last 14 days (empty days 0); without server data, from the sessions' last-activity day
   const byDay = new Map((state.usage?.days || []).map((r) => [r.d, r.n]));
   if (!state.usage?.days) for (const s of state.data.sessions) { const k = key(new Date(s.updated_at)); byDay.set(k, (byDay.get(k) || 0) + 1); }
   const list = [...Array(14)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 13 + i); return { d, v: byDay.get(key(d)) || 0 }; });
   days.innerHTML = '';
   const W = days.clientWidth, H = days.clientHeight, pl = 28, pr = 8, pt = 20, pb = 24, iw = W - pl - pr, ih = H - pt - pb;
   const max = Math.max(5, Math.ceil(Math.max(...list.map((x) => x.v)) / 5) * 5), band = iw / 14, bw = Math.min(22, band * 0.6);
-  for (const t of [0, max / 2, max]) { // yatay ızgara çizgisi yok (koyu temada beyaz çizgi gibi duruyordu), sadece değer
+  for (const t of [0, max / 2, max]) { // no horizontal grid lines (they looked like white lines in dark theme), only the value
     const y = pt + ih - (t / max) * ih;
     el('text', { x: pl - 8, y: y + 4, 'text-anchor': 'end', 'font-size': 11, fill: css('--dim') }, days).textContent = t;
   }
@@ -3058,16 +3066,16 @@ function ovCharts() {
     const x = pl + i * band + (band - bw) / 2, hh = (v / max) * ih, y = pt + ih - hh, r = Math.min(4, hh);
     const g = el('g', {}, days);
     el('title', {}, g).textContent = `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}: ${v} ${v === 1 ? 'session' : 'sessions'}`;
-    el('rect', { x: pl + i * band, y: pt, width: band, height: ih, fill: 'transparent' }, g); // üstüne gelme alanı çubuktan geniş
+    el('rect', { x: pl + i * band, y: pt, width: band, height: ih, fill: 'transparent' }, g); // hover area wider than the bar
     if (hh > 0) el('path', { d: `M${x},${pt + ih} V${y + r} Q${x},${y} ${x + r},${y} H${x + bw - r} Q${x + bw},${y} ${x + bw},${y + r} V${pt + ih} Z`, fill: '#3987e5', opacity: i === 13 ? 1 : 0.78 }, g);
     if ((i === peak || i === 13) && v) el('text', { x: x + bw / 2, y: y - 6, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, fill: css('--text') }, g).textContent = v;
     if (i % 2 === 1 || i === 13) el('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: css(i === 13 ? '--muted' : '--dim') }, g).textContent = i === 13 ? 'Today' : d.getDate();
   });
-  // Bu hafta proje başına oturum (sunucu yoksa son 7 günde güncellenenler)
+  // Sessions per project this week (without the server, those updated in the last 7 days)
   let rows = state.usage?.weekByProject;
   if (!rows) { const m = new Map(); for (const s of state.data.sessions) if (!s.archived && Date.now() - s.updated_at < 7 * 864e5) m.set(s.project_id || null, (m.get(s.project_id || null) || 0) + 1); rows = [...m].map(([p, n]) => ({ p, n })).sort((a, b) => b.n - a.n); }
   rows = rows.slice(0, 7);
-  if (!proj) return; // haftalık proje grafiği kalktı (yerine proje kartları); kod istemci tarafında duruyor
+  if (!proj) return; // weekly project chart removed (replaced by project cards); the code stays on the client side
   proj.innerHTML = '';
   if (!rows.length) { el('text', { x: 0, y: 20, 'font-size': 13, fill: css('--dim') }, proj).textContent = 'No sessions this week.'; return; }
   const PW = proj.clientWidth, PH = proj.clientHeight, lw = Math.min(190, PW * 0.42), ppr = 30, rowH = PH / Math.max(rows.length, 4), bh = Math.min(14, rowH * 0.5), pmax = Math.max(...rows.map((x) => x.n));
@@ -3084,8 +3092,8 @@ function ovCharts() {
   });
 }
 /**
- * Home proje kartları: ilk 2 tam sıra (telefonda tek sütun, 3 kart), gerisi "Show N more" ile. Sütun sayısı ekran genişliğine göre değiştiği için
- * sınır çizimden sonra ölçülür; aynı karede olduğu için gizlenen kartlar hiç görünmez.
+ * Home project cards: first 2 full rows (on phone a single column, 3 cards), the rest via "Show N more". The column count depends on screen width, so
+ * the limit is measured after drawing; since it happens in the same frame, hidden cards never flash.
  */
 function ovFitProjects() {
   const grid = $('.ov-projects .proj-grid'), btn = $('.ov-projects [data-projmore]');
@@ -3099,7 +3107,7 @@ function ovFitProjects() {
 }
 function afterOverview() { loadStatuses(); loadPreviews(); loadGitState(); loadLater(); loadTodos(); loadUsage(); ovFitProjects(); hmFitProjects(); hmFitCards(); }
 
-// ---------- Home → Tokens: Claude Code ve Codex'in kendi kayıtlarından (model çağrısı yok); önbellekten okunan ayrı, çubuklar yeni girdi + çıktı ----------
+// ---------- Home → Tokens: from Claude Code's and Codex's own logs (no model call); cache reads shown separately, bars are new input + output ----------
 const ovTok = () => store.get('aio-ov-chart') === 'tokens';
 let tokensAt = 0;
 async function loadTokens(force) {
@@ -3130,14 +3138,14 @@ function ovTokenChart(svg) {
       + (r ? `\n${fams.filter((f) => r.by[f]).map((f) => `${TOK_FAM[f][0]} ${fmtTok(r.by[f])}`).join(' · ')}` : '');
     el('rect', { x: pl + i * band, y: pt, width: band, height: ih, fill: 'transparent' }, g);
     let y = pt + ih;
-    fams.forEach((f, j) => { // aile başına üst üste; en üstteki dilimin ucu yuvarlak
+    fams.forEach((f, j) => { // stacked per family; the top segment has a rounded end
       const h = ((r?.by?.[f] || 0) / max) * ih;
       if (h <= 0) return;
       const last = !fams.slice(j + 1).some((g2) => (r?.by?.[g2] || 0) > 0), rr = last ? Math.min(4, h) : 0;
       el('path', { d: `M${x},${y} V${y - h + rr} Q${x},${y - h} ${x + rr},${y - h} H${x + bw - rr} Q${x + bw},${y - h} ${x + bw},${y - h + rr} V${y} Z`, fill: TOK_FAM[f][1], opacity: i === 13 ? 1 : 0.8 }, g);
       y -= h;
     });
-    // Çubukların üstünde değer yazılmaz: tepe değeri eksende, bugünün değeri hemen altta (Today satırı); yazılar dar ekranda yan çubuğa biniyordu
+    // No value labels above bars: peak value on the axis, today's value right below (Today row); labels overlapped neighbouring bars on narrow screens
     if (i % 2 === 1 || i === 13) el('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: css(i === 13 ? '--muted' : '--dim') }, g).textContent = i === 13 ? 'Today' : d.getDate();
   });
   if (!box) return;
@@ -3163,7 +3171,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- Session ----------
-/** Menüdeki Sessions: en son açılan oturum (cihazda), o yoksa ya da arşivlendiyse en son hareket eden */
+/** Sessions in the menu: the last opened session (on this device); if missing or archived, the most recently active one */
 function lastSessionId() {
   const ss = (state.data?.sessions || []).filter((s) => !s.archived);
   const last = store.get('aio-last-session');
@@ -3186,7 +3194,7 @@ async function openSession(id) {
   v.innerHTML = sessionShell(d.session);
   syncPills(v);
   paintRail();
-  // Açılan oturum rafta ve şeritte görünür olsun
+  // Make the opened session visible in the rail and the strip
   for (const sel of ['#rail .rail-item.on', '#strip .strip-item.on']) $(sel)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const draftText = state.drafts.get(id);
   if (draftText) { const ta = $('#composer-text'); ta.value = draftText; fitComposer(ta); }
@@ -3204,7 +3212,7 @@ async function openSession(id) {
   renderSessionRun();
   loadPreviews(true);
   state.lastSeq = d.seq;
-  if (d.session.live || EMBED) startStream(id, d.seq); // bölme her durumda kaydolur: oturum sonradan canlanırsa olaylar gelir
+  if (d.session.live || EMBED) startStream(id, d.seq); // the pane always registers: if the session comes alive later, events arrive
   unseen = 0;
   th.addEventListener('scroll', updateJump, { passive: true });
   scrollThread(true);
@@ -3213,9 +3221,9 @@ async function openSession(id) {
 }
 
 /**
- * Mesaj kutusu yazıya göre uzar. Yükseklik yanındaki görünmez kopyada ölçülür: kutunun kendisini "auto"ya çekip ölçmek her harfte
- * sohbetin tamamını yeniden yerleştiriyordu (2000+ olaylı sohbette yazarken takılma). Kopyada kaydırma çubuğu yok: macOS'ta
- * "her zaman göster" açıkken çubuk satırı erken kırıyordu.
+ * The message box grows with its text. Height is measured in an invisible copy next to it: setting the box itself to "auto" and measuring
+ * relaid out the whole chat on every keystroke (typing lagged in chats with 2000+ events). The copy has no scrollbar: on macOS with
+ * "always show" scrollbars on, the bar wrapped the line early.
  */
 function fitComposer(ta) {
   const max = innerHeight * 0.3;
@@ -3322,14 +3330,14 @@ function sessionShell(s) {
 
 const note = (text, err) => { const d = document.createElement('div'); d.className = 'note-line'; if (err) d.style.color = 'var(--bad)'; d.textContent = text; return d; };
 
-// Aboneliğin girişi ara sıra düşüyor (token süresi doluyor, "Please run /login"): Terminal'de yeniden giriş + Check again.
-// Asistan metni gibi gelenlerde sadece başı bakılır (konuşmada geçen "401" yanlış alarm vermesin)
+// The subscription login drops now and then (token expires, "Please run /login"): sign in again in Terminal + Check again.
+// For items that arrive as assistant text, only the start is checked (so a "401" mentioned in conversation is not a false alarm)
 const AUTH_LOST = /please run \/login|not logged in|oauth token (?:has )?(?:expired|been revoked)|token (?:has been )?revoked|authentication_error|failed to authenticate|invalid (?:api key|bearer token)/i;
 const isSignedOut = (text, strict) => {
   const t = String(text || '');
   return t.length < 800 && (strict ? /^\s*(?:not logged in|please run \/login|invalid api key|oauth token|failed to authenticate|(?:api error:\s*)?401\b)/i : AUTH_LOST).test(t);
 };
-/** Bu Mac'teki girişle çalışan hesap için Terminal komutu; ayrı girişli hesap (custom_dir) Sign in penceresiyle girer */
+/** Terminal command for an account using this Mac's login; an account with its own login (custom_dir) signs in via the Sign in window */
 const loginCmd = (a) => (a.custom_dir || a.auth !== 'subscription' ? null : { claude: 'claude auth login', openai: 'codex login' }[a.provider] || null);
 function authHelp(s) {
   const a = acct(s.account_id);
@@ -3342,22 +3350,22 @@ function authHelp(s) {
     <ol><li>${step1}</li><li>Come back and press <b>Check again</b> (also in <b>Settings → Accounts</b>).</li><li>Send your message again.</li></ol>
     <div class="auth-acts">${cmd ? '' : `<button class="btn sm primary" type="button" data-signin="${a.id}">Sign in</button>`}<button class="btn sm${cmd ? ' primary' : ''}" type="button" data-act="acct-recheck" data-acct="${a.id}">${icon('refresh', 'sm')}Check again</button><button class="btn sm ghost" type="button" data-act="acct-settings">Settings → Accounts</button></div></div>`);
 }
-/** Hata notunun altına bir kez: art arda gelen metin + hata için tek kutu, en sondakinin altına taşınır */
+/** Once below the error note: one box for consecutive text + error, moved below the latest one */
 function addAuthHelp(s) {
   const into = addInto || $('#thread'); if (!into) return;
   const n = [...into.children].filter((x) => x.id !== 'typing').slice(-3).find((x) => x.matches('.auth-help')) || authHelp(s);
   if (n) add(n);
 }
 /**
- * Uzun sohbette ilk açılışta son 300 olay çizilir, öncesi "Show earlier messages" ile parça parça: 2000+ olayın hepsi sayfadayken
- * kaydırma, yazma ve canlı olaylar takılıyordu. Olaylar zaten yüklü (`state.threadEvents`), düğme sadece çizer.
+ * In long chats the first open draws the last 300 events; earlier ones load in chunks via "Show earlier messages": with all 2000+ events on the page
+ * scrolling, typing and live events lagged. Events are already loaded (`state.threadEvents`); the button only draws them.
  */
 const THREAD_PAGE = 300;
-let addInto = null; // doluysa add() oraya ekler: önceki parça tek seferde başa konur
+let addInto = null; // if set, add() appends there: the earlier chunk is prepended in one go
 function renderSlice(evs, from, to) {
   const tools = new Set();
   for (let i = from; i < to; i++) { renderEvent(evs[i]); if (evs[i].kind === 'tool' && evs[i].id) tools.add(evs[i].id); }
-  // Bu parçadaki araçların sonucu sonraki (zaten çizilmiş) parçada olabilir
+  // Results of tools in this chunk may be in the next (already drawn) chunk
   if (to < evs.length && tools.size) for (let i = to; i < evs.length; i++) if (evs[i].kind === 'tool_result' && tools.has(evs[i].toolUseId)) renderEvent(evs[i]);
 }
 function showEarlier() {
@@ -3371,7 +3379,7 @@ function showEarlier() {
   btn.after(frag);
   state.threadFrom = from;
   if (!from) btn.remove();
-  th.scrollTop += th.scrollHeight - h; // okunan yer kaymasın
+  th.scrollTop += th.scrollHeight - h; // keep the reading position
   rwApply(); chgPaintCards();
 }
 function add(node) {
@@ -3379,7 +3387,7 @@ function add(node) {
   if (renderSeq && node.dataset && !node.dataset.seq) node.dataset.seq = renderSeq;
   const t = addInto ? null : $('#typing');
   const before = t && t.parentNode === into ? t : null;
-  // Art arda gelen araç satırları tek satırda toplanır ("7 steps · Bash ×4, Read ×2"); metin, onay kartı ya da not araya girince yeni grup başlar
+  // Consecutive tool rows collapse into one row ("7 steps · Bash ×4, Read ×2"); text, an approval card or a note starts a new group
   if (node.matches?.('details.tool-d')) {
     const prev = before ? before.previousElementSibling : into.lastElementChild;
     if (prev?.matches('details.tool-g')) { prev.querySelector(':scope > .body').append(node); syncToolGroup(prev); return; }
@@ -3406,12 +3414,12 @@ function syncToolGroup(g) {
   const busy = last.querySelector('.st').textContent === '…';
   const sum = g.querySelector(':scope > summary');
   sum.querySelector('b').textContent = `${items.length} steps`;
-  // Çalışırken o anki adım, bitince adların özeti
+  // While running, the current step; when done, a summary of names
   sum.querySelector('.arg').textContent = busy ? `${last.querySelector('b').textContent}: ${last.querySelector('.arg').textContent}`
     : [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
   sum.querySelector('.st').textContent = errs ? `${errs} error${errs > 1 ? 's' : ''}` : busy ? '…' : '✓';
   g.classList.toggle('err', errs > 0);
-  // Üretilen dosyaların Open bağlantıları grubu açmadan da tıklanır (son 3); link henüz gelmediyse queueFileLinks ikisini de doldurur
+  // Open links for produced files are clickable without expanding the group (last 3); if the link has not arrived yet queueFileLinks fills both
   sum.querySelectorAll('.tool-open').forEach((a) => a.remove());
   const seen = new Set();
   const opens = [...g.querySelectorAll(':scope > .body > details > summary .tool-open')].reverse().filter((a) => { const b = base(a.dataset.file); return !seen.has(b) && seen.add(b); }).slice(0, 3).reverse();
@@ -3428,7 +3436,7 @@ function scrollThread(force) {
 }
 const nearBottom = (th) => th.scrollHeight - th.scrollTop - th.clientHeight < 200;
 
-// "Latest" düğmesi: yukarı kaydırınca çıkar; o sırada gelen yeni mesajları sayar
+// "Latest" button: appears when scrolled up; counts new messages arriving meanwhile
 let unseen = 0;
 function updateJump() {
   const th = $('#thread'); const btn = $('#jump-btn'); if (!th || !btn) return;
@@ -3444,7 +3452,7 @@ function jumpToLatest() {
 }
 function html(str) { const t = document.createElement('template'); t.innerHTML = str.trim(); return t.content.firstChild; }
 
-let renderSeq = 0; // çizilen olayın sırası: add() düğüme yazar
+let renderSeq = 0; // order of the drawn event: add() writes it to the node
 function renderEvent(ev) {
   const s = state.current;
   renderSeq = ev.seq || 0;
@@ -3478,9 +3486,9 @@ function renderEvent(ev) {
         n.querySelector('.st').textContent = ev.isError ? 'error' : '✓';
         if (ev.isError) n.classList.add('err');
         if (ev.text) n.querySelector('.body').append(html('<div class="lbl">Output</div>'), html(`<pre>${esc(ev.text)}</pre>`));
-        // Komutun ürettiği resim / PDF / HTML (ekran görüntüsü, rapor…): komutta ya da çıktısında geçen yol, sonuç gelince (dosya artık var)
+        // Image / PDF / HTML produced by a command (screenshot, report…): a path in the command or its output, once the result arrives (file now exists)
         if (!ev.isError && SHELL_TOOLS.has(n.querySelector('summary b')?.textContent)) {
-          // En çok 3 (önce komutta geçenler): ls gibi çıktılarda onlarca dosya satıra sığmıyordu
+          // At most 3 (those in the command first): outputs like ls listed dozens of files that did not fit the row
           const files = mentionedFiles(`${n.querySelector('.arg')?.textContent || ''}\n${ev.text || ''}`, s.mode === 'agent').filter((f) => !n.querySelector(`a.tool-open[data-file="${CSS.escape(f)}"]`)).slice(0, 3);
           if (files.length) {
             n.querySelector('.st').insertAdjacentHTML('beforebegin', files.map((f) => `<a class="tool-open" hidden data-file="${esc(f)}" target="_blank" rel="noopener" title="Open ${esc(f)}">${icon('globe', 'sm')}${esc(base(f))}</a>`).join(''));
@@ -3512,7 +3520,7 @@ function renderEvent(ev) {
     case 'mode': { const sel = $('#s-mode'); if (sel) sel.value = ev.mode; break; }
     case 'info': {
       const n = note(ev.text);
-      // Yeni oturuma geçişte iki oturum birbirine bağlanır
+      // When moving to a new session the two sessions are linked
       const link = ev.next || ev.from;
       if (link) n.append(' ', html(`<button class="link-btn" type="button" data-go="session" data-session="${esc(link)}">${ev.next ? 'Open it' : ev.copied ? 'Open the original' : 'Open the earlier session'}</button>`));
       add(n);
@@ -3525,7 +3533,7 @@ function renderEvent(ev) {
   }
 }
 
-// Oturumun yazdığı dosyaları açma: araç satırına "Open" (sunucu imzalı, süreli link verir; sadece oturum klasörü)
+// Opening files the session wrote: "Open" on the tool row (server gives a signed, expiring link; session folder only)
 const VIEWABLE = /\.(html?|svg|png|jpe?g|gif|webp|avif|pdf|md|markdown|txt|csv|tsv|json|log)$/i;
 function toolFiles(ev) {
   if (state.current?.mode !== 'agent') return [];
@@ -3534,8 +3542,8 @@ function toolFiles(ev) {
   return [...new Set(list.filter((f) => f && VIEWABLE.test(f)))].slice(0, 6);
 }
 /**
- * Dosya linkleri (`POST /api/sessions/:id/file-links`, imzalı ve süreli): aynı anda istenenler tek istekte, 50'şer.
- * Açılamayan (yok, izin dışı) dosya için null.
+ * File links (`POST /api/sessions/:id/file-links`, signed and expiring): concurrent requests batched into one, 50 at a time.
+ * null for files that cannot be opened (missing, not allowed).
  */
 let linkBatch = null;
 function fileLink(p) {
@@ -3548,7 +3556,7 @@ function fileLink(p) {
       const paths = [...b.wait.keys()];
       const links = {};
       for (let i = 0; i < paths.length; i += 50) {
-        try { Object.assign(links, (await api(`/api/sessions/${b.sid}/file-links`, { method: 'POST', body: { paths: paths.slice(i, i + 50) } })).links); } catch { /* bağlantı yok: link de yok */ }
+        try { Object.assign(links, (await api(`/api/sessions/${b.sid}/file-links`, { method: 'POST', body: { paths: paths.slice(i, i + 50) } })).links); } catch { /* no connection: no link either */ }
       }
       for (const [p, w] of b.wait) w.resolve(links[p]?.url || null);
     }, 150);
@@ -3567,9 +3575,9 @@ function queueFileLinks(files) {
   }
 }
 
-// Modelin "kaydettim" dediği çıktı dosyaları (resim, PDF, HTML, SVG): modellerin kullanıcıya dosya gönderme aracı yok, yolu yazıyorlar.
-// Mesajda geçen yollar diskte varsa mesajın altında kart olur (resim küçük önizleme). Oturuma talimat eklenmez.
-// Yol: mutlak, ~/… ya da (Code oturumunda) klasöre göre; URL'ler sayılmaz. Mesaj başına en çok 8.
+// Output files the model says it "saved" (image, PDF, HTML, SVG): models have no tool to send the user files, they write the path.
+// Paths in the message that exist on disk become cards below the message (images with a small preview). No instructions are added to the session.
+// Path: absolute, ~/… or (in a Code session) relative to the folder; URLs don't count. At most 8 per message.
 const OUT_FILE_RE = /(?:^|[\s`'"(\[<=:*])((?:~\/|\/|\.{1,2}\/)?[^\s`'"()<>\[\]=*]+?\.(?:png|jpe?g|gif|webp|avif|svg|pdf|html?))(?=$|[\s`'"),\].:;!?>*])/gim;
 const OUT_IMG = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 const SHELL_TOOLS = new Set(['Bash', 'Shell', 'run_shell_command']);
@@ -3600,7 +3608,7 @@ function outFilesRow(node, files) {
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[data-outimg]');
   if (!a) return;
-  e.preventDefault(); e.stopImmediatePropagation(); // ana ekran uygulamasındaki link yakalayıcı ikinci kez açmasın
+  e.preventDefault(); e.stopImmediatePropagation(); // so the home-screen app's link catcher doesn't open it a second time
   openViewer(a.href, a.dataset.outimg, true);
 }, true);
 
@@ -3613,7 +3621,7 @@ function renderPermission(ev) {
       <div class="actions"><button class="btn primary" type="button" data-qsend>Answer</button><button class="btn" type="button" data-pdeny>Skip</button></div>`;
   } else {
     let shown = ev.input || '';
-    try { const o = JSON.parse(ev.input); shown = ev.showFullInput ? JSON.stringify(o, null, 2) : o.command || JSON.stringify(o, null, 2); } catch { /* düz metin */ }
+    try { const o = JSON.parse(ev.input); shown = ev.showFullInput ? JSON.stringify(o, null, 2) : o.command || JSON.stringify(o, null, 2); } catch { /* plain text */ }
     body = `<h3>${icon('hand')}${esc(ev.title || `${PROVIDERS[s.provider].name} wants to use ${ev.toolName}`)}</h3>
       ${ev.description ? `<div class="rule">${esc(ev.description)}</div>` : ''}
       <pre>${esc(shown)}</pre>
@@ -3631,7 +3639,7 @@ function renderPermission(ev) {
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('AI Office: approval needed', { body: ev.title || ev.toolName });
 }
 
-/** Başlıkta bağlamın büyüklüğü: her mesajla gönderilen token ("Context 145k"); yeni oturum önerisinin eşiğinden (`heavyAt`) sonra uyarı rengi */
+/** Context size in the header: tokens sent with each message ("Context 145k"); warning color past the new-session suggestion threshold (`heavyAt`) */
 function showContext(tokens, max) {
   const el = $('#s-ctx'); if (!el || !tokens) return;
   const k = tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
@@ -3643,9 +3651,9 @@ function showContext(tokens, max) {
 }
 
 /**
- * Oturum büyüyünce yeni oturuma geçme önerisi (mesaj kutusunun üstünde şerit). Eşik: 400k ya da pencerenin %70'i, hangisi önce gelirse
- * (1M pencerede 400k, 200k pencerede 140k). 200k'dı; 1M pencereli oturumların çoğu onu geçtiği için hep çıkıyordu (kullanıcı kararı: 400k, ayar yok). Her mesaj bağlamın tamamını yeniden gönderdiği için bu noktadan sonra her tur pahalı ve yavaş.
- * "Not now" o oturumda 150k daha büyüyene kadar susturur (cihazda, `aio-heavy`). Model kendiliğinden çağrılmaz.
+ * Suggest moving to a new session when it grows (strip above the message box). Threshold: 400k or 70% of the window, whichever comes first
+ * (400k in a 1M window, 140k in a 200k window). It was 200k; most 1M-window sessions passed that, so it always showed (400k, no setting). Each message resends the whole context, so past this point every turn is expensive and slow.
+ * "Not now" silences it for that session until it grows another 150k (on this device, `aio-heavy`). No model is called on its own.
  */
 const HEAVY_AT = 400000;
 const HEAVY_SNOOZE = 150000;
@@ -3666,14 +3674,14 @@ function syncHeavy(tokens, max) {
 function heavyLater() {
   const s = state.current; if (!s) return;
   const m = heavySnoozed(); m[s.id] = s.ctx_tokens || 0;
-  // Eski kayıtlar birikmesin: en son 100 oturum
+  // Don't let old entries pile up: last 100 sessions
   const keep = Object.fromEntries(Object.entries(m).slice(-100));
   store.set('aio-heavy', JSON.stringify(keep));
   $('#heavy-bar').hidden = true;
 }
-/** Taşınan oturumun mesaj kutusu: oturum sayfasında kendisi, War Room penceresinden taşırken penceredeki çerçevenin içindeki */
+/** Message box of the session being moved: on the session page its own; when moving from the War Room window, the one inside the window's frame */
 const composerEl = () => $('#composer-text') || (transfer.pop ? $('.wr-frame')?.contentDocument?.getElementById('composer-text') : null);
-/** Aktarımda mesaj kutusunda yazılı duran (gönderilmemiş) metin yeni oturumun mesaj kutusuna geçer; eski oturumda kalınca kayboldu sanılıyordu */
+/** On handoff, unsent text in the message box moves to the new session's message box; left in the old session it seemed lost */
 function carryDraft(fromId, toId) {
   const ta = composerEl();
   const text = ta?.value || state.drafts.get(fromId) || '';
@@ -3682,14 +3690,14 @@ function carryDraft(fromId, toId) {
   if (ta) ta.value = '';
 }
 const draftNote = () => (composerEl()?.value.trim() ? '<p class="muted" style="margin:0">The message you were writing moves to the new session’s message box.</p>' : '');
-// Organize: Claude projesiz oturumlara proje önerir; kullanıcı düzenler, onaylarsa uygulanır, Undo ile geri alınır.
-// Sadece AI Office'in proje etiketleri değişir; klasörlere ve oturumlara dokunulmaz (kabuk kararıyla uyumlu).
+// Organize: Claude suggests projects for sessions without one; the user edits, it is applied on approval and reverted with Undo.
+// Only AI Office's project labels change; folders and sessions are not touched (consistent with the shell principle).
 const orgBtn = (n) => (n ? `<button class="btn sm org-btn" type="button" data-act="organize" title="Group sessions into projects, by folder or with Claude; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled ${n === 1 ? 'session' : 'sessions'}</button>` : '');
 /**
- * Organize penceresi (taslak aioffice-home-continue.html → 4, 5): iki sekme.
- * By folder: modelsiz; projesiz oturumların açıldığı klasörler, her biri bir proje adayı (klasör projenin klasörü olur).
- * With Claude: tek model çağrısıyla öneri; yeni projenin klasörü oturumların açıldığı yerden tahmin edilir ve baştan seçili gelir.
- * İkisinde de hiçbir şey onaylanmadan değişmez; Apply'dan sonra Undo.
+ * Organize window: two tabs.
+ * By folder: no model; folders where unfiled sessions were opened, each a project candidate (the folder becomes the project's folder).
+ * With Claude: suggestion from one model call; the new project's folder is guessed from where the sessions were opened and comes preselected.
+ * In both, nothing changes until approved; Undo after Apply.
  */
 let orgFlow = { tab: 'folder', phase: 'intro', data: null, error: '', folders: null, allF: false, then: null };
 function openOrganize(tab) {
@@ -3741,7 +3749,7 @@ function sheetOrganize() {
   }
   const d = orgFlow.data, wd = workDir();
   const row = (s, gi) => `<label class="org-row"><input type="checkbox" ${gi == null ? '' : 'checked'} data-orgsid="${s.id}" data-gi="${gi ?? ''}">${provMark(s.provider)}<span>${esc(s.title)}</span></label>`;
-  // Klasör satırı: tahmin varsa baştan seçili ve gerekçeli; yoksa yeni oturumların nerede açılacağı açıkça (home folder/<ad>); ikisinde de Change
+  // Folder row: if guessed, preselected with a reason; otherwise states clearly where new sessions will open (home folder/<name>); Change in both
   const fold = (g, gi) => g.existing ? '' : g.folder
     ? `<div class="org-folder"><input type="checkbox" data-orgfolder="${gi}" checked aria-label="Use this folder">${icon('folder', 'sm')}<b id="orgfold-t-${gi}">${esc(g.folder)}</b><small>${g.folder_why ? (g.folder_why.n === g.folder_why.total ? `all ${g.folder_why.total} sessions ran here` : `${g.folder_why.n} of ${g.folder_why.total} sessions ran here`) : 'Claude’s guess'}</small><span class="spacer"></span><button class="btn sm ghost" type="button" data-browse="orgfold-${gi}">Change</button><input type="hidden" id="orgfold-${gi}" value="${esc(g.folder)}"></div>`
     : `<div class="org-folder new"><input type="checkbox" data-orgfolder="${gi}" hidden>${icon('folder', 'sm')}<b id="orgfold-t-${gi}">${wd ? esc(`${home(wd)}/${slug(g.name)}`) : 'No folder yet'}</b><small>${wd ? 'a new folder in your home folder, made with the first session' : 'its sessions ran in different places'}</small><span class="spacer"></span><button class="btn sm ghost" type="button" data-browse="orgfold-${gi}">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="orgfold-${gi}" value=""></div>`;
@@ -3767,7 +3775,7 @@ async function organizeApply() {
   const d = orgFlow.data;
   const groups = d.groups.map((g, gi) => {
     const picked = $(`#orgfold-${gi}`)?.value.trim(), on = $(`[data-orgfolder="${gi}"]`);
-    // Klasör: listede seçiliyse (ya da Change ile seçildiyse) o; yoksa yok (yeni oturumlar home folder/<ad>'da açılır)
+    // Folder: the one selected in the list (or chosen with Change); otherwise none (new sessions open in home folder/<name>)
     const folder = g.existing ? null : picked && (on?.checked || on?.hidden) ? picked : null;
     return { existing: g.existing, name: g.existing ? g.name : ($(`[data-orgname="${gi}"]`)?.value.trim() || g.name), folder,
       session_ids: [...document.querySelectorAll(`[data-orgsid][data-gi="${gi}"]`)].filter((c) => c.checked).map((c) => c.dataset.orgsid) };
@@ -3813,7 +3821,7 @@ function onStreamEvent(id, ev) {
   const th = $('#thread');
   const wasNear = th ? nearBottom(th) : true;
   renderEvent(ev);
-  if ((ev.kind === 'text' || ev.kind === 'result' || ev.kind === 'permission') && !document.hidden) markSeen(id); // arka plandaki sekme "gördüm" demesin
+  if ((ev.kind === 'text' || ev.kind === 'result' || ev.kind === 'permission') && !document.hidden) markSeen(id); // a background tab should not mark it as "seen"
   if (!wasNear && ['text', 'tool', 'permission', 'result', 'error'].includes(ev.kind)) unseen++;
   scrollThread(ev.kind === 'user');
   updateJump();
@@ -3822,7 +3830,7 @@ function onStreamEvent(id, ev) {
 }
 async function startStream(id, after) {
   stopStream();
-  // Bölme: kendi bağlantısını açmaz (tarayıcının bağlantı sınırı); 4'lü sayfaya kaydolur, olaylar ondan gelir
+  // Pane: does not open its own connection (browser connection limit); registers with the 4-up page, events come from it
   if (EMBED) {
     state.lastSeq = after;
     state.stream = { abort() {} };
@@ -3841,36 +3849,36 @@ async function startStream(id, after) {
       } catch (e) {
         if (ctrl.signal.aborted) return;
         if (e.status === 404) { setStatus('closed'); return; }
-        if (e.stalled) delay = 0; // ölü bağlantı: beklemeden yeniden
+        if (e.stalled) delay = 0; // dead connection: reconnect without waiting
       }
       await new Promise((r) => setTimeout(r, delay));
       delay = Math.min(Math.max(delay, 500) * 2, 15000);
     }
   } finally {
-    // Akış bittiyse (oturum kapandı: 30 dk boşta, yeniden başlatma) iz kalmasın: sonraki mesaj `!state.stream` ile yeniden bağlanır.
-    // Önceden 404'te state.stream dolu kalıyordu; yeni turun onayı ve cevapları sayfa yenilenene kadar gelmiyordu.
+    // If the stream ended (session closed: 30 min idle, restart) leave no trace: the next message reconnects via `!state.stream`.
+    // Previously state.stream stayed set on 404; the new turn's approvals and replies did not arrive until the page was reloaded.
     if (state.stream === ctrl) state.stream = null;
   }
 }
-// Sekme / telefon uygulaması öne gelince açık oturumun akışı yenilenir (arka planda kopan bağlantı 60 sn beklemesin); kaçanlar lastSeq'ten gelir
+// When the tab / phone app comes to the foreground the open session's stream is renewed (a connection dropped in the background shouldn't wait 60 s); missed events come from lastSeq
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || EMBED || !state.stream || state.route !== 'session' || !state.sessionId) return;
   startStream(state.sessionId, state.lastSeq);
 });
 
-// ---------- Ekler (resim, PDF) ----------
-// Mesaj kutusunda ataç, yapıştırma (ekran görüntüsü) ve sürükle-bırak. Dosya eklenir eklenmez yüklenir (POST /api/uploads),
-// mesajla sadece id'leri gider. Anahtar: oturum id'si ya da yeni oturum penceresi için 'new'.
-// Büyük resimler tarayıcıda küçültülür (uzun kenar 2000px): modeller zaten küçültüyor, telefon fotoğrafı sınırı aşmasın.
+// ---------- Attachments (image, PDF) ----------
+// Attachments in the message box: paperclip, paste (screenshot) and drag-and-drop. Files upload as soon as they are added (POST /api/uploads),
+// only their ids go with the message. Key: session id, or 'new' for the new-session window.
+// Large images are downscaled in the browser (long edge 2000px): models downscale anyway, and phone photos shouldn't exceed the limit.
 const UPL_MAX = 20 * 1024 * 1024, UPL_FILES = 10, UPL_EDGE = 2000, UPL_IMG_BYTES = 3.5 * 1024 * 1024;
 const UPL_OK = /^(image\/(png|jpeg|gif|webp)|application\/pdf)$/;
 const UPL_ACCEPT = 'image/*,application/pdf';
-const uploads = new Map(); // anahtar -> [{ lid, name, mime, size, id?, err?, busy?, url?, job? }]
+const uploads = new Map(); // key -> [{ lid, name, mime, size, id?, err?, busy?, url?, job? }]
 let uplSeq = 0;
 const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const uplKeyOf = (el) => (el?.closest('#new-form, #home-new') ? 'new' : el?.closest('#composer') ? state.current?.id : null);
 
-/** Mesaj kutusundaki ataç düğmesi ve gizli dosya alanı */
+/** Paperclip button and hidden file input in the message box */
 const uplButton = (key, cls = 'tool-pill') => `<button class="${cls} upl-btn" type="button" data-upl="${esc(key)}" title="Attach images or PDFs (or paste / drop them here)" aria-label="Attach files">${icon('clip', 'sm')}</button><input type="file" hidden multiple accept="${UPL_ACCEPT}" data-uplinput="${esc(key)}">`;
 const uplList = (key) => `<div class="upl-list" data-upllist="${esc(key)}" ${uploads.get(key)?.length ? '' : 'hidden'}>${uplChips(key)}</div>`;
 function uplChips(key) {
@@ -3882,7 +3890,7 @@ function paintUploads(key) {
   for (const el of document.querySelectorAll(`[data-upllist="${CSS.escape(key)}"]`)) { el.innerHTML = uplChips(key); el.hidden = !uploads.get(key)?.length; }
 }
 
-/** Büyük resmi küçült; tarayıcının açabildiği başka biçimi (iPhone'dan HEIC) JPEG'e çevir. GIF olduğu gibi (animasyon). */
+/** Downscale large images; convert other formats the browser can open (HEIC from iPhone) to JPEG. GIF as is (animation). */
 async function shrinkImage(file) {
   const plain = /^image\/(png|jpeg|webp)$/.test(file.type);
   if (file.type === 'image/gif') return { blob: file, name: file.name };
@@ -3893,7 +3901,7 @@ async function shrinkImage(file) {
   c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
   const to = (type, q) => new Promise((r) => c.toBlob(r, type, q));
-  let blob = file.type === 'image/png' ? await to('image/png') : null; // ekran görüntüsü PNG kalsın (yazılar net)
+  let blob = file.type === 'image/png' ? await to('image/png') : null; // keep screenshots as PNG (sharp text)
   if (!blob || blob.size > UPL_IMG_BYTES) blob = await to('image/jpeg', 0.85);
   if (!blob) return { blob: file, name: file.name };
   const ext = blob.type === 'image/png' ? '.png' : '.jpg';
@@ -3928,7 +3936,7 @@ async function addUploads(key, files) {
         paintUploads(key);
         const r = await uploadBlob(blob, name);
         Object.assign(u, { id: r.id, name: r.name, mime: r.mime, size: r.size });
-        if (!list.includes(u)) api(`/api/uploads/${r.id}`, { method: 'DELETE' }).catch(() => {}); // yüklenirken kaldırıldı
+        if (!list.includes(u)) api(`/api/uploads/${r.id}`, { method: 'DELETE' }).catch(() => {}); // removed while uploading
       } catch (e) { u.err = e.message; }
       finally { u.busy = false; paintUploads(key); }
     })();
@@ -3944,7 +3952,7 @@ function removeUpload(key, lid) {
   if (u.id) api(`/api/uploads/${u.id}`, { method: 'DELETE' }).catch(() => {});
   paintUploads(key);
 }
-/** Gönderirken: yüklemelerin bitmesini bekle; hatalı dosya varsa gönderme */
+/** On send: wait for uploads to finish; don't send if a file failed */
 async function readyUploads(key) {
   const list = uploads.get(key) || [];
   await Promise.all(list.map((u) => u.job));
@@ -3957,8 +3965,8 @@ function clearUploads(key) {
   uploads.delete(key); paintUploads(key);
 }
 
-// Gönderilmiş ekler: giriş anahtarı başlıkta gittiği için <img src> değil, fetch + blob adresi (bir kez)
-const uplBlobs = new Map(); // id -> Promise<blob: adresi>
+// Sent attachments: the sign-in key goes in a header, so not <img src> but fetch + blob URL (once)
+const uplBlobs = new Map(); // id -> Promise<blob: URL>
 function uploadUrl(id) {
   if (!uplBlobs.has(id)) {
     uplBlobs.set(id, fetch(`/api/uploads/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${state.token}` } })
@@ -3998,7 +4006,7 @@ document.addEventListener('paste', (e) => {
   e.preventDefault();
   addUploads(key, files);
 });
-// Sürükle-bırak: mesaj kutusuna ya da yeni oturum penceresine
+// Drag-and-drop: onto the message box or the new-session window
 const uplDropTarget = (e) => (e.dataTransfer?.types?.includes('Files') ? e.target.closest?.('#composer, #new-form, #home-new') : null);
 document.addEventListener('dragover', (e) => { const f = uplDropTarget(e); if (!f) return; e.preventDefault(); f.classList.add('upl-drop'); });
 document.addEventListener('dragleave', (e) => { const f = uplDropTarget(e); if (f && !f.contains(e.relatedTarget)) f.classList.remove('upl-drop'); });
@@ -4009,7 +4017,7 @@ document.addEventListener('drop', (e) => {
 });
 
 async function sendMessage({ now = false } = {}) {
-  if (qBusy()) return qSubmit(now); // ajan çalışıyor: kuyruğa (⌘Enter: durdur ve hemen gönder)
+  if (qBusy()) return qSubmit(now); // agent is running: queue it (⌘Enter: stop and send now)
   const ta = $('#composer-text');
   const text = ta?.value.trim();
   const key = state.current?.id;
@@ -4028,22 +4036,25 @@ async function sendMessage({ now = false } = {}) {
   finally { $('#send-btn').disabled = false; }
 }
 
-// ---------- Settings (model hesapları, hostlar, cihazlar, klasörler) ----------
-// ---------- Eklentiler: kişinin ya da şirketin kendi sayfaları (sunucu: server/addons.js) ----------
-// Kod AI Office'te durmaz: bir git reposunda ya da bu Mac'teki bir klasörde. Settings → Add-ons'tan kaynak eklenir, eklenti açılır.
-// Açık eklentinin sayfası (page.js) giriş anahtarıyla alınır ve modül olarak yüklenir; window.AIO eklentinin kullanabileceği araçlar.
+// ---------- Settings (model accounts, hosts, devices, folders) ----------
+// ---------- Add-ons: a person's or company's own pages (server: server/addons.js) ----------
+// Code does not live in AI Office: it is in a git repo or a folder on this Mac. Add a source in Settings → Add-ons, then turn the add-on on.
+// An enabled add-on's page (page.js) is fetched with the sign-in key and loaded as a module; window.AIO holds the tools the add-on may use.
 const addonList = () => state.data?.addons?.addons || [];
 const addonSources = () => state.data?.addons?.sources || [];
 const addonMeta = (id) => addonList().find((a) => a.id === id);
 const addonOn = (id) => addonMeta(id)?.on === true;
 const isAddon = (route) => !!addonMeta(route)?.page;
-const addonIcon = (a, cls = '') => (a?.icon ? `<svg class="svg ${cls}" viewBox="0 0 24 24" aria-hidden="true">${a.icon}</svg>` : icon('puzzle', cls));
-// Menüde: sabitlenen (pin) açık eklentiler (cihazda; ADIN sürümüyle aynı anahtar, geçişte sabitlenenler kalır). Sabitlenmeyen Add-ons sayfasındaki Open ile açılır.
+// An add-on's icon is SVG from its addon.json. It is drawn as a CSS mask (an image), never put into the page as markup,
+// so whatever it contains can't run here; the mask takes the text colour like the built-in icons.
+const addonIconUrl = (svg) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svg}</svg>`)}")`;
+const addonIcon = (a, cls = '') => (a?.icon ? `<span class="svg addon-mask ${cls}" style="--m:${esc(addonIconUrl(a.icon))}" aria-hidden="true"></span>` : icon('puzzle', cls));
+// In the menu: pinned enabled add-ons (stored on this device under a stable key, so pins survive upgrades). Unpinned ones open via Open on the Add-ons page.
 const addonPins = () => { try { const v = JSON.parse(store.get('aio-addon-pins') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 const addonInMenu = (id) => addonOn(id) && !!addonMeta(id)?.page && addonPins().includes(id);
 const addonMods = {}; // id → { mod, failed }
 const addonBadge = (id) => { try { return Number(addonMods[id]?.mod?.badge?.()) || 0; } catch { return 0; } };
-/** Açık eklentinin sayfasını yükle (bir kez; güncellemeden sonra sayfa yenilenince yeni hali) */
+/** Load an enabled add-on's page (once; after an update the new version loads on page reload) */
 async function loadAddonClient(id) {
   if (addonMods[id]) return addonMods[id];
   const slot = (addonMods[id] = { mod: null, failed: null, loading: true });
@@ -4058,7 +4069,7 @@ async function loadAddonClient(id) {
   slot.loading = false;
   return slot;
 }
-/** Açılışta ve listede değişiklik olunca: açık eklentilerin sayfaları (rozet ve canlı olaylar için) */
+/** At startup and when the list changes: pages of enabled add-ons (for badges and live events) */
 function loadAddonClients() {
   for (const a of addonList()) if (a.on && a.page && !addonMods[a.id]) loadAddonClient(a.id).then(() => { if (state.route === a.id) render(); else renderNav(); });
 }
@@ -4078,13 +4089,13 @@ function viewAddonOff(a) {
       <button class="btn primary" type="button" data-ao="open">${icon('puzzle', 'sm')}Turn it on in Add-ons</button></section></div>`;
 }
 
-// Eklentinin kullanabileceği araçlar (sürüm: api). Eklentiler bunların dışındaki iç adlara dayanmamalı.
-// Uygulama başlarken kurulur (dosyanın sonundaki tanımlar o zaman hazır); eklenti sayfaları ondan sonra yüklenir.
+// Tools an add-on can use (version: api). Add-ons should not rely on internal names beyond these.
+// Set up when the app starts (definitions at the end of the file are ready by then); add-on pages load after that.
 const exposeAddonApi = () => { window.AIO = Object.freeze({
   api: 1, call: (p, o) => api(p, o), esc, icon, toast, go, store, $, home, ago, render, renderNav,
   get state() { return state; },
   openSheet, closeSheet, sheetHead, browseBtn, provChip, getModels, modelOptions, syncPills, CODEX_SANDBOX, PERM_MODES,
-  /** Yeni oturum penceresi, dolu: { project, cwd, title, text } (mesaj gönderilmez, kişi Start'a basar) */
+  /** New session window, prefilled: { project, cwd, title, text } (no message is sent; the person presses Start) */
   newSession(o = {}) {
     saveDraft();
     Object.assign(draft, { project: o.project || '', mode: 'agent', cwd: o.cwd || '', cwdTouched: !!o.cwd, title: String(o.title || '').slice(0, 120), text: o.text || '' });
@@ -4092,17 +4103,17 @@ const exposeAddonApi = () => { window.AIO = Object.freeze({
   },
 }); };
 
-// ---------- Add-ons sayfası (menüde Skills'in altında) ----------
-const aoUi = { check: {}, upd: {}, busy: false, input: '', kind: 'git' }; // check: eklenti → erişim; upd: kaynak → güncelleme bilgisi
+// ---------- Add-ons page (in the menu below Skills) ----------
+const aoUi = { check: {}, upd: {}, busy: false, input: '', kind: 'git' }; // check: add-on → access; upd: source → update info
 function viewAddons() {
   const src = addonSources(), list = addonList(), on = list.filter((a) => a.on).length;
   return `<div class="wr navy wr-addonspage"><header class="wr-head"><div class="wr-brand"><span class="wr-mark">${icon('puzzle')}</span><div><h1>Add-ons</h1><small class="hide-mobile">Pages you or your team write, kept in your own repository.</small></div></div>
     ${list.length ? `<span class="wr-acts"><span class="dim ao-count">${on} of ${list.length} on</span></span>` : ''}</header>
     <div class="ao-page">${src.length ? addonsBody() : addonsEmpty()}</div></div>`;
 }
-/** Hiç kaynak yokken: ne işe yaradığı, üç örnek, üç adım ve ekleme kutusu (Okyanus tonlarında) */
+/** With no source yet: what it is for, three examples, three steps and the add box (in Ocean tones) */
 function addonsEmpty() {
-  // Ne yapabildiği (hazır eklenti gibi görünmesin: üründe hazır eklenti yok)
+  // What it can do (shouldn't look like ready-made add-ons: the product ships none)
   const ex = [
     ['panes', '#0284c7', 'Its own page in the menu', 'Whatever your team needs to see every day, next to your sessions and projects.'],
     ['shield', '#06b6d4', 'Runs with your access', 'It reads your systems with the git and cloud sign-ins already on this Mac. Nothing passes through us.'],
@@ -4140,7 +4151,7 @@ function addonsBody() {
         <button class="btn sm" type="button" data-ao="add-open">${icon('plus', 'sm')}Add another source</button></div>
       ${srcRows ? `<div class="addon-src-list">${srcRows}</div>` : ''}</section>`;
 }
-/** Kaynak ekleme: önce türü seç (git ya da klasör), ona göre örnek, açıklama ve klasör seçici. Sunucu yine adrese bakıp türü kendisi anlar. */
+/** Adding a source: first pick the type (git or folder), then the matching example, description and folder picker. The server still detects the type from the address. */
 function addonForm(big) {
   const git = aoUi.kind !== 'folder';
   const ex = git ? ['ssh://git@github.com/team/addons.git', 'https://github.com/team/addons.git'] : ['~/work/addons'];
@@ -4160,14 +4171,14 @@ function addonForm(big) {
       : 'A folder that holds add-on folders (each with an <code>addon.json</code>). It is read in place, so your changes show up after a reload. Handy while you write an add-on.'}</p>
   </div>`;
 }
-/** Kaynak varken "Add another source": form pencerede; hata ve tür değişince pencere yeniden çizilir */
+/** "Add another source" when sources exist: form in a window; redrawn on error and on type change */
 function aoAddSheet() {
   aoUi.inSheet = true;
   openSheet(`${sheetHead('Add a source', 'A git repository your team shares, or a folder on this Mac.')}<div class="sheet-body ao-sheet">${addonForm(false)}</div>`);
   $('#ao-src')?.focus();
 }
 const aoRepaint = () => { if (aoUi.inSheet && $('#sheet-root #ao-src-form')) aoAddSheet(); else { aoUi.inSheet = false; render(); } };
-/** Git'in giriş istediği hata: ne oldu, ne yapılacak, çalıştırılacak komut (Copy) */
+/** Error where git asks for credentials: what happened, what to do, the command to run (Copy) */
 const aoErrBox = (e) => `<div class="ao-err" role="alert"><b>${icon('alert', 'sm')}${esc(e.msg)}</b>${e.hint ? `<p>${esc(e.hint)}</p>` : ''}${e.cmd ? `<div class="ao-cmd"><code>${esc(e.cmd)}</code><button class="btn sm" type="button" data-ao="copy" data-v="${esc(e.cmd)}">${icon('copy', 'sm')}Copy</button></div>` : ''}</div>`;
 function addonCard(a) {
   const c = aoUi.check[a.id];
@@ -4231,7 +4242,7 @@ document.addEventListener('submit', async (e) => {
   aoUi.busy = false;
   if (sheet && ok) { aoUi.inSheet = false; closeSheet(); render(); } else aoRepaint();
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'ao-src') aoUi.input = e.target.value; }); // yeniden çizimde yazılan kaybolmasın
+document.addEventListener('input', (e) => { if (e.target.id === 'ao-src') aoUi.input = e.target.value; }); // keep typed text across redraws
 document.addEventListener('change', (e) => {
   const t = e.target.closest?.('[data-ao-toggle]');
   if (t) { t.disabled = true; aoToggle(t.dataset.aoToggle, t.checked); }
@@ -4281,7 +4292,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-// Settings (2026-12-03, taslak aioffice-settings.html): solda bölümler, sağda okunur genişlikte içerik. Eski Folders + Appearance → General.
+// Settings: sections on the left, content at a readable width on the right. Former Folders + Appearance → General.
 const CONN_SECS = [['accounts', 'key', '#0284c7', 'Accounts'], ['hosts', 'phone', '#06b6d4', 'Devices'], ['general', 'sliders', '#14b8a6', 'General'], ['security', 'shield', '#6366f1', 'Privacy & security']];
 const ACCT_EMPTY = { claude: 'Sign in with a Claude subscription or add an Anthropic API key to use Claude chat and Claude Code.', openai: 'Sign in with your ChatGPT subscription to use ChatGPT chat and Codex.',
   gemini: 'Add a Gemini API key to use Gemini chat and Gemini CLI. Google sign-in comes later.', kimi: 'Add a Kimi account to use Kimi chat and Kimi Code: sign in with a Kimi plan that includes Kimi Code, or add a Kimi Platform API key.' };
@@ -4323,14 +4334,14 @@ function accountsSec() {
     </section>`;
   }).join('');
 }
-/** Bu Mac (oturumların çalıştığı yer) ve kurulu araçlar */
+/** This Mac (where sessions run) and installed tools */
 function hostsSec() {
   return (state.data.hosts || []).map((h) => `<section class="st-panel">
     <div class="st-ph"><span class="st-dv">${icon('laptop')}</span><div><b>${esc(h.name)}</b><small>This Mac · sessions run here · ${esc(h.via)}</small></div><span class="spacer"></span><span class="status online"><span class="dot"></span>Online</span></div>
     ${h.agents.length ? `<div class="st-row"><div class="st-main"><small>Installed tools</small><div class="st-tools">${h.agents.map((x) => `<span>${esc(x)}</span>`).join('')}</div></div></div>` : ''}
   </section>`).join('');
 }
-/** Güvenlik özeti: dört kısa satır (eski dört kart) */
+/** Security summary: four short lines (formerly four cards) */
 function safeSec() {
   const items = [['globe', '#0284c7', 'Private network only', 'Listens on this Mac and your Tailscale address; nothing is open to the internet. Device keys and the sign-in key keep others on your tailnet out.'],
     ['key', '#06b6d4', 'API keys in Keychain', 'Stored in the macOS Keychain and passed only to that account’s sessions.'],
@@ -4340,7 +4351,7 @@ function safeSec() {
     <div class="st-safe">${items.map(([ic, c, b, t]) => `<div><span class="st-sic" style="--c:${c}">${icon(ic, 'sm')}</span><span><b>${b}</b><small>${t}</small></span></div>`).join('')}</div></section>`;
 }
 
-/** Proje seçenekleri (Move to project ve Edit session pencerelerinde ortak): projeler, projeden çıkar, yeni proje */
+/** Project options (shared by the Move to project and Edit session windows): projects, remove from project, new project */
 function projChoices(s, sid) {
   const ps = state.data?.projects || [];
   return `${s?.project_id ? `<button class="result" type="button" data-setproj="" data-sid="${sid}"><span class="ri">${icon('x')}</span><span><div class="rt">Remove from ${esc(project(s.project_id)?.name || 'project')}</div><div class="rs">The session stays, without a project</div></span><span></span></button>` : ''}
@@ -4352,7 +4363,7 @@ function sheetMoveProject(sid) {
   openSheet(`${sheetHead('Move to project', esc(s?.title || ''))}
     <div class="sheet-body" style="gap:8px">${projChoices(s, sid)}</div>`);
 }
-/** War Room kartındaki "Edit": oturumun adı, projesi (taşı / çıkar / yeni), sabitleme ve arşiv tek pencerede */
+/** "Edit" on the War Room card: session name, project (move / remove / new), pin and archive in one window */
 function sheetEditSession(sid) {
   const s = state.data?.sessions.find((x) => x.id === sid); if (!s) return;
   openSheet(`${sheetHead('Edit session', esc(s.title || ''))}
@@ -4365,22 +4376,22 @@ function sheetEditSession(sid) {
 }
 
 const ARCHIVED_MSG = 'Archived. Find it in Workspace → Archived.';
-/** Sabitleme/arşiv/proje değişince: sunucudan tazele, kaydırma yerini koru. */
+/** When pin/archive/project changes: refresh from the server, keep the scroll position. */
 async function afterFlagChange() {
   const y = $('#view')?.scrollTop || 0;
   await refresh().catch(() => {});
   if (state.route !== 'session') requestAnimationFrame(() => { $('#view').scrollTop = y; });
 }
 
-// ---------- Ayarlar ----------
-/** Proje adından klasör adı: "Website (Marketing)" → "website-marketing" */
+// ---------- Settings ----------
+/** Folder name from project name: "Website (Marketing)" → "website-marketing" */
 function slug(name) {
   const tr = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
   return String(name || '').toLocaleLowerCase('tr').replace(/[çğıöşü]/g, (c) => tr[c]).normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
 }
 const workDir = () => state.data?.settings?.work_dir || null;
-/** Yeni oturum için önerilen klasör: projenin kendi klasörü → varsayılan klasör/proje-adı → (projesizse) varsayılan klasör → son oturum klasörü. */
+/** Suggested folder for a new session: the project's own folder → default folder/project-name → (no project) default folder → last session's folder. */
 function suggestedFolder(pid) {
   const p = project(pid);
   const wd = workDir();
@@ -4395,7 +4406,7 @@ function suggestedFolder(pid) {
 }
 const insideWorkDir = (p) => { const wd = workDir(); return !!(wd && p && (p === wd || p.startsWith(`${wd}/`))); };
 
-/** Settings → General: projeler klasörü ve projelerin klasörleri */
+/** Settings → General: projects folder and the projects' folders */
 function foldersSec() {
   const st = state.data?.settings || {};
   const ps = state.data?.projects || [];
@@ -4416,7 +4427,7 @@ function foldersSec() {
       <div class="st-ctl"><div class="seg" role="group" aria-label="Theme">${[['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) => `<button type="button" class="${theme() === k ? 'on' : ''}" data-act="theme-set" data-theme="${k}">${icon(ic, 'sm')}${l}</button>`).join('')}</div></div></div>
   </section>`;
 }
-// ---------- Gizlilik: anonim kullanım istatistiği (Settings → Privacy & security; sunucuda telemetry.js) ----------
+// ---------- Privacy: anonymous usage statistics (Settings → Privacy & security; server: telemetry.js) ----------
 const TELEMETRY_OFF = { env: 'Turned off on this Mac by AI_OFFICE_TELEMETRY=0 or DO_NOT_TRACK.', dev: 'Off while AI Office runs from a git checkout (development).', no_token: 'Not set up in this build.' };
 const TELEMETRY_SENT = ['App version, macOS version and chip (Apple Silicon or Intel)', 'That AI Office was used that day', 'Which pages and features are used, how often and for how many minutes',
   'Which kinds of AI accounts are connected (for example a Claude subscription or a ChatGPT account) and how many', 'Provider, mode and model name of new sessions', 'Error codes', 'Whether a phone is connected'];
@@ -4426,7 +4437,7 @@ function privacySec() {
   if (!tm) { if (!state.telemetryLoading) loadTelemetry(); return '<section class="st-panel"><div class="st-row"><div class="loading">Loading…</div></div></section>'; }
   const forced = TELEMETRY_OFF[tm.reason];
   return `<section class="st-panel tm-sec">
-    <div class="st-ph"><div><b>Usage statistics</b><small>Anonymous. Counted on this Mac, sent about once an hour, tied only to a random ID for this install.</small></div><span class="spacer"></span>
+    <div class="st-ph"><div><b>Usage statistics</b><small>Off unless you turn it on. Anonymous: counted on this computer, sent about once an hour, tied only to a random ID for this install.</small></div><span class="spacer"></span>
       <label class="toggle" title="Share anonymous usage stats"><input type="checkbox" data-telemetry-toggle ${tm.on && !forced ? 'checked' : ''} ${forced ? 'disabled' : ''} aria-label="Share anonymous usage stats"><i></i></label></div>
     ${forced ? `<div class="st-row"><span class="hint">${forced}</span></div>` : ''}
     <div class="st-cols">
@@ -4440,7 +4451,7 @@ function privacySec() {
 }
 async function loadTelemetry() {
   state.telemetryLoading = true;
-  try { state.telemetry = await api('/api/telemetry'); } catch { /* sonra tekrar */ } finally { state.telemetryLoading = false; }
+  try { state.telemetry = await api('/api/telemetry'); } catch { /* retry later */ } finally { state.telemetryLoading = false; }
   if (state.route === 'connections' && state.connTab === 'security') render();
 }
 function sheetTelemetry() {
@@ -4451,30 +4462,30 @@ function sheetTelemetry() {
     <h3>Waiting to be sent</h3><p class="muted">Counted since the last send; goes out within the hour.</p>${tm.pending?.length ? json(tm.pending) : '<p class="muted">Nothing counted since the last send.</p>'}
   </div><div class="sheet-foot"><button class="btn primary" type="button" data-close>Close</button></div>`, { wide: true });
 }
-/** İlk açılış: bir kez, hoş geldin ve istatistik notu (istatistik kapalıysa gösterilmez; açıldığı ilk sürümde not görülsün diye) */
+/** First launch: once, welcome and statistics note (not shown if statistics are off; so the note is seen in the first version where it is on) */
 /**
- * İlk açılış (bir kez, herkese): üç adımda nasıl kullanılır, Shared memory (baştan işaretli: Get started bağlar), telemetri notu.
- * Git kopyasında Shared memory seçeneği işaretsiz gelir (tıklanabilir): asıl AI Office'in Claude Code / Codex bağlantısı kendiliğinden taşınmasın.
+ * First launch (once, for everyone): how to use it in three steps, Shared memory (preselected: Get started connects it), telemetry note.
+ * In a git checkout the Shared memory option starts unchecked (still clickable): so the main AI Office's Claude Code / Codex connection isn't moved over by itself.
  */
-/** Proje klasörü (Settings → General'taki "Projects folder"): hoş geldin penceresinde ve Guide'da; "Choose a folder" penceresiyle seçilir */
+/** Projects folder ("Projects folder" in Settings → General): in the welcome window and the Guide; chosen with the "Choose a folder" window */
 function wdRowHTML() {
   const wd = workDir();
   return `${icon('folder')}<div><b>Home folder</b><small>${wd ? `New sessions start here; new projects get a folder inside <code>${esc(home(wd))}</code>.` : 'Where you keep your work, e.g. <code>~/projects</code>. New projects get a folder inside it. Optional.'}</small></div>
     <button class="btn sm" type="button" data-browse="wd-pick">${wd ? 'Change' : 'Choose…'}</button><input type="hidden" id="wd-pick" value="${esc(home(wd || ''))}">`;
 }
 /**
- * Hoş geldin, adım adım (taslak aioffice-home-continue.html → 3, kullanıcı onayı 2026-12-08): Accounts · Home folder · Past sessions · Memory · Ready.
- * Atlanmaz: × yok, Esc ve dışarı tıklama kapatmaz; sadece Back / Next. "Yapma" seçenekleri adımın içinde (Leave as they are, anahtarı kapatmak).
- * Uymayan adım gösterilmez (projesiz oturum yoksa Past sessions). Hesap ekleme penceresi kapanınca sihirbaz kaldığı adıma döner.
- * Bitince (Start): seçilen ayarlar uygulanır, welcomed yazılır, seçildiyse Organize penceresi açılır.
+ * Step-by-step welcome: Accounts · Home folder · Past sessions · Memory · Ready.
+ * Cannot be skipped: no ×, Esc and outside clicks don't close it; only Back / Next. Opt-out choices are inside the step (Leave as they are, switching a toggle off).
+ * Steps that don't apply are hidden (Past sessions if there are no unfiled sessions). When the add-account window closes the wizard returns to its step.
+ * When done (Start): chosen settings are applied, welcomed is written, and the Organize window opens if chosen.
  */
-const wz = { open: false, i: 0, wd: '', past: 'folder', mem: true, later: true };
+const wz = { open: false, i: 0, wd: '', past: 'folder', mem: true, later: true, tm: false };
 function wzSteps() {
   const unfiled = (state.data?.sessions || []).filter((s) => !s.archived && !s.project_id).length;
   return ['accounts', 'folder', ...(unfiled ? ['past'] : []), 'memory', 'ready'];
 }
 const WZ_NAMES = { accounts: 'Accounts', folder: 'Home folder', past: 'Past sessions', memory: 'Memory', ready: 'Ready' };
-/** Home folder önerisi: ayar yoksa sunucunun tahmini (oturum klasörleri ya da diskteki bilinen klasör; bkz. organize.js suggestHomeFolder) */
+/** Home folder suggestion: if not set, the server's guess (session folders or a known folder on disk; see organize.js suggestHomeFolder) */
 const wzSuggestFolder = () => workDir() || state.data?.settings?.work_dir_suggest?.path || '';
 function wzFolderNote() {
   if (workDir()) return 'This is your current home folder.';
@@ -4484,9 +4495,9 @@ function wzFolderNote() {
 }
 async function sheetWelcome() {
   if (!state.memSearch) await loadMemSearch();
-  if (!state.later) { try { state.later = await api('/api/later'); } catch { /* yoksa Later satırı çıkmaz */ } }
+  if (!state.later) { try { state.later = await api('/api/later'); } catch { /* if missing, no Later row */ } }
   const dev = !!state.data?.settings?.from_git;
-  Object.assign(wz, { open: true, i: 0, wd: wzSuggestFolder(), past: 'folder', mem: !dev, later: !dev });
+  Object.assign(wz, { open: true, i: 0, wd: wzSuggestFolder(), past: 'folder', mem: !dev, later: !dev, tm: false });
   paintWelcome();
 }
 function paintWelcome() {
@@ -4550,8 +4561,10 @@ function paintWelcome() {
       ${steps.includes('past') ? row(wz.past !== 'leave', wz.past === 'folder' ? 'Organize by folder: the list opens next, nothing is applied yet' : wz.past === 'claude' ? 'Organize with Claude: the window opens next, nothing is applied yet' : 'Past sessions stay without projects', 'Home → Projects → Organize') : ''}
       ${row(memFinal, memFinal ? 'Shared memory on' : 'Shared memory off', 'Settings → General')}
       ${lr ? row(laterFinal, laterFinal ? 'Later list on' : 'Later list off', 'Settings → General') : ''}</div>
-      <div class="wz-safe calm">${icon('gear', 'sm')}<div><b>Change these later</b><span>Everything here is in Settings, and the Guide can show this welcome again.</span></div></div>
-      ${tm.reason === 'no_token' ? '' : `<p class="wz-tiny">To improve the product, we receive simple anonymous usage numbers, like which pages are used and how often. Your sessions, messages and files are never sent. You can turn this off any time in Settings → Privacy &amp; security.${TELEMETRY_OFF[tm.reason] ? ` <b>Right now:</b> ${TELEMETRY_OFF[tm.reason]}` : ''}</p>`}`;
+      ${tmChoosable(tm) ? `<div class="wz-opt wz-tm"><div class="wz-opt-h"><span class="hm-ico" style="--c:#6366f1">${icon('gauge', 'sm')}</span><span class="wz-tx"><b>Help improve AI Office</b><small>Anonymous counts, like which pages are used. Never your sessions, messages or files.</small></span><button type="button" class="wz-tg ${wz.tm ? 'on' : ''}" data-wztg="tm" role="switch" aria-checked="${wz.tm}" aria-label="Share anonymous usage stats"></button></div>
+        <details><summary>What would be sent</summary><div class="wz-chg">${TELEMETRY_SENT.map((x) => `<span>• ${esc(x)}</span>`).join('')}<span>Never sent: ${esc(TELEMETRY_NEVER.join('; '))}</span><span>Change it any time in Settings → Privacy &amp; security</span></div></details></div>`
+        : TELEMETRY_OFF[tm.reason] && tm.reason !== 'no_token' ? `<p class="wz-tiny">Anonymous usage stats: ${TELEMETRY_OFF[tm.reason]}</p>` : ''}
+      <div class="wz-safe calm">${icon('gear', 'sm')}<div><b>Change these later</b><span>Everything here is in Settings, and the Guide can show this welcome again.</span></div></div>`;
   }
   openSheet(`<div class="wz" id="wz-sheet"><div class="wz-head"><span class="wz-of">Welcome to AI Office · ${wz.i + 1} of ${steps.length}</span><h2>${h}</h2><p>${p}</p></div>
     <div class="wz-steps">${steps.map((x, i) => `<button type="button" class="${i === wz.i ? 'on' : i < wz.i ? 'done' : ''}" ${i < wz.i ? `data-wzgo="${i}"` : 'disabled'}><i>${i < wz.i ? icon('check', 'sm') : i + 1}</i><span>${WZ_NAMES[x]}</span></button>`).join('')}</div>
@@ -4563,10 +4576,14 @@ async function wzNext() {
   const steps = wzSteps(), k = steps[wz.i];
   if (k === 'folder' && wz.wd && wz.wd !== workDir()) await saveWorkDir(wz.wd);
   if (wz.i < steps.length - 1) { wz.i++; paintWelcome(); return; }
-  // Start: ayarları uygula, pencereyi kapat, seçildiyse Organize
+  // Start: apply settings, close the window, Organize if chosen
   wz.open = false;
-  api('/api/settings', { method: 'PATCH', body: { welcomed: true } }).catch(() => {});
-  if (state.data?.settings) state.data.settings.welcomed = true;
+  const tmAnswer = tmChoosable(state.data?.settings?.telemetry) ? { telemetry: wz.tm } : {};
+  api('/api/settings', { method: 'PATCH', body: { welcomed: true, ...tmAnswer } }).then((st) => { if (state.data) state.data.settings = st; }).catch(() => {});
+  if (state.data?.settings) {
+    state.data.settings.welcomed = true;
+    if ('telemetry' in tmAnswer) state.data.settings.telemetry = { ...state.data.settings.telemetry, on: wz.tm, asked: true }; // so Home does not ask again before the reply lands
+  }
   closeSheet();
   if (wz.later && laterRuleState() === 'off') {
     try { await api('/api/later/rule', { method: 'POST', body: { on: true, tools: laterTools().map((t) => t.tool) } }); loadLater(true); }
@@ -4581,11 +4598,11 @@ async function wzNext() {
       if (bad.length) toast(`Shared memory: ${bad.map((x) => x.label).join(', ')} could not be set up (${bad[0].error}). Try again in Memory.`, false);
     } catch (e) { toast(`Shared memory: ${e.message}`, false); }
   }
-  if (state.route === 'home') render(); else go('home'); // Start her zaman Home'a götürür
+  if (state.route === 'home') render(); else go('home'); // Start always goes to Home
   if (wzSteps().includes('past') && wz.past !== 'leave') { openOrganize(wz.past); return; }
   setTimeout(() => $('#hn-text')?.focus(), 50);
 }
-/** Sayfa sayacı: sayfa değişince bir "açıldı", sayfa açık ve görünürken dakikada bir "dakika" (gömülü bölmeler sayılmaz) */
+/** Page counter: one "opened" on page change, one "minute" per minute while the page is open and visible (embedded panes don't count) */
 let usagePage = null;
 function noteUsage(minute = false) {
   if (EMBED || !state.token || !state.data?.settings?.telemetry?.active) return;
@@ -4596,8 +4613,8 @@ function noteUsage(minute = false) {
 }
 setInterval(() => { if (!document.hidden) noteUsage(true); }, 60_000);
 
-// ---------- Cihazlar: telefon, tablet ya da başka bilgisayar bağlama (Settings → Devices); ana giriş anahtarı da çalışmaya devam eder ----------
-const DEVICE_ACTIVE = 3 * 60 * 1000; // son görülme en çok dakikada bir yazılıyor; açık uygulama 30 sn'de bir istek atar
+// ---------- Devices: connecting a phone, tablet or another computer (Settings → Devices); the main sign-in key keeps working too ----------
+const DEVICE_ACTIVE = 3 * 60 * 1000; // last seen is written at most once a minute; an open app sends a request every 30 s
 function devicesSec() {
   const dv = state.devices;
   const rows = !dv ? '<div class="st-row"><div class="loading">Loading…</div></div>'
@@ -4616,14 +4633,14 @@ function devicesSec() {
     <div class="st-foot"><span>This Mac signs in by itself; browsers signed in with the key from <code>~/.ai-office/token</code> are not listed. A device not used for 30 days is signed out.</span></div>
   </section>`;
 }
-/** Cihazı kim ekledi: 'mac', 'key' ya da ekleyen cihazın adı (eski kayıtlarda boş) */
+/** Who added the device: 'mac', 'key' or the adding device's name (empty in old records) */
 const addedBy = (by) => (!by ? '' : by === 'mac' ? ' from this Mac' : by === 'key' ? ' with the sign-in key' : ` from ${esc(by)}`);
 async function loadDevices() {
   try { state.devices = await api('/api/devices'); } catch { return; }
   const el = $('#dev-sec');
   if (el) el.outerHTML = devicesSec();
 }
-// Ana anahtar Settings → Privacy & security'de: gizli durur, Show / Copy ile. Bağlı cihazda gösterilmez (sunucu da vermez, GET /api/token → 403).
+// The main key is in Settings → Privacy & security: hidden, with Show / Copy. Not shown on a connected device (the server won't give it either, GET /api/token → 403).
 function signInKeyHTML() {
   const k = state.keyInfo;
   const ph = `<div class="st-ph"><div><b>Sign-in key</b><small>For browsers that are not on this Mac and not connected with a code. This Mac opens without it.</small></div></div>`;
@@ -4643,19 +4660,19 @@ let keyHide = null;
 function showKey(on) {
   state.keyShown = on; render();
   clearTimeout(keyHide);
-  if (on) keyHide = setTimeout(() => { state.keyShown = false; if (state.route === 'connections') render(); }, 30_000); // açık kalmasın
+  if (on) keyHide = setTimeout(() => { state.keyShown = false; if (state.route === 'connections') render(); }, 30_000); // don't leave it shown
 }
 async function copyKey() {
   const t = state.keyInfo?.token; if (!t) return;
   try { await navigator.clipboard.writeText(t); toast('Sign-in key copied'); }
-  catch { // http://<mac-adı> güvenli bağlam sayılmaz, pano yok: göster ve seç
+  catch { // http://<mac-name> is not a secure context, no clipboard: show and select
     showKey(true);
     const el = $('#key-val'); const r = document.createRange(); r.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
     toast('Selected; copy it now');
   }
 }
 
-// Giriş anahtarını değiştirme: onay penceresinde (eskiden düğme iki tıklamalıydı; uzayan yazı düğmeyi imlecin altından kaydırıyordu)
+// Changing the sign-in key: in a confirmation window (the button used to need two clicks; the growing label shifted it from under the cursor)
 async function sheetRotateKey() {
   const head = sheetHead('Change the sign-in key?');
   openSheet(`${head}<div class="sheet-body"><p class="muted">Loading…</p></div>`);
@@ -4681,7 +4698,7 @@ async function rotateKey() {
   }
 }
 
-/** Tailscale kapalı (ya da kurulu değil): telefon bu Mac'e ancak Tailscale ile ulaşır; açınca Try again */
+/** Tailscale off (or not installed): the phone can reach this Mac only via Tailscale; Try again after turning it on */
 function sheetTailscaleOff(installed) {
   openSheet(`${sheetHead('Turn on Tailscale first')}<div class="sheet-body ts-off">
       <div class="ts-off-note">${icon('alert', 'sm')}<span>Tailscale is ${installed ? 'off' : 'not installed'} on this Mac. Your phone reaches AI Office only through Tailscale, so a code would not work yet.</span></div>
@@ -4699,13 +4716,13 @@ async function sheetPair() {
   const run = ++pairRun;
   const head = sheetHead('Connect a device', 'A phone, tablet or another computer. It needs Tailscale on, in the same tailnet.');
   openSheet(`${head}<div class="sheet-body"><p class="muted">Making a code…</p></div>`);
-  // Önce Tailscale açık mı (sunucu o an bakar): kapalıysa kod yerine nasıl açılacağı
+  // First check whether Tailscale is on (the server checks right then): if off, show how to turn it on instead of a code
   const dv = await api('/api/devices').catch(() => null);
   if (run !== pairRun || !$('#sheet-root .sheet')) return;
   if (dv) { state.devices = dv; if (!dv.tailscale) { sheetTailscaleOff(dv.tailscale_app); return; } }
   let p;
   try { p = await api('/api/devices/pair', { method: 'POST' }); } catch (e) { p = { error: e.message }; }
-  if (run !== pairRun || !$('#sheet-root .sheet')) return; // bu arada kapatıldı ya da yeniden açıldı
+  if (run !== pairRun || !$('#sheet-root .sheet')) return; // turned off or back on in the meantime
   if (/Tailscale is off/.test(p.error || '')) { sheetTailscaleOff(dv?.tailscale_app ?? true); return; }
   if (p.error) { openSheet(`${head}<div class="sheet-body"><p>${esc(p.error)}</p></div><div class="sheet-foot"><button class="btn" type="button" data-close>Close</button></div>`); return; }
   const code = `${p.code.slice(0, 4)}-${p.code.slice(4)}`;
@@ -4719,7 +4736,7 @@ async function sheetPair() {
         <button class="btn sm" type="button" data-act="copy-pair-link">${icon('copy', 'sm')}Copy link</button></details>
     </div>
     <div class="sheet-foot" id="pair-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`);
-  // Pencere açık kaldıkça: geri sayım ve kod kullanıldı mı (pencere kapanınca durur)
+  // While the window stays open: countdown and whether the code was used (stops when the window closes)
   const tick = async () => {
     if (run !== pairRun || !$('#pair-left')) return;
     const s = await api(`/api/devices/pair/${encodeURIComponent(p.code)}`).catch(() => null);
@@ -4753,8 +4770,8 @@ async function saveWorkDir(value) {
   } catch (e) { toast(e.message, false); }
 }
 
-// ---------- Guide: her ekran tek kart, en çok üç satır ----------
-// ---------- Guide (2026-11-30): canlı başlangıç adımları, "How do I…?" (Show me ile ilgili ekrana), çizimli ekran kartları, What's new, kısayollar; arama hepsini süzer ----------
+// ---------- Guide: one card per screen, at most three lines ----------
+// ---------- Guide: live getting-started steps, "How do I…?" (Show me jumps to the screen), illustrated screen cards, What's new, shortcuts; search filters all ----------
 const GUIDE_HOW = [
   { q: 'Start something without opening a window', a: 'Type the task in the box on <b>Home</b>, pick the model and folder, press <kbd>⌘</kbd><kbd>↵</kbd>.', go: 'home', k: 'new task home start composer' },
   { q: 'Approve or answer from my phone', a: 'Connect your phone once (<b>Settings → Devices → Connect a device</b>). <b>Home</b> and <b>Workspace → Sessions</b> show Allow / Deny on every session that needs you.', act: 'device-pair', btn: 'Connect a device', k: 'phone mobile approve allow deny tailscale qr' },
@@ -4796,7 +4813,7 @@ const GUIDE_NEW = [
   ['Home', 'Start a task right from Home; see what changed since you left.'],
 ];
 const GUIDE_KEYS = [[['⌘', 'K'], 'Search sessions'], [['T'], 'Add a to-do'], [['N'], 'Next session that needs you'], [['/'], 'Search the board'], [['⌘', '↵'], 'Start or send'], [['Esc'], 'Close']];
-/** Ekranın küçük şematik çizimi (sadece kutular; renkler temadan) */
+/** Small schematic drawing of a screen (boxes only; colors from the theme) */
 function guideArt(k) {
   const b = (x, y, w, h, c = '') => `<i class="ga-b ${c}" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%"></i>`;
   const arts = {
@@ -4813,7 +4830,7 @@ function guideArt(k) {
   };
   return `<div class="ga">${arts[k] || ''}</div>`;
 }
-/** Başlangıç adımları: durum canlı (hesap, ilk oturum, Shared memory, telefon) */
+/** Getting-started steps: live status (account, first session, Shared memory, phone) */
 function guideSteps() {
   if (!state.memSearch && !memSearchLoading) { memSearchLoading = true; loadMemSearch().finally(() => { memSearchLoading = false; if (state.route === 'guide') paintGuide(); }); }
   if (!state.devices) loadDevices().then(() => { if (state.route === 'guide') paintGuide(); });
@@ -4859,8 +4876,8 @@ function viewGuide() {
   </div>`;
 }
 
-// ---------- Artifacts (server: /api/artifacts, artifacts.js): claude.ai'de yayınlananlar, Preview'ın sakladığı yerel sayfalar ve
-// içe aktarılan claude.ai sohbetlerindekiler (bağlantı sohbete gider, önizleme dışa aktarımdaki son içerik); model yok ----------
+// ---------- Artifacts (server: /api/artifacts, artifacts.js): those published on claude.ai, local pages saved by Preview and
+// those in imported claude.ai chats (link goes to the chat, preview is the latest content in the export); no model ----------
 state.artQ = ''; state.artProj = '';
 let artLoading = false;
 async function loadArtifacts(force = false) {
@@ -4917,7 +4934,7 @@ function viewArtifacts() {
     <span class="wr-acts"><a class="btn ghost sm" href="https://claude.ai/artifacts" target="_blank" rel="noopener" data-tip="Everything you made in claude.ai">${icon('ext', 'sm')}<span class="hide-mobile">claude.ai artifacts</span></a><button class="btn ghost sm" type="button" data-act="art-refresh">${icon('refresh', 'sm')}Refresh</button><input hidden type="file" id="art-upload" accept=".json,application/json"></span></header>
     <div class="art-page" id="art-body">${artBodyHTML()}</div></div>`;
 }
-/** Proje sayfasının yan panelinde: o projenin son artifact'leri */
+/** In the project page's side panel: that project's latest artifacts */
 function artBox(pid) {
   if (!state.artifacts) loadArtifacts();
   const items = (state.artifacts?.items || []).filter((a) => a.session?.project === pid);
@@ -4927,7 +4944,7 @@ function artBox(pid) {
   return `<section class="panel panel-pad proj-box wr-ps" id="wr-artbox"><div class="section-title"><h2>Artifacts</h2>${items.length ? `<span class="dim">${items.length}</span>` : ''}<span class="spacer"></span><button class="linkish" type="button" data-artall="${esc(pid)}">All ›</button></div>
     ${body}</section>`;
 }
-/** Önizlemedeki artifact'in indirilecek hali (son açılan; Download düğmesi) */
+/** Downloadable version of the artifact in the preview (last opened; Download button) */
 const ART_EXT = { 'text/html': 'html', 'image/svg+xml': 'svg', 'text/markdown': 'md', 'application/vnd.ant.react': 'jsx', 'application/vnd.ant.mermaid': 'mmd', 'application/vnd.ant.code': 'txt' };
 const artFileName = (title, ext) => { const n = String(title || 'artifact').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 100) || 'artifact'; return n.toLowerCase().endsWith(`.${ext}`) ? n : `${n}.${ext}`; };
 document.addEventListener('click', (e) => {
@@ -4935,10 +4952,10 @@ document.addEventListener('click', (e) => {
   if (!state.artDl) { toast('Still loading…', false); return; }
   saveFile(state.artDl.name, state.artDl.content, state.artDl.type);
 });
-/** Yerel sayfanın önizlemesi: kayıtlı son sürüm, yalıtılmış çerçevede (Preview paneliyle aynı) */
+/** Local page preview: the last saved version, in a sandboxed frame (same as the Preview panel) */
 async function artPreview(sid, vid, title) {
   state.artDl = null;
-  if (state.route === 'project' && state.projTab === 'art' && !matchMedia('(max-width: 860px)').matches) { // proje sekmesinde: sağda panel
+  if (state.route === 'project' && state.projTab === 'art' && !matchMedia('(max-width: 860px)').matches) { // on the project tab: panel on the right
     state.pjArtPv = { sid, vid, title };
     const el = $('#wr-pj-side'); if (el) el.innerHTML = wrProjSide(state.projectId);
     try {
@@ -4964,7 +4981,7 @@ async function artPreview(sid, vid, title) {
   } catch (e) { const box = $('.art-pv'); if (box) box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
 }
 
-/** claude.ai sohbetindeki artifact: dışa aktarımdaki son içerik. HTML/SVG yalıtılmış çerçevede, Markdown metin, diğerleri (React, Mermaid, kod) kod olarak. */
+/** Artifact in a claude.ai chat: the latest content in the export. HTML/SVG in a sandboxed frame, Markdown as text, others (React, Mermaid, code) as code. */
 async function artChatPreview(key) {
   state.artDl = null;
   const a = (state.artifacts?.items || []).find((x) => x.key === key);
@@ -4981,12 +4998,12 @@ async function artChatPreview(key) {
   } catch (e) { const box = $('.art-pv'); if (box) box.innerHTML = `<p class="dim" style="padding:14px">${esc(e.message)}</p>`; }
 }
 
-// ---------- Pencereler ----------
+// ---------- Dialogs ----------
 function openSheet(inner, { wide = false } = {}) {
   const root = $('#sheet-root');
   const open = root.querySelector('.sheet');
   if (open) {
-    // Pencere zaten açık: sadece içini değiştir (animasyon yeniden oynamasın, kaydırma yeri korunsun)
+    // Window already open: only replace its content (so the animation doesn't replay and the scroll position is kept)
     const body = open.querySelector('.sheet-body');
     const y = body ? body.scrollTop : 0;
     const focusId = document.activeElement?.id;
@@ -5000,13 +5017,13 @@ function openSheet(inner, { wide = false } = {}) {
   const f = root.querySelector('textarea, input:not([type=checkbox]):not([type=radio]), select');
   if (f && matchMedia('(min-width: 861px)').matches) f.focus();
 }
-const closeSheet = () => { const wasWz = !!$('#wz-sheet'); $('#sheet-root').innerHTML = ''; if (wz.open && !wasWz) setTimeout(paintWelcome, 0); }; // hoş geldin açıkken başka pencere (hesap ekleme) kapanınca sihirbaz kaldığı adımdan döner
+const closeSheet = () => { const wasWz = !!$('#wz-sheet'); $('#sheet-root').innerHTML = ''; if (wz.open && !wasWz) setTimeout(paintWelcome, 0); }; // while the welcome is open, when another window (add account) closes, the wizard returns to its step
 const sheetHead = (title, sub) => `<div class="sheet-head"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><button class="btn icon sm ghost" type="button" data-close aria-label="Close">${icon('x', 'sm')}</button></div>`;
 
-// Yeni oturum
-const draft = { accts: [], mode: 'agent', cwd: '', claudePerm: 'acceptEdits', codexSandbox: 'workspace-write', geminiMode: 'autoEdit', kimiMode: 'default', // yeni oturum varsayılanı: düzenlemeler sormadan (Kimi'de karşılığı yok)
+// New session
+const draft = { accts: [], mode: 'agent', cwd: '', claudePerm: 'acceptEdits', codexSandbox: 'workspace-write', geminiMode: 'autoEdit', kimiMode: 'default', // new session default: edits without asking (no equivalent in Kimi)
   text: store.get('aio-new-text') || '', title: '', project: '', skill: '', skillCall: '', models: { claude: '', openai: '', gemini: '', kimi: '' } };
-/** Klasör önerileri: önce seçili projenin oturumları, sonra son oturumlar, sonra bilinen klasörler (geçici klasörler hariç). */
+/** Folder suggestions: first the selected project's sessions, then recent sessions, then known folders (excluding temp folders). */
 function recentFolders(projectId) {
   const ss = (state.data?.sessions || []).filter((s) => s.cwd && s.mode === 'agent' && !s.archived).sort((a, b) => b.updated_at - a.updated_at);
   const seen = new Set();
@@ -5019,8 +5036,8 @@ function recentFolders(projectId) {
 }
 
 /**
- * Seçilen klasör projenin ana klasörü değilse uyarı (engellemez): Claude her klasör için ayrı hafıza tutar,
- * projenin hafızası ana klasörde toplanır.
+ * Warning if the chosen folder is not the project's main folder (doesn't block): Claude keeps separate memory per folder,
+ * and the project's memory is collected in the main folder.
  */
 function cwdWarn() {
   const p = project(draft.project);
@@ -5031,16 +5048,16 @@ function cwdWarn() {
   const known = inside(main) || (p.places || []).some((x) => inside(x.path));
   return `${icon('alert', 'sm')}<span>${known ? `Claude keeps a separate memory for each folder. ${esc(p.name)}’s main folder is <code>${esc(home(main))}</code>.` : `Outside ${esc(p.name)}’s folders. Its memory and notes are in <code>${esc(home(main))}</code>.`}</span>`;
 }
-/** Telefonda klasör yazı alanı yerine küçük düğme (alan iPhone'da 16px olmak zorunda, çok yer kaplıyordu): ad + üst klasör, dokununca klasör seçici */
+/** On phone a small button instead of the folder text field (the field must be 16px on iPhone and took a lot of space): name + parent folder, tap opens the folder picker */
 const nsCwdPill = (c) => { const parent = c && c !== '~' ? c.replace(/\/[^/]+\/?$/, '') : ''; return `${icon('folder', 'sm')}<b>${esc(!c ? 'Choose a folder' : c === '~' ? 'Home (~)' : base(c) || c)}</b>${parent ? `<small>${esc(parent)}</small>` : ''}${icon('down', 'sm')}`; };
 const paintNsCwdPill = () => { const el = $('#new-cwd-pill'); if (el) el.innerHTML = nsCwdPill(draft.cwd); };
 const paintCwdWarn = () => { const el = $('#new-cwd-warn'); if (el) el.innerHTML = cwdWarn(); };
 const paintNsSum = () => { const el = $('#new-sum'); if (el) el.innerHTML = nsSummary(); };
 /**
- * Projenin hafıza durumu (önbellekten; en fazla dakikada bir tazelenir, aynı anda tek istek). Gelince onLoad çağrılır.
- * Sadece dosya tarihleri okunur, model yok.
+ * Project memory status (cached; refreshed at most once a minute, one request at a time). onLoad is called when it arrives.
+ * Only file dates are read, no model.
  */
-const projMemWaiting = new Map(); // proje -> istek bitince çağrılacaklar (aynı anda tek istek)
+const projMemWaiting = new Map(); // project -> callbacks to run when the request finishes (one request at a time)
 function projMemFor(pid, onLoad) {
   const m = state.projMem?.[pid];
   if (m && Date.now() - (m.at || 0) <= 60_000) return m;
@@ -5051,7 +5068,7 @@ function projMemFor(pid, onLoad) {
     .catch(() => {}).finally(() => { const fns = projMemWaiting.get(pid) || []; projMemWaiting.delete(pid); fns.forEach((fn) => fn()); });
   return m;
 }
-/** Son birleştirmeden beri projenin diğer klasörlerinde değişen notlar varsa öneri */
+/** Suggestion if notes in the project's other folders changed since the last merge */
 function memDueHtml(pid, label) {
   const m = state.projMem?.[pid];
   if (!m?.main || !m.new_since) return '';
@@ -5063,12 +5080,12 @@ function newMemNote() {
   projMemFor(pid, () => { const el = $('#new-memnote'); if (el && draft.project === pid) el.innerHTML = newMemNote(); });
   return memDueHtml(pid, ' first');
 }
-/** New session → Skill: o aracın açık skill'leri (genel + seçili projenin); proje skill'leri önde */
+/** New session → Skill: that tool's enabled skills (global + the selected project's); project skills first */
 function nsSkills(prov) {
   const ok = (state.skills || []).filter((it) => it.avail?.[prov] && (it.scope === 'general' || it.scope === draft.project)).sort((a, b) => a.name.localeCompare(b.name));
   return [ok.filter((it) => it.scope !== 'general'), ok.filter((it) => it.scope === 'general')];
 }
-/** Seçili skill'in çağrısı mesajın başında (Claude "/ad", Codex "$ad"…): araç, proje ya da skill değişince eskisi çıkar, yenisi girer */
+/** The selected skill's invocation at the start of the message (Claude "/name", Codex "$name"…): when tool, project or skill changes, the old one is removed and the new one inserted */
 function nsSyncSkill(prov) {
   const it = draft.skill ? state.skills?.find((x) => x.id === draft.skill) : null;
   const call = it && draft.mode === 'agent' && !draft.compare && it.avail?.[prov] && (it.scope === 'general' || it.scope === draft.project) ? it.avail[prov].call.trim() : '';
@@ -5082,15 +5099,15 @@ function nsSyncSkill(prov) {
 async function sheetNew() {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
   if (!state.skills) await loadSkills().catch(() => {});
-  // Tek hesap: aynı görevi birden çok modele birden göndermek yok
+  // Single account: no sending the same task to several models at once
   if (draft.accts.length !== 1 || !accounts.some((a) => a.id === draft.accts[0])) draft.accts = accounts[0] ? [accounts[0].id] : [];
   const provs = new Set(draft.accts.map((id) => acct(id)?.provider));
   const folders = state.folders || (state.folders = await api('/api/folders').catch(() => []));
-  // Klasör: elle değiştirilmediyse önerilen klasör (projenin klasörü, varsayılan klasör + proje adı ya da son oturum klasörü)
+  // Folder: if not changed by hand, the suggested folder (project folder, default folder + project name, or last session's folder)
   const sug = suggestedFolder(draft.project);
   if (!draft.cwdTouched) draft.cwd = home(sug.path);
   const recent = [...new Set([sug.path, ...recentFolders(draft.project)].filter(Boolean))];
-  // Her sağlayıcı için seçili ilk hesabın model listesi (önbellekli)
+  // Model list of the first selected account for each provider (cached)
   const models = {};
   for (const p of provs) {
     const first = draft.accts.find((id) => acct(id)?.provider === p);
@@ -5104,7 +5121,7 @@ async function sheetNew() {
   const [pjSkills, genSkills] = p && agent && !draft.compare ? nsSkills(p) : [[], []];
   const skillSel = pjSkills.length || genSkills.length ? `<label class="ns-sel" title="Start with a skill: its call goes at the start of the message"><small>Skill</small><span class="pill-text"></span><select id="new-skill" aria-label="Skill"><option value="">No skill</option>${[[project(draft.project)?.name, pjSkills], ['General', genSkills]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((it) => `<option value="${it.id}" ${draft.skill === it.id ? 'selected' : ''}>${esc(it.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>` : '';
   const nSel = 1 + (perm && !draft.compare ? 1 : 0) + (skillSel ? 1 : 0);
-  // Sıra: kim · mesaj · proje (skill, izin) · klasör; proje seçilince klasör ona göre önerilir
+  // Order: who · message · project (skill, permission) · folder; choosing a project suggests a folder for it
   openSheet(`${sheetHead('New session')}
     <form class="sheet-body ns-body" id="new-form">
       <div class="ns-who">
@@ -5139,16 +5156,16 @@ async function sheetNew() {
     <div class="sheet-foot ns-foot"><span class="ns-sum" id="new-sum">${nsSummary()}</span><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="submit" form="new-form" id="new-go">${icon('play', 'sm')}Start</button></div>`);
   syncPills($('#sheet-root'));
 }
-/** İzin seçici: sağlayıcıya göre etiket, alan ve seçenekler (sohbette yok) */
+/** Permission picker: label, field and options per provider (not in chat) */
 const NS_PERM = {
   claude: { id: 'new-perm', key: 'claudePerm', label: 'Permissions', hint: 'What Claude Code may do without asking', opts: () => CLAUDE_MODES },
   openai: { id: 'new-sandbox', key: 'codexSandbox', label: 'Sandbox', hint: 'Codex sandbox. Codex asks for approval when it needs to go beyond it.', opts: () => CODEX_SANDBOX },
   gemini: { id: 'new-gmode', key: 'geminiMode', label: 'Permissions', hint: 'What Gemini CLI may do without asking', opts: () => GEMINI_MODES },
   kimi: { id: 'new-kmode', key: 'kimiMode', label: 'Permissions', hint: 'What Kimi Code may do without asking', opts: () => KIMI_MODES },
 };
-/** Hesap adı, sağlayıcı adıyla aynı değilse */
+/** Account name, if different from the provider name */
 const nsAcctSub = (a) => (a.label && a.label !== PROVIDERS[a.provider]?.name && a.label !== `${PROVIDERS[a.provider]?.name} API` ? a.label : '');
-/** Hesap menüsü: abonelikler ve API anahtarları ayrı, yanında 5 saatlik limit ya da bugünkü harcama */
+/** Account menu: subscriptions and API keys separate, each with its 5-hour limit or today's spend */
 function nsAcctMenu(accounts) {
   const item = (a) => {
     const r = ovLimitRows(a)[0];
@@ -5161,7 +5178,7 @@ function nsAcctMenu(accounts) {
   const subs = accounts.filter((a) => a.auth !== 'api'), keys = accounts.filter((a) => a.auth === 'api');
   return `${subs.length ? `<div class="ns-mg">Subscriptions</div>${subs.map(item).join('')}` : ''}${keys.length ? `<div class="ns-mg">API keys</div>${keys.map(item).join('')}` : ''}`;
 }
-/** Alt satırdaki özet: ne başlayacak */
+/** Summary on the bottom row: what will start */
 function nsSummary() {
   if (draft.compare) return cmpSummary();
   const a = acct(draft.accts[0]);
@@ -5204,9 +5221,9 @@ async function startNew() {
   else { go('office'); toast(`${created.length} sessions started`); }
 }
 
-// New version / Copy: oturum sayfasından (ya da bölmeden) state.current, War Room penceresinin başlığından açık oturum (`pop`).
-// New version: devir notlu yeni oturum, eski oturum önceki sürüm olur (moved_to). Copy: devir notlu ayrı oturum, eski oturum olduğu gibi kalır.
-// İlk seçenek "aynı modelle": token eşiğini beklemeden de istenince yapılır (kullanıcı isteği; eskiden sadece #heavy-bar'dan).
+// New version / Copy: from the session page (or pane) state.current; from the War Room window's header the open session (`pop`).
+// New version: new session with a handoff note, the old one becomes the previous version (moved_to). Copy: separate session with a handoff note, the old one stays as is.
+// First option "same model": can also be done on request without waiting for the token threshold (previously only from #heavy-bar).
 const FRESH = '__fresh';
 const transfer = { sid: null, pop: false, to: null, mode: null, copy: false, history: true, carry: true, info: null };
 const transferSession = () => (transfer.pop ? gridSession(transfer.sid) : state.current);
@@ -5222,9 +5239,9 @@ function sheetTransfer() {
   const fresh = transfer.to === FRESH, copy = transfer.copy;
   transfer.mode = transfer.mode || s.mode;
   const t = fresh ? acct(s.account_id) : acct(transfer.to);
-  // Aynı sağlayıcıda hesap değiştirmek yeni oturum açmaz: sadece New version'da; Copy her zaman yeni oturum
+  // Switching accounts within the same provider doesn't open a new session: only in New version; Copy always opens a new session
   const sameProvider = !copy && !fresh && t && t.provider === s.provider;
-  // Yeni modelin bu klasörde göremediği notlar (sadece okunur, devir notuna eklenir): bir kez yüklenir, gelince pencere yeniden çizilir
+  // Notes the new model can't see in this folder (read-only, added to the handoff note): loaded once, the window is redrawn when they arrive
   if (transfer.info?.sid !== s.id) {
     transfer.info = { sid: s.id, loading: true };
     api(`/api/sessions/${s.id}/carry`).then((r) => { transfer.info = { sid: s.id, ...r }; if ($('[data-act="do-transfer"]') && transfer.sid === s.id) sheetTransfer(); }).catch(() => { transfer.info = { sid: s.id }; });
@@ -5251,7 +5268,7 @@ function sheetTransfer() {
     </div>
     <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="do-transfer">${icon(copy ? 'copy' : 'transfer', 'sm')}${copy ? 'Create copy' : sameProvider ? 'Switch account' : 'Start new version'}</button></div>`);
 }
-/** Taşırken getirilebilecek klasör notları: Claude'dan başkasına Claude'un hafızası, başkasından Claude'a AGENTS.md (yoksa null) */
+/** Folder notes that can be brought along when moving: Claude's memory when moving from Claude to another tool, AGENTS.md when moving to Claude (null if none) */
 function carryOption(s, t, mode) {
   const i = transfer.info;
   if (!t || mode !== 'agent' || s.mode !== 'agent' || i?.sid !== s.id) return null;
@@ -5280,14 +5297,14 @@ async function doTransfer() {
     }
   } catch (e) { toast(e.message, false); }
 }
-/** Taşımadan sonra: War Room penceresinde yeni (ya da hesabı değişen) oturum aynı pencerede açılır; bölmedeysek pencereye haber verilir */
+/** After moving: in the War Room window the new (or re-accounted) session opens in the same window; if we're in a pane, the window is notified */
 async function afterMove(id, msg) {
   closeSheet();
   if (transfer.pop) { await refresh(); if (state.wrOpen) wrOpenSession(id); toast(msg); return; }
   if (EMBED) parent.postMessage({ type: 'pane-moved', id }, location.origin);
   await refresh(); go('session', { session: id }); toast(msg);
 }
-// Proje hafızasını ana klasörde birleştirme: AI Office görünür bir oturum açar, dosyaları model yazar (kaynaklar sadece okunur)
+// Merging project memory into the main folder: AI Office opens a visible session, the model writes the files (sources are read-only)
 let syncFlow = { pid: null, claude: true, codex: true, account: null };
 function sheetSync(pid) {
   const p = project(pid); if (!p) return;
@@ -5297,7 +5314,7 @@ function sheetSync(pid) {
     api(`/api/projects/${pid}/memory`).then((r) => { state.projMem = { ...(state.projMem || {}), [pid]: { ...r, at: Date.now() } }; if ($('[data-act="sync-go"]') && syncFlow.pid === pid) sheetSync(pid); }).catch((e) => toast(e.message, false));
     if (!m) { openSheet(`${sheetHead('Merge project memory', esc(p.name))}<div class="sheet-body"><div class="dim">Loading…</div></div>`); return; }
   }
-  // Claude'un hafızasını sadece Claude yazabilir; yalnız ChatGPT seçiliyse Codex hesapları da seçilebilir
+  // Only Claude can write Claude's memory; if only ChatGPT is selected, Codex accounts can be chosen too
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && (a.provider === 'claude' || (!syncFlow.claude && a.provider === 'openai')));
   if (!accounts.some((a) => a.id === syncFlow.account)) { syncFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; syncFlow.model = null; }
   const src = m.folders.filter((f) => f.claude.length || f.instr.length).map((f) => `<li><code>${esc(home(f.dir))}</code>${f.main ? ' <span class="mem-main">main</span>' : ''}<small>${[f.claude.length ? `Claude’s memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}` : '', ...f.instr.map((x) => x.name)].filter(Boolean).join(' · ')}${f.home ? ' · home folder: only what concerns this project' : f.shared ? ' · mostly other work: only what concerns this project' : ''}</small></li>`).join('');
@@ -5318,13 +5335,13 @@ function sheetSync(pid) {
     </div>
     <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="sync-go" ${ready ? '' : 'disabled'}>${icon('refresh', 'sm')}Start merge</button></div>`);
 }
-/** Hafıza işleri (birleştirme, genel kurallar) not okuyup ayıklamak: varsayılan hafif model (Claude: Sonnet, ChatGPT: listedeki hızlı/ucuz model) */
+/** Memory jobs (merging, shared rules) read and sift notes: default light model (Claude: Sonnet, ChatGPT: the fast/cheap model in the list) */
 function lightModel(accountId) {
   const list = state.models?.[accountId]?.list || [];
   const pick = acct(accountId)?.provider === 'claude' ? list.find((x) => x.value === 'sonnet') : list.find((x) => /luna|mini/i.test(x.value));
   return pick?.value || '';
 }
-/** Pencerelerdeki model seçici; liste yüklenmediyse yükleyip pencereyi yeniden çizer */
+/** Model picker in windows; if the list isn't loaded, load it and redraw the window */
 function memModelField(flow, id, redraw, hint = 'Reading and merging notes is light work; a smaller model uses less of your limits.') {
   const m = state.models?.[flow.account];
   if (!m) { getModels(flow.account).then(() => { if (flow.model == null) flow.model = lightModel(flow.account); redraw(); }); return ''; }
@@ -5332,25 +5349,25 @@ function memModelField(flow, id, redraw, hint = 'Reading and merging notes is li
   return `<label class="field">Model<select class="input" id="${id}">${modelOptions(m, flow.model)}</select>${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
 }
 /**
- * Ask (Ask memory): hafızaya soru. Oturum açılmaz, dosya yazılmaz; cevap pencerede akar. Shared memory açıksa notlar ve geçmiş konuşmalar aranır
- * (durum satırı ve kaynaklar gelir), kapalıysa kapsamın notlarının tamamı okunur (server: /api/memory/ask).
- * Sorular ve cevaplar pencere kapanınca da (aynı kapsamda) durur; kapsam değişince temizlenir.
+ * Ask (Ask memory): a question to memory. No session is opened, no file is written; the answer streams in the window. With Shared memory on, notes and past conversations are searched
+ * (status line and sources appear); with it off, all notes in scope are read (server: /api/memory/ask).
+ * Questions and answers persist after the window closes (same scope); cleared when the scope changes.
  */
 let askFlow = { scope: null, account: null, model: null, q: '', log: [], tab: 'ask' };
-/** Kapsamlar: All, General, notu olan projeler (Memory özeti yüklenmediyse bütün projeler) */
+/** Scopes: All, General, projects with notes (all projects if the Memory summary isn't loaded) */
 const askScopes = () => {
   const withNotes = state.memOverview ? new Set(state.memOverview.projects.filter((p) => p.files).map((p) => p.id)) : null;
   const projects = (state.data?.projects || []).filter((p) => !withNotes || withNotes.has(p.id) || p.id === askFlow.scope);
   return [['all', 'All memory'], ['general', 'Shared rules'], ...projects.map((p) => [p.id, p.name])];
 };
 const askScopeName = (scope) => (scope === 'all' ? 'All memory' : scope === 'general' ? 'Shared rules' : project(scope)?.name || 'Project');
-/** Shared memory penceresi: iki sekme. Ask: hafızaya soru (cevap kaynaklı). Search conversations: geçmiş konuşmalarda arama (model yok). */
+/** Shared memory window: two tabs. Ask: a question to memory (answer with sources). Search conversations: search past conversations (no model). */
 function sheetAsk(scope, tab) {
   if (tab) askFlow.tab = tab;
   const t = askFlow.tab || 'ask';
   if (!state.memSearch && !memSearchLoading) { memSearchLoading = true; loadMemSearch().finally(() => { memSearchLoading = false; if ($('#ask-sheet')) sheetAsk(); }); }
   const ms = state.memSearch, shared = !!ms?.on;
-  if (scope && askFlow.scope !== scope) { askFlow.log.forEach((x) => x.ctl?.abort()); askFlow = { ...askFlow, scope, log: [] }; } // yazılmakta olan soru kalır, cevaplar o kapsama aitti
+  if (scope && askFlow.scope !== scope) { askFlow.log.forEach((x) => x.ctl?.abort()); askFlow = { ...askFlow, scope, log: [] }; } // the question being typed stays; the answers belonged to that scope
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
   if (!accounts.some((a) => a.id === askFlow.account)) { askFlow.account = (accounts.find((a) => a.provider === 'claude' && a.is_default) || accounts[0])?.id || null; askFlow.model = null; }
   const busy = askFlow.log.some((x) => x.busy);
@@ -5371,8 +5388,8 @@ function sheetAsk(scope, tab) {
     : `
       <label class="search-big ask-conv-q">${icon('search', 'lg')}<input id="conv-q" type="search" placeholder="Search your past conversations…" value="${esc(convFlow.q)}" aria-label="Search your past conversations"></label>
       <div id="conv-results">${convResultsHTML()}</div>`;
-  // Nasıl çalışır: kapalı bölüm, iki sekmenin ne yaptığı ve Shared memory açık/kapalıyken farkı (açık kaldıysa yeniden çizimde açık kalır)
-  // Üstte, sekmelerin yanında belirgin "How it works" düğmesi; açınca kutu sekmelerin hemen altında (kullanıcı isteği)
+  // How it works: collapsed section, what the two tabs do and the difference with Shared memory on/off (stays open across redraws if left open)
+  // A prominent "How it works" button at the top, next to the tabs; when open, the box sits right below the tabs
   const how = askFlow.how ? `<div class="ask-how"><div class="ask-how-h">${icon('book', 'sm')}<b>How it works</b><span class="spacer"></span><button class="btn sm icon ghost" type="button" data-askhow aria-label="Close">${icon('x', 'sm')}</button></div>
       <ul class="ms-how">
         <li><b>Ask</b> sends one question to the account you pick. ${shared ? 'First a small call picks search words; AI Office searches your notes and past conversations and passes only the matching excerpts (and a small scope’s notes in full).' : 'With shared memory off, it gets the notes of the place you chose, in full.'} The answer names where each fact came from; click a source to open it.</li>
@@ -5389,7 +5406,7 @@ function sheetAsk(scope, tab) {
     <div class="sheet-foot">${foot}</div>`, { wide: true });
   if (t === 'search') { const i = $('#conv-q'); if (i && matchMedia('(min-width: 861px)').matches) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
 }
-// Search conversations sekmesi: yazdıkça (250 ms bekleyip) arar; sonuçlar yerinde çizilir (kutu odakta kalsın)
+// Search conversations tab: searches as you type (after 250 ms); results drawn in place (so the input keeps focus)
 const convFlow = { q: '', items: null, total: null, busy: false, seq: 0 };
 let convTimer = null;
 function convSearch(q) {
@@ -5416,7 +5433,7 @@ function askItemHTML(x, i) {
   const shared = x.mode === 'shared';
   const meta = x.busy ? (x.status || (shared ? 'Searching…' : `Reading ${x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'}` : 'the notes'}…`))
     : [x.who, shared ? 'notes and past conversations' : x.files ? `${x.files} ${x.files === 1 ? 'file' : 'files'} read` : '', x.cost ? `$${x.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ');
-  // Kaynaklar (shared memory): not → Memory'de açılır; konuşma → AI Office oturumuysa oturum, değilse kopyası (konuşma görünümü)
+  // Sources (shared memory): note → opens in Memory; conversation → the session if it is an AI Office session, otherwise its copy (conversation view)
   const src = (x.sources || []).map((s) => s.kind === 'note'
     ? `<button type="button" class="ask-src" data-asknote="${esc(s.path)}" title="${esc(home(s.path))}">${icon('file', 'sm')}<span>${esc(home(s.path))}</span></button>`
     : `<button type="button" class="ask-src" ${s.office_id ? `data-asksession="${esc(s.office_id)}"` : `data-memconv="${esc(s.id)}" data-msg="${esc(s.msg || '')}"`} title="${esc([s.tool, s.project].filter(Boolean).join(' · '))}">${icon('chat', 'sm')}<span>${esc(s.title || 'Untitled')}</span><small>${esc(s.tool || '')} · ${ago(s.updated_at)}</small></button>`).join('');
@@ -5470,7 +5487,7 @@ async function startAsk() {
   if (frame) cancelAnimationFrame(frame);
   paint();
 }
-// Genel kuralları toplama: ev klasöründe görünür bir oturum; model bütün klasörlerin hafızasını okur, sadece seçilen genel dosyalara yazar
+// Collecting shared rules: a visible session in the home folder; the model reads every folder's memory and writes only to the chosen shared files
 let collectFlow = { claude: true, codex: true, account: null, model: null };
 function sheetCollect() {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider));
@@ -5514,12 +5531,12 @@ async function startSync() {
   } catch (e) { toast(e.message, false); }
 }
 
-// Hesap ekleme
+// Add account
 const acctFlow = { provider: 'claude', auth: 'subscription', step: 1, account: null, command: null };
 function sheetAccount() {
   if (acctFlow.step === 2) return sheetSignIn();
   if (acctFlow.provider === 'openai') acctFlow.auth = 'subscription';
-  if (acctFlow.provider === 'gemini') acctFlow.auth = 'api'; // Google girişi sonra
+  if (acctFlow.provider === 'gemini') acctFlow.auth = 'api'; // Google sign-in later
   openSheet(`${sheetHead('Add account', 'Add as many accounts per model as you like')}
     <form class="sheet-body" id="acct-form">
       <div class="field">Model
@@ -5575,7 +5592,7 @@ async function pollSignIn() {
   }, 3000);
 }
 
-/** Model kutusunun durumu: açık bir hesabı girişliyse Ready, hesap var ama giriş yoksa Needs sign-in, hiç yoksa Not connected (bakılıyorsa null) */
+/** Model box status: Ready if an enabled account is signed in, Needs sign-in if an account exists but isn't signed in, Not connected if none (null while checking) */
 function provReadiness(pk) {
   const list = (state.data?.accounts || []).filter((a) => a.provider === pk && a.enabled);
   if (list.some((a) => state.acctStatus[a.id]?.ok)) return { k: 'ok', t: 'Ready' };
@@ -5583,8 +5600,8 @@ function provReadiness(pk) {
   return list.some((a) => !state.acctStatus[a.id]) ? null : { k: 'bad', t: 'Needs sign-in' };
 }
 /**
- * Set up: bir modeli bağlamak için ne gerekiyor (abonelik / API anahtarı, nereden alınır), bu Mac'te ne var, Terminal'de kullanmak için komut.
- * Model çağrısı yok; istenirse Claude / ChatGPT hesabıyla görünür bir kurulum oturumu açılır (komutları o çalıştırır, her adımda onay).
+ * Set up: what's needed to connect a model (subscription / API key, where to get it), what this Mac has, the command to use it in Terminal.
+ * No model call; on request a visible setup session opens with a Claude / ChatGPT account (it runs the commands, approval at each step).
  */
 let setupFlow = { provider: null, info: null, account: null, model: null };
 async function sheetSetup(pk) {
@@ -5594,13 +5611,13 @@ async function sheetSetup(pk) {
   if (!setupFlow.info) {
     openSheet(`${sheetHead(`Set up ${name}`, 'What you need and how to connect')}<div class="sheet-body"><div class="dim">Checking this Mac…</div></div>`, { wide: true });
     try { setupFlow.info = await api('/api/setup'); } catch (e) { toast(e.message, false); return; }
-    if (setupFlow.provider !== pk || !$('.sheet')) return; // bu arada kapandı ya da başka model açıldı
+    if (setupFlow.provider !== pk || !$('.sheet')) return; // closed meanwhile or another model was opened
   }
   const info = setupFlow.info, p = info.providers[pk], tools = info.tools;
   const rd = provReadiness(pk);
   const okAcct = (state.data?.accounts || []).find((a) => a.provider === pk && a.enabled && state.acctStatus[a.id]?.ok);
   const needsClaude = pk === 'claude' && !p.terminal;
-  // Kurulum komutları: bu Mac'te aracı (npm / Homebrew) olanlar; hiçbiri yoksa hepsi
+  // Install commands: those whose installer (npm / Homebrew) is on this Mac; all of them if none
   const can = p.install.filter((x) => x.label === 'npm' ? tools.npm : x.label === 'Homebrew' ? tools.brew : true);
   const cmds = (can.length ? can : p.install).map((x, i) => `<div class="cmdline"><code class="ink" id="setup-cmd-${i}">${esc(x.cmd)}</code><button class="btn icon" type="button" data-copysel="#setup-cmd-${i}" aria-label="Copy" title="Copy (${esc(x.label)})">${icon('copy', 'sm')}</button></div>`).join('');
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled && ['claude', 'openai'].includes(a.provider) && state.acctStatus[a.id]?.ok !== false);
@@ -5640,7 +5657,7 @@ async function startSetup() {
   } catch (e) { toast(e.message, false); }
 }
 
-// Projeler
+// Projects
 const PROJECT_COLORS = ['#253955', '#2f7a86', '#c2456b', '#1d7a54', '#7a52c7', '#4b536c', '#a23f8c', '#3b4fb0'];
 let projectFlow = { edit: null, assignTo: null, color: null };
 
@@ -5663,8 +5680,8 @@ function sheetProject() {
     </form>
     <div class="sheet-foot">${p && !p.archived_at ? `<button class="btn ghost" type="button" data-act="project-archive" data-id="${p.id}" title="Hide it and its sessions; it comes back by itself when a new session starts there">${icon('archive', 'sm')}Archive project</button><span class="spacer"></span>` : ''}${projectFlow.forNew ? `<button class="btn ghost" type="button" data-act="project-back">${icon('back', 'sm')}Back</button>` : '<button class="btn ghost" type="button" data-close>Cancel</button>'}<button class="btn primary" type="submit" form="project-form">${p ? 'Save' : 'Create project'}</button></div>`);
 }
-/** New session penceresinden yeni proje: yazılanlar saklanır, oluşturunca New session o proje seçili açılır.
- * Oturum için elle bir klasör yazıldıysa projenin klasörü olarak önerilir (alan yine değiştirilebilir). */
+/** New project from the New session window: entries are kept; after creating, New session opens with that project selected.
+ * If a folder was typed for the session, it is suggested as the project's folder (the field can still be changed). */
 function nsNewProject() {
   saveDraft();
   projectFlow = { edit: null, assignTo: null, color: null, forNew: true, folder: draft.cwdTouched && draft.mode === 'agent' ? draft.cwd : '' };
@@ -5673,7 +5690,7 @@ function nsNewProject() {
 function projectFolderPlaceholder(name) {
   return workDir() ? home(`${workDir()}/${slug(name || 'project-name')}`) : 'Latest session folder';
 }
-/** Projede kullanılmış klasörler: tek dokunuşla projenin klasörü yapılır */
+/** Folders used in the project: one tap makes it the project's folder */
 function projFolderChips(p) {
   if (!p) return '';
   const fs = [...new Set((state.data?.sessions || []).filter((s) => s.project_id === p.id && s.cwd && s.mode === 'agent').map((s) => s.cwd))].slice(0, 5);
@@ -5710,7 +5727,7 @@ async function submitPlace(pid) {
   const r = await addPlace(pid, dir, $('#place-branch')?.value.trim() || '');
   if (r) { state.places = { pid, ...r }; paintPlaces(); }
 }
-let instrSheet = null; // pencerede açık dosya { r, edit }
+let instrSheet = null; // file open in the window { r, edit }
 async function sheetInstruction(file) {
   try { instrSheet = { r: await api(`/api/places/file?path=${encodeURIComponent(file)}`), edit: false }; } catch (e) { toast(e.message, false); return; }
   paintInstrSheet();
@@ -5723,7 +5740,7 @@ function paintInstrSheet() {
     <div class="sheet-foot">${edit ? '<button class="btn ghost" type="button" data-act="instr-cancel">Cancel</button><button class="btn primary" type="button" data-act="instr-save">Save</button>'
       : `<button class="btn ghost" type="button" data-close>Close</button><button class="btn" type="button" data-act="instr-edit">${icon('pencil', 'sm')}Edit</button>`}</div>`, { wide: true });
 }
-/** Elle projeye atama sonrası: oturumun yeri projeye bağlı değilse "hep buraya" kuralını öner */
+/** After manually assigning to a project: if the session's location isn't tied to the project, suggest an "always here" rule */
 function movedToast(r, pid, text) {
   if (!pid) { toast('Removed from the project'); return; }
   if (r?.placed) { toast(`${text}. Sessions from ${home(r.placed)} go there from now on`, true, { label: 'Undo', fn: async () => { try { await api(`/api/projects/${pid}/places`, { method: 'DELETE', body: { path: r.placed } }); toast(`${home(r.placed)} is no longer tied to the project`); refreshSoon(); } catch (e) { toast(e.message, false); } } }); return; }
@@ -5765,15 +5782,15 @@ async function copyText(el) {
   catch { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast('Selected; copy it now'); }
 }
 
-// ---------- Olaylar ----------
-/** Yeni sekmede açılabilecek adres: oturum, proje ya da sayfa */
+// ---------- Events ----------
+/** Address that can open in a new tab: session, project or page */
 function hrefFor(el) {
   if (!el) return null;
   const d = el.dataset;
   return d.session ? `#session-${d.session}` : d.rail ? `#session-${d.rail}` : d.openproject && d.openproject !== '__none' ? `#project-${d.openproject}` : d.go === 'session' ? (lastSessionId() ? `#session-${lastSessionId()}` : null) : d.go ? `#${d.go}` : null;
 }
 const NEW_TAB_SEL = '[data-session], [data-rail], [data-openproject], [data-go]';
-// Orta tık: bağlantı olmayan satırları da yeni sekmede aç
+// Middle click: open non-link rows in a new tab too
 document.addEventListener('auxclick', (e) => {
   if (e.button !== 1 || e.target.closest('a[href]')) return;
   const href = hrefFor(e.target.closest(NEW_TAB_SEL));
@@ -5782,31 +5799,31 @@ document.addEventListener('auxclick', (e) => {
 document.addEventListener('click', async (e) => {
   const modified = e.metaKey || e.ctrlKey || e.shiftKey;
   const link = e.target.closest('a[href^="#"]');
-  if (link && modified) return; // tarayıcı yeni sekmede/pencerede açsın
+  if (link && modified) return; // let the browser open a new tab/window
   if (modified && !e.target.closest('button:not([data-rail]):not([data-go]), input, select, textarea')) {
     const href = hrefFor(e.target.closest(NEW_TAB_SEL));
     if (href) { e.preventDefault(); window.open(`${location.pathname}${href}`, '_blank'); return; }
   }
-  if (link) e.preventDefault(); // düz tık: uygulama içinde gezin
-  if (e.target.closest('[data-wrask]')) return; // satır içi onay düğmeleri: kendi dinleyicisi cevaplar, satır açılmasın
+  if (link) e.preventDefault(); // plain click: navigate within the app
+  if (e.target.closest('[data-wrask]')) return; // inline approval buttons: their own listener answers, don't open the row
   const t = e.target.closest('[data-copyid], button, a[data-go], a[data-openproject], [data-close-scrim], h1#s-title, .row, .ov2-row[data-session], .hm-row[data-session], .hm-cc[data-session]');
   if (!t) return;
   if (t.dataset.copyid) {
     e.preventDefault(); e.stopPropagation();
-    // Tailscale üzerinden http'de navigator.clipboard yok; gizli metin kutusuyla kopyalanır
+    // Over Tailscale on http there is no navigator.clipboard; copy via a hidden textarea
     const v = t.dataset.copyid;
     let ok = false;
-    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(v); ok = true; } } catch { /* aşağıda dene */ }
-    if (!ok) { const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0;top:0'; document.body.append(ta); ta.select(); ta.setSelectionRange(0, v.length); try { ok = document.execCommand('copy'); } catch { /* yok */ } ta.remove(); }
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(v); ok = true; } } catch { /* try below */ }
+    if (!ok) { const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0;top:0'; document.body.append(ta); ta.select(); ta.setSelectionRange(0, v.length); try { ok = document.execCommand('copy'); } catch { /* none */ } ta.remove(); }
     toast(ok ? `Copied session ID ${v}` : `Session ID ${v}`, ok);
     return;
   }
   if (t.matches('[data-close-scrim]') && e.target !== t) return;
-  if (t.matches('[data-close-scrim]') && $('#wz-sheet')) return; // sihirbaz dışarı tıklayınca kapanmaz
+  if (t.matches('[data-close-scrim]') && $('#wz-sheet')) return; // the wizard doesn't close on outside click
   if (t.matches('[data-close-scrim]') || t.hasAttribute('data-close')) { closeSheet(); return; }
   const d = t.dataset;
 
-  // Yerler: talimat/hafıza dosyasını oku, hafızayı birleştir, yer sil/doldur, "bir daha sorma"
+  // Places: read the instruction/memory file, merge memory, delete/fill a place, "don't ask again"
   if (d.rail) { switchSession(d.rail); return; }
   if (d.sethome) { setHome(d.pid, d.sethome); return; }
   if (d.paneopen) { go('session', { session: d.paneopen }); return; }
@@ -5844,6 +5861,12 @@ document.addEventListener('click', async (e) => {
   if (d.hmproj) { state.hmProj = d.hmproj; state.hmRows = 2; hmPaintContinue(); return; }
   if (d.wzgo) { if (d.wzgo === 'next') await wzNext(); else { wz.i = d.wzgo === 'back' ? wz.i - 1 : Number(d.wzgo); paintWelcome(); } return; }
   if (d.wztg) { wz[d.wztg] = !wz[d.wztg]; paintWelcome(); return; }
+  if (d.tmask) {
+    const on = d.tmask === '1';
+    try { state.data.settings = await api('/api/settings', { method: 'PATCH', body: { telemetry: on } }); state.telemetry = null; paintSetup(); toast(on ? 'Thanks! Anonymous usage stats are on' : 'Usage stats stay off. You can change it in Settings → Privacy & security'); }
+    catch (er) { toast(er.message, false); }
+    return;
+  }
   if (d.orgtab) { orgFlow.tab = d.orgtab; store.set('aio-org-tab', d.orgtab); orgFlow.error = ''; sheetOrganize(); if (d.orgtab === 'folder' && !orgFlow.folders) loadOrgFolders(); return; }
   if ('orgfall' in d) { orgFlow.allF = true; sheetOrganize(); return; }
   if ('hmcmore' in d) { state.hmRows += 2; hmPaintContinue(); return; }
@@ -5890,7 +5913,7 @@ document.addEventListener('click', async (e) => {
     if (v && v.trim()) { await api(`/api/sessions/${cur.id}/rename`, { method: 'POST', body: { title: v.trim() } }); cur.title = v.trim(); t.textContent = cur.title; refreshSoon(); }
     return;
   }
-  if (d.go === 'session' && !d.session) { closeSheet(); const id = lastSessionId(); if (id) go('session', { session: id }); else { draft.cwdTouched = false; sheetNew(); } return; } // menüdeki Sessions
+  if (d.go === 'session' && !d.session) { closeSheet(); const id = lastSessionId(); if (id) go('session', { session: id }); else { draft.cwdTouched = false; sheetNew(); } return; } // Sessions in the menu
   if (d.go) { closeSheet(); go(d.go, d.session ? {session:d.session} : {}); return; }
   if (d.session) { go('session', { session: d.session }); return; }
   if (d.openproject) { go('project', { project: d.openproject }); return; }
@@ -5993,7 +6016,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (d.tto || d.tmode || d.tkind) {
-    // Yeniden çizimde işaretler kaybolmasın
+    // keep marks across redraws
     if ($('#t-history')) transfer.history = $('#t-history').checked;
     if ($('#t-carry')) transfer.carry = $('#t-carry').checked;
     if (d.tto) transfer.to = d.tto; else if (d.tkind) transfer.copy = d.tkind === 'copy'; else transfer.mode = d.tmode;
@@ -6008,7 +6031,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // Onay kartı
+  // Approval card
   const card = t.closest('.approval-card');
   if (card && (t.hasAttribute('data-pallow') || t.hasAttribute('data-palways') || t.hasAttribute('data-pdeny') || t.hasAttribute('data-qsend') || t.hasAttribute('data-opt'))) {
     if (t.hasAttribute('data-opt')) { const q = t.closest('.q'); q.querySelectorAll('.q-opt').forEach((x) => x.classList.toggle('sel', x === t)); return; }
@@ -6020,7 +6043,7 @@ document.addEventListener('click', async (e) => {
     card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     try {
       await api(`/api/sessions/${state.current.id}/permission`, { method: 'POST', body });
-      // Bekleyen başka onay kalmadıysa cevap da "gönderildi" sayılır (War Room penceresi kapanabilir)
+      // If no other approvals are pending, the answer also counts as "sent" (the War Room window may close)
       if (EMBED && !document.querySelector('.approval-card button:not(:disabled)')) parent.postMessage({ type: 'pane-sent' }, location.origin);
     } catch (er) { toast(er.message, false); }
     return;
@@ -6028,7 +6051,7 @@ document.addEventListener('click', async (e) => {
 
   switch (d.act) {
     case 'new-task': {
-      // Office'te açık proje ya da seçili proje filtresi yeni oturumun projesi olur
+      // The project open in Office or the selected project filter becomes the new session's project
       closeSheet(); draft.cwdTouched = false; draft.memory = false; draft.skill = ''; nsSyncSkill(acct(draft.accts[0])?.provider);
       if (state.route === 'project') draft.project = project(state.projectId)?.id || '';
       else if (state.route === 'office') draft.project = state.officeView === 'session' ? project(state.projFilter)?.id || '' : '';
@@ -6050,7 +6073,7 @@ document.addEventListener('click', async (e) => {
     case 'later-rule-off': laterRule(false); break;
     case 'project-back': sheetNew(); break;
     case 'edit-project': projectFlow = { edit: d.id, assignTo: null, color: null }; sheetProject(); break;
-    case 'delete-project-ask': { // proje sayfasının ⋯ menüsünden: onay penceresi
+    case 'delete-project-ask': { // from the project page's ⋯ menu: confirmation window
       const p = project(d.id); if (!p) break;
       const n = (state.data?.sessions || []).filter((s) => s.project_id === p.id).length;
       openSheet(`${sheetHead('Delete project', esc(p.name))}<div class="sheet-body"><p style="margin:0">Only the project goes. ${n ? `Its ${n} ${n === 1 ? 'session stays' : 'sessions stay'}, without a project. ` : ''}No folder or file is touched. To hide it for a while instead, archive it.</p></div>
@@ -6077,7 +6100,7 @@ document.addEventListener('click', async (e) => {
     case 'clear-workdir': saveWorkDir(''); break;
     case 'welcome-privacy': closeSheet(); state.connTab = 'security'; go('connections'); break;
     case 'acct-settings': closeSheet(); state.connTab = 'accounts'; go('connections'); break;
-    case 'acct-recheck': { // girişi yeniden yokla (sunucunun 60 sn'lik önbelleğini atlar)
+    case 'acct-recheck': { // re-check sign-in (bypasses the server's 60 s cache)
       const a = acct(d.acct); if (!a) break;
       t.disabled = true;
       const st = await api(`/api/accounts/${a.id}/status?fresh=1`).catch(() => null);
@@ -6133,7 +6156,7 @@ document.addEventListener('click', async (e) => {
       loadDevices();
       break;
     }
-    // Oturumdan geri: oturumun açıldığı sayfaya (War Room, proje, Office…); doğrudan adresle açıldıysa telefonda War Room, masaüstünde Office
+    // Back from a session: to the page it was opened from (War Room, project, Office…); if opened by direct URL, War Room on phone, Office on desktop
     case 'thread-earlier': showEarlier(); break;
     case 'session-back': if (history.state?.aio && state.sessionBack) { history.back(); break; } { const b = state.sessionBack; if (b?.route === 'project' && b.project) go('project', { project: b.project, war: b.war }); else go(b?.route || (matchMedia('(max-width: 860px)').matches ? 'warroom' : 'office'), { war: b?.war }); break; }
     case 'proj-back': if (history.state?.aio && state.projBack) { history.back(); break; } go(state.projBack && state.projBack !== 'project' && state.projBack !== 'session' ? state.projBack : 'office'); break;
@@ -6150,8 +6173,8 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'resume-terminal': {
-      // Oturum Terminal'de kendi modeliyle (claude --resume / codex resume) kaldığı yerden açılır; uygulamadaki canlı bağlantı kapanır
-      // Office kartlarından da çağrılır (data-id); sohbet içinde açık oturum kullanılır
+      // The session opens in Terminal with its own model (claude --resume / codex resume) where it left off; the live connection in the app closes
+      // Also called from Office cards (data-id); inside a chat the open session is used
       const rs = t.dataset.id ? (state.data?.sessions || []).find((x) => x.id === t.dataset.id) : state.current;
       if (!rs) break;
       t.disabled = true;
@@ -6295,7 +6318,7 @@ document.addEventListener('input', (e) => {
   if (t.id === 'wd-home' && t.value) { saveWorkDir(t.value).then(() => { if (state.route === 'home') render(); }); }
   if (t.id === 'art-q') { state.artQ = t.value; paintArtifacts(); }
   if (t.id === 'hm-pq') { state.hmProjQ = t.value; hmPaintProjects(); }
-  if (t.id === 'hn-cwd') { draft.cwd = t.value; draft.cwdTouched = true; hmPaintComposer(); } // klasör penceresinden (New session'daki "Choose a folder")
+  if (t.id === 'hn-cwd') { draft.cwd = t.value; draft.cwdTouched = true; hmPaintComposer(); } // from the folder window ("Choose a folder" in New session)
   if (t.id === 'guide-q') { state.guideQ = t.value; paintGuide(); }
   if (t.id === 'rail-q') { state.railQ = t.value; const l = $('#rail-list'); if (l) l.innerHTML = railBody(); }
 });
@@ -6340,9 +6363,9 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'mm-model') mmFlow.model = t.value;
   if (t.id === 'art-proj') { state.artProj = t.value; paintArtifacts(); }
   if (t.id === 'hn-acct') { draft.accts = [t.value]; hmPaintComposer(); }
-  if (t.closest?.('.ns-sel')) syncPills(t.closest('.ns-sel')); // telefonda görünen yazı (select görünmez)
+  if (t.closest?.('.ns-sel')) syncPills(t.closest('.ns-sel')); // text shown on phone (the select is invisible)
   if (t.id === 'hn-model') { const a = acct(draft.accts[0]); if (a) draft.models[a.provider] = t.value; syncPills($('#home-new')); }
-  if (t.id === 'hn-project') { draft.project = t.value; draft.cwdTouched = false; hmPaintComposer(); } // klasör yeni seçime göre
+  if (t.id === 'hn-project') { draft.project = t.value; draft.cwdTouched = false; hmPaintComposer(); } // folder per the new selection
   if (t.id === 'ask-scope') { sheetAsk(t.value); return; }
   if (t.id === 'new-model-claude') draft.models.claude = t.value;
   if (t.id === 'new-model-openai') draft.models.openai = t.value;
@@ -6363,7 +6386,7 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'new-project' && t.value === '__new') { t.value = draft.project || ''; nsNewProject(); return; }
   if (t.id === 'new-project') {
     draft.project = t.value;
-    // Klasör elle değişmediyse yeni projenin son klasörüne geç; değiştiyse sadece öneriler tazelensin
+    // If the folder wasn't changed by hand, switch to the new project's last folder; if it was, only refresh the suggestions
     const touched = draft.cwdTouched; saveDraft(); draft.cwdTouched = touched; sheetNew();
   }
   if (t.id === 'new-skill') {
@@ -6380,11 +6403,11 @@ document.addEventListener('change', async (e) => {
   }
 });
 
-// Yeni oturum: hesap menüsü dışına tıklayınca kapanır
+// New session: closes on click outside the account menu
 document.addEventListener('click', (e) => { const m = $('.ns-menu:not([hidden])'); if (m && !e.target.closest('.ns-acct')) { m.hidden = true; $('[data-nsacct]')?.setAttribute('aria-expanded', 'false'); } }, true);
-// Ana change işleyicisinden sonra çalışır; değer geri alınırsa (hata, "+ New project…") etiket de güncel kalır
+// Runs after the main change handler; if the value is reverted (error, "+ New project…") the label stays current too
 document.addEventListener('change', (e) => { if (e.target.matches?.('.tool-pill select')) setTimeout(() => syncPills(), 0); });
-// Memory → Session search: isteğe bağlı iki ayar (izin, hatırlatma)
+// Memory → Session search: two optional settings (permission, reminder)
 document.addEventListener('change', (e) => { const k = e.target.dataset?.msopt; if (k) memSearchOption(k, e.target.checked, e.target); });
 document.addEventListener('focusout', (e) => { if (e.target.matches?.('.tool-pill select')) setTimeout(() => syncPills(), 0); });
 
@@ -6414,7 +6437,7 @@ document.addEventListener('keydown', (e) => {
     if (/^[1-9]$/.test(e.key)) { const s = railOrder()[Number(e.key) - 1]; if (s) { e.preventDefault(); switchSession(s.id); } return; }
   }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); closeSheet(); openAllSessions({ focus: true }); }
-  // T: her sayfadan to-do ekle (yazı yazarken, pencere açıkken ve gömülü bölmede değil)
+  // T: add a to-do from any page (not while typing, with a window open, or in an embedded pane)
   if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey && !e.altKey && !EMBED && !state.wrOpen && !$('#sheet-root').innerHTML
     && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable && state.token) { e.preventDefault(); sheetTodo(); return; }
   if (e.key === 'Escape' && $('.ns-menu:not([hidden])')) { $('.ns-menu').hidden = true; $('[data-nsacct]')?.setAttribute('aria-expanded', 'false'); return; }
@@ -6422,7 +6445,7 @@ document.addEventListener('keydown', (e) => {
   if (['new-text', 'new-title'].includes(e.target.id) && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#new-go')?.disabled) startNew(); return; }
   if (e.key === 'Escape') {
     if (EMBED && !$('#sheet-root').innerHTML) parent.postMessage({ type: 'pane-escape' }, location.origin);
-    if ($('#wz-sheet')) return; // hoş geldin sihirbazı Esc ile kapanmaz
+    if ($('#wz-sheet')) return; // the welcome wizard doesn't close with Esc
     if ($('#sheet-root').innerHTML) closeSheet(); else if (state.wrOpen) wrClose();
   }
   if (state.route === 'warroom' && wrKey(e)) return;
@@ -6434,7 +6457,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'composer-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && (matchMedia('(min-width: 861px)').matches || (EMBED && matchMedia('(hover: hover) and (pointer: fine)').matches))) { e.preventDefault(); sendMessage({ now: e.metaKey || e.ctrlKey }); }
 });
 
-// Pano akışı: oturum durumları değişince özet yenilenir
+// Board stream: the summary refreshes when session states change
 async function boardStream() {
   for (;;) {
     try {
@@ -6451,7 +6474,7 @@ async function boardStream() {
           paintRail();
         }
       });
-    } catch { /* yeniden bağlan */ }
+    } catch { /* reconnect */ }
     await new Promise((r) => setTimeout(r, 3000));
   }
 }
@@ -6584,13 +6607,13 @@ function downloadArchive() {
 let libraryView='files',libraryTimer,libraryPoll,libraryRequest=0,libraryOpened;
 const libraryFilters={q:'',scope:'all',offset:0};
 /**
- * Memory: hafıza araçların kendi dosyalarındadır (Claude Code'un klasör hafızası, CLAUDE.md, AGENTS.md); AI Office sadece okur ve gösterir.
- * War Room'daki proje panelinin büyük hali: üstte arama ve eşitlenmesi gerekenler, solda projeler (+ projesiz klasörler),
- * sağda seçilenin klasörleri ve dosyaları (dosya aynı yerde okunur), altta genel kurallar tek satır.
+ * Memory: memory lives in the tools' own files (Claude Code's folder memory, CLAUDE.md, AGENTS.md); AI Office only reads and shows it.
+ * Larger version of the War Room project panel: search and items needing sync on top, projects on the left (+ unfiled folders),
+ * the selected one's folders and files on the right (files read in place), shared rules as one line at the bottom.
  */
 state.memSel = store.get('aio-mem-sel') || '';
 state.memAllMode = store.get('aio-mem-all-mode') || 'project';
-state.memMode = store.get('aio-mem-mode') || 'files'; // files: Memory Files (not dosyaları) · map: Memory Graph (yapay zekâyla kurulan harita)
+state.memMode = store.get('aio-mem-mode') || 'files'; // files: Memory Files (note files) · map: Memory Graph (map built with AI)
 function viewMemory(){
  if(libraryView==='conversations')return viewConversationArchive();
  if(!state.memSearch&&!memSearchLoading){memSearchLoading=true;loadMemSearch().finally(()=>{memSearchLoading=false;});}
@@ -6601,9 +6624,9 @@ function viewMemory(){
   <span class="wr-acts"><button class="btn sm ask-glow" type="button" data-act="ask-memory" title="Ask about your past work and notes">${icon('sparkles', 'sm')}Shared memory</button><button class="btn ghost sm" type="button" data-act="mem-what" title="Shared memory, merging project memory and shared rules">${icon('book', 'sm')}What memory does</button><button class="btn ghost sm hide-mobile" data-act="library-sources">Sources</button></span></header>
  <div class="page lib-page mem2" id="mem-body">${map ? memMapHTML() : memBodyHTML()}</div></div>`;
 }
-// ---------- Memory Graph (server: /api/memory/graph, memory-graph.js): yapay zekâyla kurulan, konu temelli harita ----------
-// Çalışma alanları; içlerinde sistemler, kararlar, açık işler, yapılanlar (renk = alan, şekil = tür); alanlar arası ilişkiler nedeniyle.
-// Model sadece Build / Refresh'e basınca çalışır, kurma sunucuda görev olarak sürer (burada 1,5 sn'de bir durum sorulur). Yerleşim tarayıcıda bir kez hesaplanır.
+// ---------- Memory Graph (server: /api/memory/graph, memory-graph.js): AI-built, topic-based map ----------
+// Work areas; inside them systems, decisions, open items, done items (color = area, shape = type); relations between areas with reasons.
+// The model runs only on Build / Refresh; building runs as a server job (status polled here every 1.5 s). Layout is computed once in the browser.
 const mmFlow = { q: '', sel: null, view: null, list: null, account: null, model: null, est: null };
 let mmLoading = false, mmPoll = null;
 async function loadMemMap() {
@@ -6616,7 +6639,7 @@ async function loadMemMap() {
 }
 const MM_KIND = { system: ['Systems', 'System'], decision: ['Decisions', 'Decision'], open: ['Open work', 'Open'], built: ['Built', 'Built'] };
 const mmAreaColor = (i) => `var(--ga${(i % 8) + 1})`;
-/** Tür şekli: sistem daire, karar eşkenar dörtgen, açık iş halka, yapılan kare */
+/** Type shape: system circle, decision diamond, open item ring, done item square */
 function mmShape(kind, x, y, r) {
   if (kind === 'decision') return `<path class="mm-dot" d="M${x} ${y - r * 1.25}L${x + r * 1.25} ${y}L${x} ${y + r * 1.25}L${x - r * 1.25} ${y}Z"/>`;
   if (kind === 'built') return `<rect class="mm-dot" x="${x - r}" y="${y - r}" width="${r * 2}" height="${r * 2}" rx="1.5"/>`;
@@ -6632,7 +6655,7 @@ function mmLayout(g, W = 900, H = 600) {
   let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const A = nodes.filter((n) => n.type === 'a');
   const cols = Math.max(1, Math.round(Math.sqrt(A.length * W / H))), rows = Math.ceil(A.length / cols);
-  A.forEach((n, i) => { const c = i % cols, r = Math.floor(i / cols); n.x = ((c + 0.5) / cols - 0.5) * W * 0.9 + (r % 2 ? W * 0.05 : 0); n.y = ((r + 0.5) / rows - 0.5) * H * 0.85; }); // konteynerin oranında başla
+  A.forEach((n, i) => { const c = i % cols, r = Math.floor(i / cols); n.x = ((c + 0.5) / cols - 0.5) * W * 0.9 + (r % 2 ? W * 0.05 : 0); n.y = ((r + 0.5) / rows - 0.5) * H * 0.85; }); // start at the container's aspect ratio
   for (const n of nodes.filter((x) => x.type === 'i')) { const p = byId.get(n.a.id); n.x = p.x + (rnd() - 0.5) * 120; n.y = p.y + (rnd() - 0.5) * 120; }
   const box = (n) => ({ x0: n.x - n.r - 3, x1: n.x + n.r + 6 + n.lw, y0: n.y - Math.max(n.r, 8) - 2, y1: n.y + Math.max(n.r, 8) + 2 });
   const N = 520;
@@ -6641,7 +6664,7 @@ function mmLayout(g, W = 900, H = 600) {
     for (const n of nodes) { n.fx = 0; n.fy = 0; }
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j]; const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy || 1, d = Math.sqrt(d2);
-      const k = (a.type === 'a' && b.type === 'a' ? 120000 : a.ai === b.ai ? 1500 : 9000) / d2; // alanlar birbirini iter, öğeler kendi alanında toplanır
+      const k = (a.type === 'a' && b.type === 'a' ? 120000 : a.ai === b.ai ? 1500 : 9000) / d2; // areas repel each other, items gather in their own area
       a.fx -= dx / d * k; a.fy -= dy / d * k; b.fx += dx / d * k; b.fy += dy / d * k;
     }
     for (const l of links) { const dx = l.t.x - l.s.x, dy = l.t.y - l.s.y, d = Math.hypot(dx, dy) || 1, L = l.cross ? 260 : l.s.r + 70 + Math.min(W, H) * 0.04, f = (d - L) * (l.cross ? 0.002 : 0.07); l.s.fx += dx / d * f * (l.cross ? 1 : 0.25); l.s.fy += dy / d * f * (l.cross ? 1 : 0.25); l.t.fx -= dx / d * f; l.t.fy -= dy / d * f; }
@@ -6652,7 +6675,7 @@ function mmLayout(g, W = 900, H = 600) {
       if (ox > 0 && oy > 0) { const a = nodes[i], b = nodes[j]; if (oy < ox) { const s = (a.y < b.y ? -1 : 1) * oy / 2; a.y += s; b.y -= s; } else { const s = (a.x < b.x ? -1 : 1) * ox / 2; a.x += s; b.x -= s; } }
     }
   }
-  // Alanı doldur: konumlar konteynere göre açılır ya da sıkışır (yazı boyutu değişmez); sonra etiket çakışmaları yeniden çözülür
+  // Fill the area: positions stretch or compress to the container (font size unchanged); then label overlaps are resolved again
   const pad = 28, bb = () => { const bs = nodes.map(box); return { x0: Math.min(...bs.map((b) => b.x0)), y0: Math.min(...bs.map((b) => b.y0)), x1: Math.max(...bs.map((b) => b.x1)), y1: Math.max(...bs.map((b) => b.y1)) }; };
   let b = bb();
   const sx = Math.min(4, Math.max(0.55, (W - pad * 2) / (b.x1 - b.x0))), sy = Math.min(4, Math.max(0.55, (H - pad * 2) / (b.y1 - b.y0)));
@@ -6667,7 +6690,7 @@ function mmLayout(g, W = 900, H = 600) {
     }
     if (!moved) break;
   }
-  // Görünüm konteynerin oranında: 1 birim ≈ 1 piksel, yazılar gerçek boyutunda
+  // View at the container's aspect ratio: 1 unit ≈ 1 pixel, text at real size
   b = bb();
   let w = b.x1 - b.x0 + pad * 2, h = b.y1 - b.y0 + pad * 2;
   if (w / h < W / H) w = h * W / H; else h = w * H / W;
@@ -6701,7 +6724,7 @@ function memMapHTML() {
   if (!state.memMapLayout || state.memMapLayout.size !== `${W}x${H}`) { state.memMapLayout = mmLayout(g, W, H); mmFlow.view = null; }
   const L = state.memMapLayout;
   if (!mmFlow.view) mmFlow.view = { ...L.fit };
-  if (mmFlow.list === null) mmFlow.list = matchMedia('(max-width: 860px)').matches; // telefonda liste
+  if (mmFlow.list === null) mmFlow.list = matchMedia('(max-width: 860px)').matches; // list on phone
   const v = mmFlow.view;
   const graph = `<div class="panel mm-graph" id="mm-graph"><svg id="mm-svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" role="img" aria-label="Map of your work areas, their systems, decisions and open work">
       <g class="mm-links">${L.links.map((l, i) => `<line data-l="${i}" class="${l.cross ? 'cross' : ''}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}" style="--pc:${mmAreaColor(l.s.ai)}"/>${l.cross ? `<line class="mm-hit" data-lh="${i}" x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}"/>` : ''}`).join('')}</g>
@@ -6714,21 +6737,21 @@ function memMapHTML() {
     <ul>${a.items.map((it) => `<li data-mmsel="${esc(it.id)}"><b>${esc(it.name)}</b> <small>${MM_KIND[it.kind][1]}${it.date ? ` · ${esc(it.date)}` : ''}</small><br><span>${esc(it.detail)}</span></li>`).join('')}</ul></section>`).join('')}</div>`;
   return `${err}<div class="mm-wrap${mmFlow.full && !mmFlow.list ? ' mm-full' : ''}">${mmFlow.list ? list : graph}<aside class="panel panel-pad mm-side" id="mm-side">${mmSideHTML()}</aside></div>`;
 }
-/** Grafik alanının yaklaşık boyutu (çizmeden önce): sayfa genişliğinden yan panel düşülür; yükseklik CSS'teki ile aynı */
+/** Approximate size of the graph area (before drawing): page width minus the side panel; height same as in CSS */
 function mmBox() {
-  if (mmFlow.full) return [Math.round(Math.max(360, innerWidth > 860 ? innerWidth - 28 - 354 : innerWidth - 28) / 20) * 20, Math.round((innerHeight - 28) / 20) * 20]; // tam ekran
+  if (mmFlow.full) return [Math.round(Math.max(360, innerWidth > 860 ? innerWidth - 28 - 354 : innerWidth - 28) / 20) * 20, Math.round((innerHeight - 28) / 20) * 20]; // full screen
   const body = $('#mem-body'), w = body ? body.clientWidth - 48 : innerWidth - 140;
   return [Math.round(Math.max(360, innerWidth > 860 ? w - 354 : w) / 20) * 20, Math.round(Math.max(460, innerHeight - 250) / 20) * 20];
 }
-/** Tam ekran: grafik ve yan panel bütün pencereyi kaplar (iPhone'da da çalışsın diye tarayıcı tam ekranı değil); yerleşim o boyuta göre yeniden */
+/** Full screen: graph and side panel cover the whole window (not browser fullscreen, so it works on iPhone too); layout redone for that size */
 function mmFull(on) { mmFlow.full = on; render(); }
 globalThis.document?.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mmFlow.full && state.route === 'memory') mmFull(false); });
-// Memory başlığı yapışkan ve yüksekliği değişken (sekmeler, arama, telefonda iki satır): altındaki yapışkan parçalar onun altında dursun diye yüksekliği --memhead-h
+// The Memory header is sticky with variable height (tabs, search, two lines on phone): its height is --memhead-h so sticky parts below it stay under it
 const memHeadRO = globalThis.ResizeObserver ? new ResizeObserver((es) => { for (const e of es) document.documentElement.style.setProperty('--memhead-h', `${Math.round(e.target.getBoundingClientRect().height)}px`); }) : null;
 globalThis.MutationObserver && new MutationObserver(() => { const h = document.querySelector('.wr-mempage > .wr-head'); if (h && !h.dataset.ro) { h.dataset.ro = '1'; memHeadRO?.observe(h); } }).observe(document.getElementById('view') || document.body, { childList: true, subtree: false });
 let mmResize = null;
 globalThis.addEventListener?.('resize', () => { clearTimeout(mmResize); mmResize = setTimeout(() => { if (state.route === 'memory' && state.memMode === 'map' && state.memMap?.graph && !mmFlow.list) render(); }, 250); });
-/** Memory Graph'in çubuğu (Built with …, Refresh, Clear, Graph / List): başlıkta, sekmelerin satırında; sayfa kayınca kaybolmaz */
+/** Memory Graph's bar (Built with …, Refresh, Clear, Graph / List): in the header, on the tabs' row; doesn't disappear when the page scrolls */
 function mmBarHTML() {
   const d = state.memMap, g = d?.graph;
   if (!g || d.job?.running || mmFlow.rebuild) return '';
@@ -6738,7 +6761,7 @@ function mmBarHTML() {
     <div class="seg" role="tablist" aria-label="Graph or list">${[['map', 'Graph'], ['list', 'List']].map(([k, l]) => `<button type="button" class="${(mmFlow.list ? 'list' : 'map') === k ? 'on' : ''}" data-mmview="${k}">${l}</button>`).join('')}</div></div>`;
 }
 const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase()); // sonnet → Sonnet
-/** Kaynak düğmesi: not Memory Files'ta açılır; konuşma AI Office oturumuysa oturum, değilse kopyası */
+/** Source button: a note opens in Memory Files; a conversation opens the session if it's an AI Office session, otherwise its copy */
 const mmSrc = (s) => s.kind === 'note'
   ? `<button type="button" class="mm-src" data-mmnote="${esc(s.path)}" title="${esc(s.label || '')}">${icon('file', 'sm')}<span>${esc(s.label || s.path)}</span></button>`
   : `<button type="button" class="mm-src" ${s.office_id ? `data-asksession="${esc(s.office_id)}"` : `data-memconv="${esc(s.id)}"`}>${icon('chat', 'sm')}<span>${esc(s.title || 'Conversation')}</span><small>${esc([s.tool, s.updated_at ? ago(s.updated_at) : ''].filter(Boolean).join(' · '))}</small></button>`;
@@ -6772,7 +6795,7 @@ function mmSideHTML() {
     ${links ? `<div><h3>Connections</h3><div class="mm-rows">${links}</div></div>` : ''}
     <div class="mm-acts"><button class="btn sm ask-glow" type="button" data-mmask="" data-mmq="${esc(it.name)}">${icon('sparkles', 'sm')}Ask about this</button><button class="btn sm" type="button" data-mmsearch="${esc(it.name)}">${icon('search', 'sm')}Search conversations</button></div>`;
 }
-/** Seçim ya da üzerine gelme: komşular parlak, diğerleri soluk (yeniden çizim yok) */
+/** Selection or hover: neighbours bright, others faded (no redraw) */
 function mmFocus(ids) {
   const svg = $('#mm-svg'); if (!svg) return;
   svg.classList.toggle('mm-focus', !!ids);
@@ -6824,14 +6847,14 @@ globalThis.document?.addEventListener('pointerup', (e) => {
   if (!moved && e.target.closest?.('#mm-svg') && !e.target.closest('.mm-n')) mmSelect(null);
 });
 globalThis.document?.addEventListener('wheel', (e) => { const svg = e.target.closest?.('#mm-svg'); if (!svg) return; e.preventDefault(); const p = mmPoint(svg, e); mmZoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y); }, { passive: false });
-// Grafikteki düğümler ve liste satırları düğme değil: ayrı dinleyici (ana tıklama yöneticisi sadece düğmeleri yakalar)
+// Graph nodes and list rows are not buttons: separate listener (the main click handler only catches buttons)
 globalThis.document?.addEventListener('click', (e) => {
   const g = e.target.closest?.('#mm-svg .mm-n'); if (g) { mmSelect(g.dataset.mm === mmFlow.sel ? null : g.dataset.mm); return; }
   const li = e.target.closest?.('.mm-list [data-mmsel]'); if (li) mmSelect(li.dataset.mmsel);
 });
 globalThis.document?.addEventListener('keydown', (e) => { const g = e.target.closest?.('#mm-svg .mm-n'); if (g && e.key === 'Enter') mmSelect(g.dataset.mm); });
-// ---------- Search from any session (MCP): Claude Code / Codex oturumları her klasörden geçmiş konuşmalarda ve notlarda arar ----------
-// Bağlamak sadece kullanıcı basınca; durum, son 7 günün kullanımı ve "dene" kutusu bu pencerede.
+// ---------- Search from any session (MCP): Claude Code / Codex sessions search past conversations and notes from any folder ----------
+// Connects only when the user presses; status, last 7 days of usage and a "try" box are in this window.
 state.memSearch = null;
 let memSearchLoading = false;
 const memTry = { q: '', text: '', busy: false };
@@ -6852,10 +6875,10 @@ function sheetMemSearch() {
   const row = (t) => `<div class="ms-row"><b>${esc(t.label)}</b><span class="${t.current ? 'ok' : t.on ? 'warn' : 'dim'}">${t.current ? 'Connected' : t.on ? 'Needs update' : 'Not connected'}</span></div>`;
   const st = m.stats;
   const last = st.last.length ? `<div class="ms-last">${st.last.map((c) => `<div><span class="dim">${ago(c.ts)}</span> ${esc(c.tool.replace('_', ' '))}${c.query ? ` · <code>${esc(c.query)}</code>` : ''} <span class="dim">· ${esc(c.client || '?')} · ~${c.tokens.toLocaleString()} tokens</span></div>`).join('')}</div>` : '';
-  // İsteğe bağlı iki ayar: bağlıyken dosyalardaki durum, değilken Connect'e verilecek seçim
+  // Two optional settings: when connected, the state in the files; when not, the choice to pass to Connect
   const opt = (k) => (m.on ? !!m[k] : !!memOpts[k]);
-  // Önce fayda (kısa, örnekli); nasıl çalıştığı, neyi değiştirdiği, seçenekler ve deneme kutusu kapalı "How it works" altında
-  const moreOpen = !!$('.ms-more')?.open; // yeniden çizilince (seçenek, deneme) açık kalsın
+  // Benefit first (short, with an example); how it works, what it changes, options and the try box under a collapsed "How it works"
+  const moreOpen = !!$('.ms-more')?.open; // keep it open across redraws (option, try)
   const pill = `<span class="ms-pill ${m.on ? 'on' : ''}"><span class="ms-dot ${m.on ? 'on' : ''}"></span>${m.on ? (stale ? 'Needs update' : 'On') : 'Off'}</span>`;
   openSheet(`${sheetHead(`Shared memory ${pill}`, m.on && st.calls ? `One memory for all your AI tools · used ${st.calls} ${st.calls === 1 ? 'time' : 'times'} in the last 7 days` : 'One memory for all your AI tools')}
     <div class="sheet-body ms-body">
@@ -6893,11 +6916,11 @@ function sheetMemSearch() {
     <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button>${m.on ? `${stale ? `<button class="btn" type="button" data-act="mem-search-on">${icon('refresh', 'sm')}Update</button>` : ''}<button class="btn" type="button" data-act="mem-search-off">Disconnect</button>` : `<button class="btn primary" type="button" data-act="mem-search-on">Turn on shared memory</button>`}</div>`);
   if (moreOpen || memTry.text || memTry.busy) { const d = $('.ms-more'); if (d) d.open = true; }
 }
-const memOpts = { allow: true, remind: true }; // bağlanmadan önce önerilen: ikisi de açık
+const memOpts = { allow: true, remind: true }; // recommended before connecting: both on
 async function setMemSearch(on, btn) {
   if (btn) { btn.disabled = true; btn.textContent = on ? 'Connecting…' : 'Disconnecting…'; }
   try {
-    // Update (zaten bağlıyken): seçili ayarlar korunur
+    // Update (already connected): selected settings are kept
     const opts = state.memSearch?.on ? { allow: !!state.memSearch.allow, remind: !!state.memSearch.remind } : memOpts;
     const r = await api('/api/memory/search-connect', { method: 'POST', body: { on, ...opts } });
     const bad = r.results.filter((x) => !x.ok);
@@ -6925,7 +6948,7 @@ async function memTrySearch() {
   sheetMemSearch();
   $('#mem-try-q')?.focus();
 }
-/** Projenin hafıza durumu: son birleştirme ve sonrasında diğer klasörlerde değişen notlar */
+/** Project memory status: last merge and notes changed in other folders since then */
 const syncState = (m) => (m.new_since ? `${m.new_since} ${m.new_since === 1 ? 'note' : 'notes'} in other folders ${m.synced_at ? 'changed since the last merge' : 'not merged yet'}` : m.synced_at ? `Merged ${ago(m.synced_at)}` : 'Nothing to merge yet');
 function memBodyHTML() {
   const o = state.memOverview;
@@ -6933,13 +6956,13 @@ function memBodyHTML() {
   const needs = o.projects.filter((p) => p.home && p.new_since);
   const needsHTML = needs.length ? `<section class="panel panel-pad mem-needs"><div class="section-title"><h2>Needs merge</h2><span class="meta">${needs.length}</span></div>
     ${needs.map((p) => `<div class="mem-need" style="--pc:${p.color}"><button class="mo-main" type="button" data-memsel="${p.id}"><span class="pc-dot"></span><b>${esc(p.name)}</b></button><span class="mo-sees mo-due">${esc(syncState(p))}</span><button class="btn sm" type="button" data-sync="${p.id}">${icon('refresh', 'sm')}Merge</button></div>`).join('')}</section>` : '';
-  return `<div id="mem-main">${memMainHTML()}</div>`; // Needs sync kutusu kalktı (2026-11-21): soldaki listede turuncu sayı, sağdaki panelde Sync
+  return `<div id="mem-main">${memMainHTML()}</div>`; // Needs sync box removed: orange count in the left list, Sync in the right panel
 }
-/** Arama varken gruplu sonuçlar, yoksa projeler + seçilenin içeriği */
+/** With a search: grouped results; otherwise projects + the selected one's content */
 function memMainHTML() {
   if (libraryFilters.q.trim()) return `<section class="panel panel-pad mem-detail" id="mem-detail">${memFindHTML()}</section>`;
   const o = state.memOverview;
-  // Arşivlenmiş projeler varsayılan gizli (War Room'la aynı); listenin altındaki düğmeyle gösterilir, tercih cihazda
+  // Archived projects hidden by default (same as War Room); shown with the button below the list, preference stored on the device
   const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
   const showArch = store.get('aio-mem-arch') === '1';
   const nArch = o.projects.filter((p) => archIds.has(p.id)).length;
@@ -6957,7 +6980,7 @@ function memMainHTML() {
     + (nArch ? `<button type="button" class="mem-nav-arch" data-act="mem-arch">${icon('archive', 'sm')}${showArch ? 'Hide' : 'Show'} archived projects (${nArch})</button>` : '');
   return `<div class="mem-cols"><nav class="mem-nav" aria-label="Projects">${nav}</nav><section class="panel panel-pad mem-detail" id="mem-detail">${memDetailHTML()}</section></div>`;
 }
-/** "What memory does": Shared memory, Merge project memory, Create shared rules. Memory başlığındaki düğmeyle açılan pencerede (eskiden sayfanın üstünde kutuydu) */
+/** "What memory does": Shared memory, Merge project memory, Create shared rules. In a window opened by the button in the Memory header (formerly a box at the top of the page) */
 function memWhatHTML() {
   const o = state.memOverview, ms = state.memSearch;
   if (!o) return '<div class="dim">Loading…</div>';
@@ -6981,7 +7004,7 @@ function sheetMemWhat() {
   openSheet(`${sheetHead('What memory does', 'Your assistants keep notes in their own files. These make them more useful.')}<div class="sheet-body">${memWhatHTML()}</div>
     <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Close</button></div>`, { wide: true });
 }
-/** Merge project memory: önce proje (yeni notu olanlar üstte); seçince bilinen birleştirme penceresi */
+/** Merge project memory: project first (those with new notes on top); choosing one opens the usual merge window */
 function sheetMergePick() {
   const o = state.memOverview; if (!o) return;
   const archIds = new Set((state.data?.archivedProjects || []).map((p) => p.id));
@@ -6998,7 +7021,7 @@ function memDetailHTML() {
   const sel = state.memSel;
   const repaint = () => { const el = $('#mem-detail'); if (el && state.route === 'memory' && state.memSel === sel) el.innerHTML = memDetailHTML(); };
   if (sel === '__all') {
-    // İki görünüm: projeye göre (her klasör sahibi projenin altında) ya da klasöre göre (notların diskte durduğu gibi; yanında kullanan projeler)
+    // Two views: by project (each folder under its owning project) or by folder (notes as stored on disk; with the projects using them alongside)
     const mode = state.memAllMode === 'folder' ? 'folder' : 'project';
     const seg = `<div class="seg mem-mode" role="group" aria-label="Group">${[['project', 'By project'], ['folder', 'By folder']].map(([k, l]) => `<button type="button" class="${mode === k ? 'on' : ''}" data-memmode="${k}" aria-pressed="${mode === k}">${l}</button>`).join('')}</div>`;
     const head = (sub) => `<div class="mem-dhead"><div><h2>All memory</h2><p class="dim">${sub}</p></div><span class="mem-dacts"><button class="btn sm ask-glow" type="button" data-askmem="all">${icon('sparkles', 'sm')}Ask</button>${seg}</span></div>`;
@@ -7049,7 +7072,7 @@ function memFolderHTML(f, extra) {
   return `<div class="mem-folder"><div class="mem-fhead">${icon('folder', 'sm')}<b title="${esc(f.dir)}">${esc(f.home ? '~ (home folder)' : home(f.dir))}</b>${f.main ? '<span class="mem-main">main</span>' : ''}</div>${extra || ''}
     ${f.claude.length ? `<div class="mem-fgroup">Claude memory · ${f.claude.length} ${f.claude.length === 1 ? 'note' : 'notes'}</div>${f.claude.map((x) => file(x)).join('')}` : ''}${f.instr.map((x) => file(x)).join('')}</div>`;
 }
-/** Seçilen dosya aynı yerde okunur (pencere açılmaz) */
+/** The selected file is read in place (no window) */
 function memReaderHTML() {
   const r = state.memRead;
   if (!r) return `<div class="mem-reader empty dim">${state.memSel === '__general' && !state.memGeneral?.general.some((x) => x.exists) ? 'No shared rules yet. Create shared rules gathers the rules scattered in your folders’ notes into these files, in a session you watch.' : 'Pick a file to read it here.'}</div>`;
@@ -7058,7 +7081,7 @@ function memReaderHTML() {
     <div class="mem-edit-foot"><span class="dim">${r.mtime ? 'Saved only when you press Save. The previous version is kept for Undo.' : 'Creates this file when you press Save.'}</span><button class="btn sm ghost" type="button" data-act="mem-cancel">Cancel</button><button class="btn sm primary" type="button" data-act="mem-save">${icon('check', 'sm')}${r.mtime ? 'Save' : 'Create'}</button></div></div>`;
   return `<div class="mem-reader" id="mem-reader"><div class="mem-rhead"><b>${esc(r.name)}</b><small class="mono">${esc(home(r.path))}</small><button class="btn sm ghost" type="button" data-act="mem-edit">${icon('pencil', 'sm')}Edit</button><button class="btn sm icon ghost" type="button" data-memclose aria-label="Close">${icon('x', 'sm')}</button></div><div class="md note-md">${md(r.content)}</div></div>`;
 }
-/** Hafıza/not dosyasını kaydet (sadece Save'e basınca; sunucu çakışmayı kontrol eder ve önceki hali yedekler); toast'ta Undo */
+/** Save a memory/note file (only on Save; the server checks for conflicts and backs up the previous version); Undo in the toast */
 async function saveMemFile(r, content, after) {
   const w = await api('/api/places/file', { method: 'PUT', body: { path: r.path, content, mtime: r.mtime ?? null } });
   memFilesChanged();
@@ -7068,7 +7091,7 @@ async function saveMemFile(r, content, after) {
   } });
   return w;
 }
-/** Dosyalar değişti: önbellekler tazelensin, açık okuyucu yeniden yüklensin */
+/** Files changed: refresh caches, reload the open reader */
 function memFilesChanged() {
   state.projMem = {}; state.memAll = null; state.memFolders = null; state.memGeneral = null; state.memUnfiled = null;
   if (state.route === 'memory') loadMemoryOverview();
@@ -7080,7 +7103,7 @@ async function memOpenFile(file, quiet) {
   const el = $('#mem-detail'); if (el) el.innerHTML = memDetailHTML();
   if (!quiet && !matchMedia('(min-width: 1181px)').matches) $('#mem-reader')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
-/** Arama sonuçları: projeye göre gruplu, eşleşen satır görünür (tıklayınca dosya o satırda açılır) */
+/** Search results: grouped by project, matching line visible (click opens the file at that line) */
 function memSearchHTML() {
   const data = state.library;
   if (state.libraryError) return `<div class="panel panel-pad">${esc(state.libraryError)}</div>`;
@@ -7092,8 +7115,8 @@ function memSearchHTML() {
     ${rows.map((r) => `<button class="mem-hit" type="button" data-libfile="${r.id}" data-line="${r.hit?.line || 0}"><span class="mem-hit-name">${icon('file', 'sm')}<b>${esc(r.name)}</b><small>${esc(home(r.path))}</small></span>${r.hit ? `<span class="lib-hit">${esc(r.hit.text)}</span>` : ''}${r.missing ? '<span class="lib-warning">Not in latest scan · cached copy</span>' : ''}</button>`).join('')}</section>`).join('')}`;
 }
 /**
- * Memory araması = MCP'nin search_memory'siyle aynı arama (sunucuda findMemory): notlar ve geçmiş konuşmalar.
- * Not tıklanınca sağda okunur, konuşma tıklanınca eşleşen mesajda açılır (AI Office oturumuysa "Open live session").
+ * Memory search = the same search as MCP's search_memory (findMemory on the server): notes and past conversations.
+ * Clicking a note reads it on the right; clicking a conversation opens it at the matching message ("Open live session" if it's an AI Office session).
  */
 state.memFind = null; let memFindReq = 0;
 async function loadMemFind() {
@@ -7124,13 +7147,13 @@ async function loadMemoryOverview() {
   state.memAll = null; state.memFolders = null; state.memGeneral = null; state.memUnfiled = null;
   const el = $('#mem-body'); if (el && state.route === 'memory' && libraryView === 'files' && state.memMode !== 'map') { const y = $('.mem-files')?.scrollTop || 0; el.innerHTML = memBodyHTML(); const f = $('.mem-files'); if (f) f.scrollTop = y; }
 }
-/** Tarama durumu (aramanın yanında; model kullanılmaz) */
+/** Scan status (next to the search; no model used) */
 function libraryStatusHTML(){
  const data=state.library;if(!data)return '';
  const j=data.job;
  return j.running?'<span>checking files…</span>':`<span title="AI Office checks memory files every 10 minutes; no model is used">checked ${data.refreshed_at?ago(data.refreshed_at):'never'}</span> <button class="link-btn" type="button" data-act="library-refresh">Rescan</button>${j.errors?.length?` · <span class="lib-warning">${j.errors.length} issues</span>`:''}`;
 }
-/** Dosyanın projesi etiket olarak (bulunduğu klasörden; elle seçilmez) */
+/** The file's project as a tag (from its folder; not chosen by hand) */
 const libraryScopeName = (scope) => (scope === 'general' ? 'Shared rules' : scope === 'unassigned' ? 'Not in a project' : state.library?.projects?.find((p) => p.id === scope)?.name || 'Not in a project');
 function paintLibrary(){
  if(state.route!=='memory'||libraryView!=='files'||state.memMode==='map'||!state.memOverview)return;
@@ -7145,8 +7168,8 @@ async function openLibraryFile(id,line=0){try{libraryOpened=await api(`/api/libr
 function renderLibraryReader(raw,line=0){if(!libraryOpened)return;const body=$('#lib-reader-body');if(!body)return;body.innerHTML=raw?`<pre class="lib-raw">${libraryOpened.content.split('\n').map((text,i)=>`<span id="lib-line-${i+1}" class="${i+1===line?'lib-highlight':''}">${esc(text)||' '}</span>`).join('\n')}</pre>`:`<div class="md note-md">${md(libraryOpened.content)}</div>`;if(line)document.getElementById(`lib-line-${line}`)?.scrollIntoView({block:'center'});}
 function downloadLibraryText(name,content){const url=URL.createObjectURL(new Blob([content],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
-// ---------- Başlat ----------
-// Uygulama en son bakılan sayfayla açılır; Settings ve Guide açılış sayfası olmaz (Home açılır)
+// ---------- Start ----------
+// The app opens on the last viewed page; Settings and Guide are never the start page (Home opens)
 const START_ROUTES = ['home', 'warroom', 'projects', 'plan', 'grid', 'memory', 'skills', 'addons'];
 async function start() {
   sessionStorage.removeItem('aio-out');
@@ -7154,7 +7177,7 @@ async function start() {
   $('#login').hidden = true; $('#app').hidden = false;
   const h = location.hash.slice(1);
   const em = EMBED && h.match(/^session-([\w-]+)$/);
-  if (em) { state.route = 'session'; state.sessionId = em[1]; } // bölme: önce başka sayfa çizilmesin
+  if (em) { state.route = 'session'; state.sessionId = em[1]; } // pane: don't draw another page first
   await refresh();
   if (EMBED) { if (em) go('session', { session: em[1] }); return; }
   const m = h.match(/^session-([\w-]+)$/);
@@ -7162,22 +7185,22 @@ async function start() {
   if (m) go('session', { session: m[1], replace: true });
   else if (cm) go('compare', { compare: cm[1], replace: true });
   else if (pm) go('project', { project: pm[1], replace: true });
-  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : (START_ROUTES.includes(store.get('aio-route')) || isAddon(store.get('aio-route'))) && store.get('aio-route')) || 'home', { replace: true }); // telefonda uygulama War Room ile açılır
+  else go(h || (matchMedia('(max-width: 860px)').matches ? 'warroom' : (START_ROUTES.includes(store.get('aio-route')) || isAddon(store.get('aio-route'))) && store.get('aio-route')) || 'home', { replace: true }); // on phone the app opens with War Room
   boardStream();
   if (!state.data?.settings?.welcomed) sheetWelcome();
-  // Model listelerini önceden al: yeni oturum penceresi beklemeden açılsın
+  // Prefetch model lists so the new-session window opens without waiting
   for (const a of state.data?.accounts || []) if (a.enabled) getModels(a.id);
 }
 setInterval(() => { if (state.token && !document.hidden && state.route !== 'session') refresh().catch(() => {}); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.token) refresh().catch(() => {}); });
-// Sekmeye dönünce açık olan oturum görülmüş olur (arka plandayken gelen cevaplar o ana kadar "New reply" kalır)
+// Returning to the tab marks the open session as seen (replies that arrived in the background stay "New reply" until then)
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; const id = state.route === 'session' ? state.sessionId : state.wrOpen; if (id) markSeen(id); });
 
-// Cihaz bağlama (Settings → Devices → Connect a device): adres #pair=<kod> ile açıldıysa ya da kod giriş ekranında yazıldıysa
-// kod bu cihaza ait bir anahtarla değişir. Sekme zaten açıkken link açılırsa sayfa yenilenmez, sadece adresin # kısmı değişir: onu da yakala.
+// Device pairing (Settings → Devices → Connect a device): if opened with #pair=<code> or the code was typed on the sign-in screen
+// the code is exchanged for a key belonging to this device. If the link opens while the tab is already open the page doesn't reload, only the # part changes: catch that too.
 const pairCode = () => (EMBED ? null : location.hash.match(/^#pair=([\w-]+)$/)?.[1]);
 async function pairDevice(code) {
-  history.replaceState(null, '', location.pathname + location.search); // kod adres çubuğunda ve geçmişte kalmasın
+  history.replaceState(null, '', location.pathname + location.search); // keep the code out of the address bar and history
   const had = !!state.data;
   try {
     const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, touch: navigator.maxTouchPoints > 1 }) });
@@ -7188,16 +7211,16 @@ async function pairDevice(code) {
     if (had) go('home', { replace: true }); else start();
     toast('This device is connected');
   } catch (e) {
-    // Zaten giriş yapılmışsa eski anahtarla devam; değilse giriş ekranında nedeni
+    // If already signed in, continue with the old key; otherwise show the reason on the sign-in screen
     if (state.token) { if (!had) api('/api/ping').then(start).catch(() => logout()); toast(e.message, false); return; }
-    logout({ manual: true }); // bu Mac'te kendiliğinden girip hatayı gizlemesin
+    logout({ manual: true }); // don't auto sign in on this Mac and hide the error
     sessionStorage.removeItem('aio-out');
     const er = $('#login-error'); er.textContent = e.message; er.hidden = false;
   }
 }
-// ---------- Makinenin adı ve kısayol tuşu ----------
-// Metinler Mac için yazıldı ("this Mac", Finder). AI Office Windows'ta çalışıyorsa görünen yazılar "this PC" olur (sohbet içeriği,
-// kod ve yazı alanları hariç); Mac'te hiçbir şey değişmez. ⌘ ise bu cihaza göre: Apple dışı cihazlarda Ctrl+.
+// ---------- Machine name and shortcut key ----------
+// Texts were written for Mac ("this Mac", Finder). If AI Office runs on Windows, displayed text becomes "this PC" (except chat content,
+// code and text fields); nothing changes on Mac. ⌘ depends on this device: Ctrl+ on non-Apple devices.
 const HOST_WORDS = [[/\bthis Mac\b/g, 'this PC'], [/\bThis Mac\b/g, 'This PC'], [/\bthe Mac\b/g, 'the PC'], [/\byour Mac\b/g, 'your PC'],
   [/\bon Mac\b/g, 'on PC'], [/\bMac's\b/g, "PC's"], [/\bFinder\b/g, 'File Explorer'], [/\bthe menu bar\b/g, 'the system tray'],
   [/\b(the )?macOS Keychain\b/g, 'Windows, encrypted for your user'], [/\bin Keychain\b/g, 'stored encrypted on this PC']];
@@ -7236,11 +7259,11 @@ function hostWords(machine) {
 hostWords(store.get('aio-machine'));
 fetch('/hello.json').then((r) => r.json()).then((d) => { if (d.machine) { store.set('aio-machine', d.machine); hostWords(d.machine); } }).catch(() => {});
 
-// ai-office open: #signin=<kod> ile açılan sekme anahtarsız girer (kod tek kullanımlık; adres çubuğunda kalmasın)
+// ai-office open: a tab opened with #signin=<code> signs in without the key (the code is single-use; keep it out of the address bar)
 const signinCode = () => (EMBED ? null : location.hash.match(/^#signin=([\w-]+)$/)?.[1]);
 function signInWithCode(code) {
   history.replaceState(null, '', location.pathname + location.search);
-  if (state.data) return; // zaten açık
+  if (state.data) return; // already open
   sessionStorage.removeItem('aio-out');
   localTry = null;
   signInHere(code).then((ok) => {
@@ -7254,10 +7277,10 @@ window.addEventListener('hashchange', () => { const c = pairCode(); if (c) pairD
 if (signinCode()) signInWithCode(signinCode());
 else if (pairCode()) pairDevice(pairCode());
 else if (state.token) api('/api/ping').then(start).catch(() => logout());
-else logout(); // bu Mac'teyse anahtar sormadan girer (signInHere)
+else logout(); // on this Mac, signs in without asking for the key (signInHere)
 
-// ---------- Ana ekran uygulamasında (iOS, tarayıcı çubuğu yok) uygulamanın kendi adresindeki bağlantılar ----------
-// Uygulamanın içinde açılınca geri dönülemiyordu (taslak PNG'ler, oturum dosyaları, önizlemeler): üstünde Kapat olan görüntüleyicide açılır.
+// ---------- Links to the app's own address in the home-screen app (iOS, no browser bar) ----------
+// Opened inside the app there was no way back (draft PNGs, session files, previews): they open in a viewer with Close on top.
 const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 function openViewer(href, title, isImg) {
   const u = new URL(href, location.href);
@@ -7267,7 +7290,7 @@ function openViewer(href, title, isImg) {
   root.innerHTML = `<div class="viewer-bar"><button class="btn sm" type="button" data-viewer-close>${icon('x', 'sm')}Close</button><span class="viewer-t">${esc(title || decodeURIComponent(u.pathname.split('/').pop()))}</span></div>
     <div class="viewer-body">${img ? `<img src="${esc(u.href)}" alt="">` : `<iframe src="${esc(u.href)}" title="${esc(title || '')}"${u.origin === location.origin && !/\.pdf$/i.test(u.pathname) ? ' sandbox="allow-scripts allow-popups allow-forms allow-modals allow-downloads"' : ''}></iframe>`}</div>`;
   document.body.append(root);
-  // Resme dokununca gerçek boyut (yana kaydırarak bakılır), tekrar dokununca ekrana sığar
+  // Tapping an image shows it at real size (scroll sideways), tapping again fits it to the screen
   root.querySelector('img')?.addEventListener('click', (e) => e.target.classList.toggle('full'));
 }
 document.addEventListener('click', (e) => {
@@ -7276,22 +7299,22 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('a[target="_blank"][href]');
   if (!a || a.hidden) return;
   let u; try { u = new URL(a.href, location.href); } catch { return; }
-  if (u.origin !== location.origin || (u.pathname === '/' && !u.search)) return; // başka site Safari'de açılır (geri dönülebilir)
+  if (u.origin !== location.origin || (u.pathname === '/' && !u.search)) return; // other sites open in Safari (you can come back)
   e.preventDefault(); e.stopPropagation();
   openViewer(u.href, a.textContent.trim());
 }, true);
 
-// ---------- Klasör seçici ("Browse…") ----------
-// Tarayıcının kendi klasör penceresi tam yolu vermiyor: klasörleri sunucu listeler (GET /api/browse), seçilen yol alana yazılır.
-// Pencere açık sayfanın (ve varsa açık pencerenin) üstünde ayrı katman; alan değişmiş gibi 'input' olayı gönderilir.
-// Her cihazda aynı liste (kullanıcı kararı); Mac'in kendisinde altta isteğe bağlı "Choose on Mac…" (macOS'un kendi penceresi).
+// ---------- Folder picker ("Browse…") ----------
+// The browser's own folder dialog doesn't give the full path: the server lists folders (GET /api/browse), the chosen path is written into the field.
+// The window is a separate layer above the open page (and the open window, if any); an 'input' event is dispatched as if the field changed.
+// Same list on every device; on the Mac itself an optional "Choose on Mac…" at the bottom (macOS's own dialog).
 const browseBtn = (target) => `<button class="btn ghost path-browse" type="button" data-browse="${target}" title="Pick a folder on this Mac">${icon('folder', 'sm')}Browse…</button>`;
 let picker = null; // { target, data, hidden, creating, mac }
 async function openPicker(target) {
   const inp = document.getElementById(target);
   picker = { target, data: null, hidden: false, creating: false, mac: false };
   const start = inp?.value.trim() || workDir() || '~';
-  // Yazılan klasör henüz yoksa (ör. ilk oturumda açılacak proje klasörü) en yakın var olan üst klasörden başla
+  // If the typed folder doesn't exist yet (e.g. a project folder to be created in the first session) start from the nearest existing parent
   let found = false;
   for (let p = start; p && !found; p = lastSep(p) > 0 ? p.slice(0, lastSep(p)) : '') found = await pickerLoad(p, true, false);
   if (!found && !(await pickerLoad('~', false, false))) { picker = null; return; }
@@ -7319,8 +7342,8 @@ function paintPicker() {
   if (!root) { root = document.createElement('div'); root.id = 'picker-root'; document.body.append(root); }
   const d = picker.data;
   if (!d) { root.innerHTML = '<div class="picker-scrim"><div class="picker"><div class="loading">Loading…</div></div></div>'; return; }
-  // Yol: ev klasörünün içindeyse ~'dan, değilse /'dan tıklanabilir parçalar
-  // Parçalar sunucudan (Windows'ta C:\ kökü ve \ ayırıcı); eski sunucuda burada hesaplanır
+  // Path: clickable segments from ~ if inside the home folder, otherwise from /
+  // Segments come from the server (on Windows C:\ root and \ separator); computed here for older servers
   const sep = d.path.includes('\\') ? '\\' : '/';
   const inHome = d.path === d.home || under(d.path, d.home);
   const rootPath = inHome ? d.home : '/';
@@ -7343,7 +7366,7 @@ function paintPicker() {
       <span class="picker-sp"></span>
       <button class="btn sm primary" type="button" data-picker-use title="${esc(d.path)}">${icon('check', 'sm')}Use ${esc(base(d.path) || (d.path === d.home ? '~' : '/'))}</button>
     </div>`;
-  // Pencere açıksa sadece içi değişir: her klasör geçişinde açılış animasyonu yeniden oynayıp telefonda "yanıp sönüyordu"
+  // If the window is open only its content changes: the opening animation replayed on every folder change and "flickered" on phone
   const box = root.querySelector('.picker');
   if (box) { const qx = box.querySelector('.picker-quick')?.scrollLeft || 0; box.innerHTML = inner; const q = box.querySelector('.picker-quick'); if (q) q.scrollLeft = qx; }
   else root.innerHTML = `<div class="picker-scrim" data-picker-scrim><div class="picker" role="dialog" aria-modal="true" aria-label="Choose a folder">${inner}</div></div>`;
@@ -7386,12 +7409,12 @@ document.addEventListener('submit', async (e) => {
   try { const r = await api('/api/browse/folder', { method: 'POST', body: { parent: picker.data.path, name } }); await pickerLoad(r.path); toast(`Created ${home(r.path)}`); }
   catch (er) { toast(er.message, false); }
 }, true);
-// Esc önce seçiciyi kapatır (altındaki pencere açık kalır)
+// Esc closes the picker first (the window below stays open)
 document.addEventListener('keydown', (e) => { if (picker && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker = null; paintPicker(); } }, true);
 
-// Geri/ileri (telefonda kenardan kaydırma dahil): adresteki sayfaya geçilir, geçmişe yeni kayıt yazılmaz
+// Back/forward (including edge swipe on phone): go to the page in the URL, no new history entry is written
 window.addEventListener('popstate', () => {
-  if (EMBED || !state.token || !state.data || pairCode()) return; // #pair= kodunu hashchange işler
+  if (EMBED || !state.token || !state.data || pairCode()) return; // hashchange handles the #pair= code
   if (document.querySelector('.viewer')) { document.querySelector('.viewer').remove(); }
   if (picker) { picker = null; paintPicker(); }
   if ($('#sheet-root').innerHTML) closeSheet();
@@ -7404,7 +7427,7 @@ window.addEventListener('popstate', () => {
   else go(h || 'office', { pop: true });
 });
 
-// War Room → All sessions: satıra tıklayınca masaüstünde War Room penceresi (telefonda tam sayfa); satırdaki düğmeler kendi işini yapar
+// War Room → All sessions: clicking a row opens the War Room window on desktop (full page on phone); buttons in the row do their own thing
 document.addEventListener('click', (e) => {
   if (!((state.route === 'warroom' && state.wrProj === 'list') || (state.route === 'project' && state.pjSesView === 'list')) || e.metaKey || e.ctrlKey || e.shiftKey) return;
   const row = e.target.closest('.wr-list .srow[data-session]');
@@ -7413,16 +7436,16 @@ document.addEventListener('click', (e) => {
   wrOpen(row.dataset.session);
 }, true);
 
-// ---------- Önizleme paneli ----------
-// Oturum bir HTML sayfası yazınca (Write / Edit / Codex "Edit files") başlıkta "Preview" hapı çıkar; panel sohbetin sağında sayfayı gösterir,
-// sayfa yeniden yazıldıkça yenilenir. Geniş ekranda ilk yazılışta kendiliğinden açılır (kapatılırsa o oturumda bir daha açılmaz).
-// Desktop: 1280px genişlikte çizilip panele sığacak kadar küçültülür; Phone: 375px. Sürümler: sunucu her yazılışta kopya saklar
-// (server/page-versions.js); eski sürüm yalıtılmış çerçevede (srcdoc + sandbox) açılır. Oturuma talimat eklenmez.
+// ---------- Preview panel ----------
+// When the session writes an HTML page (Write / Edit / Codex "Edit files") a "Preview" pill appears in the header; the panel shows the page to the right of the chat,
+// refreshing as the page is rewritten. On wide screens it opens by itself on the first write (if closed, it won't reopen in that session).
+// Desktop: drawn at 1280px wide and scaled down to fit the panel; Phone: 375px. Versions: the server keeps a copy on every write
+// (server/page-versions.js); old versions open in a sandboxed frame (srcdoc + sandbox). No instructions are added to the session.
 const PV_PAGE = /\.html?$/i;
 const PV_W = { desktop: 1280, phone: 375 };
 const pv = { sid: null, open: false, url: null, files: [], links: [], last: null, file: null, ver: null, data: null, tools: new Map(), cache: new Map(), dismissed: false, mode: store.get('aio-pv-mode') === 'phone' ? 'phone' : 'desktop', ro: null };
 
-/** Olayın yazdığı sayfalar: araç çağrısında not edilir, sonuç başarılıysa döner */
+/** Pages written by an event: noted on the tool call, returned if the result succeeded */
 function pvSeen(ev) {
   if (ev.kind === 'tool') {
     const f = toolFiles(ev).filter((x) => PV_PAGE.test(x));
@@ -7434,10 +7457,10 @@ function pvSeen(ev) {
   }
   return [];
 }
-const pvTouch = (f) => { if (pvApps.get(f)) return; pv.files = [f, ...pv.files.filter((x) => x !== f)]; pv.last = { file: f }; pvCheck(f); }; // en son yazılan önde
+const pvTouch = (f) => { if (pvApps.get(f)) return; pv.files = [f, ...pv.files.filter((x) => x !== f)]; pv.last = { file: f }; pvCheck(f); }; // most recently written first
 /**
- * Uygulamanın giriş sayfası (AI Office'in ya da Vite projesinin index.html'i): sunucusu olmadan önizlemede çalışmaz, listeye girmez ve panel
- * ona geçmez. Sunucu içeriğe bakıp söyler (page-versions → app); sonuç dosya başına bir kez sorulur.
+ * The app's entry page (AI Office's or a Vite project's index.html): doesn't work in preview without its server, isn't listed and the panel
+ * doesn't switch to it. The server decides from the content (page-versions → app); asked once per file.
  */
 const pvApps = new Map();
 async function pvCheck(f) {
@@ -7455,21 +7478,21 @@ async function pvCheck(f) {
   }
   return true;
 }
-/** Geçici klasördeki sayfa (betiğin şablonu gibi): listede durur ama panel kendiliğinden ona geçmez */
+/** Page in a temp folder (like a script's template): stays in the list but the panel doesn't switch to it by itself */
 const pvScratch = (f) => /^\/(private\/)?tmp\/|^\/var\/folders\//.test(f);
 const pvUrlName = (u) => { try { const x = new URL(u); return decodeURIComponent(x.pathname.split('/').pop() || '') || x.host; } catch { return u; } };
-/** Bu Mac'ten sunulan bir adres mi (localhost, aynı makine adı, Tailscale); sayfa ya da uzantısız yol (dev sunucusu). Değilse null */
+/** Is it an address served from this Mac (localhost, same machine name, Tailscale); a page or extensionless path (dev server). Otherwise null */
 function pvLinkUrl(href) {
   let u; try { u = new URL(href, location.href); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || !pvLocalHost(u.hostname)) return null;
   const name = decodeURIComponent(u.pathname.split('/').pop() || '');
-  if (!PV_PAGE.test(name) && (name.includes('.') || u.origin === location.origin)) return null; // dosya, resim ya da AI Office'in kendisi
+  if (!PV_PAGE.test(name) && (name.includes('.') || u.origin === location.origin)) return null; // file, image or AI Office itself
   return u.href;
 }
-/** Asistanın mesajındaki sayfa bağlantıları (taslak linki gibi): sayfa betikle yazıldıysa dosya olarak görünmez, bağlantısıyla izlenir */
+/** Page links in the assistant's message (like a draft link): if a script wrote the page it doesn't show as a file, so it is tracked by its link */
 const pvLinks = (ev) => (ev.kind === 'text' && ev.text ? [...ev.text.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => pvLinkUrl(m[1])).filter((u) => u && PV_PAGE.test(pvUrlName(u))) : []);
 const pvTouchLink = (u) => { pv.links = [u, ...pv.links.filter((x) => x !== u)]; pv.last = { url: u }; };
-/** Bağlantıyı panelde aç: oturumun yazdığı dosyaysa sürümleriyle, değilse adresiyle */
+/** Open a link in the panel: with versions if it's a file the session wrote, otherwise by its address */
 function pvOpenLink(u) {
   const f = pv.files.find((x) => base(x) === pvUrlName(u));
   if (f) { pvShow({ file: f, ver: null }); return true; }
@@ -7492,13 +7515,13 @@ function pvOnEvent(ev) {
   if (!fs.length && !ls.length) return;
   fs.forEach(pvTouch); ls.forEach(pvTouchLink);
   pvPaintPill();
-  // Panel açıksa (ya da kapatılmadıysa açılıp) en son sayfaya geçer: mesajdaki bağlantı, yoksa yazılan dosya (geçici klasördekiler hariç)
+  // If the panel is open (or was not closed, so it opens) switch to the latest page: the link in the message, otherwise the written file (excluding temp folders)
   const to = ls.at(-1) || fs.filter((f) => !pvScratch(f)).at(-1);
   if (!to) return;
   clearTimeout(pvTimer);
   pvTimer = setTimeout(async () => {
     if (!pv.open && (pv.dismissed || EMBED || chg.open || !matchMedia('(min-width: 1181px)').matches)) return;
-    if (!ls.length && await pvCheck(to)) return; // uygulamanın giriş sayfası: panel açılmaz
+    if (!ls.length && await pvCheck(to)) return; // the app's entry page: the panel doesn't open
     if (ls.length) pvOpenLink(to); else pvShow({ file: to, ver: null });
   }, 300);
 }
@@ -7508,14 +7531,14 @@ function pvPaintPill() {
   b.classList.toggle('on', pv.open);
   const n = pv.open ? (pv.url ? pvUrlName(pv.url) : pv.file && base(pv.file)) : pv.last?.url ? pvUrlName(pv.last.url) : pv.files[0] && base(pv.files[0]);
   if (n) b.innerHTML = `${icon('globe', 'sm')}Preview<span class="pg-pill-n">· ${esc(n)}</span>`;
-  renderSessionPreviews(); // birden çok önizleme varsa açılır listede toplanır
+  renderSessionPreviews(); // multiple previews are grouped in a dropdown
 }
 globalThis.document?.addEventListener('toggle', (e) => {
   const m = e.target; if (!m.classList?.contains('tb-menu') || !m.open) return;
   document.querySelectorAll('details.tb-menu[open]').forEach((x) => { if (x !== m) x.open = false; });
   const r = m.querySelector('summary').getBoundingClientRect(), l = m.querySelector('.tb-list');
-  // Ekrana göre yerleştir, sonra gerçek yerini ölçüp düzelt: üstteki bir kutu (backdrop-filter, transform) fixed'in başlangıcını kaydırabiliyor
-  // Genişlik soldayken ölçülür (sağ kenara yakınken kutu daralıp sarıyor)
+  // Position by screen, then measure the real position and correct: a box above (backdrop-filter, transform) can shift the origin of fixed
+  // Width is measured while at the left (near the right edge the box narrows and wraps)
   const y = r.bottom + 6;
   l.style.top = `${y}px`; l.style.left = '0px';
   const a = l.getBoundingClientRect();
@@ -7532,18 +7555,18 @@ function pvShow(opts = {}) {
   Object.assign(pv, opts);
   if (!pv.files.includes(pv.file)) pv.file = pv.files.find((f) => !pvScratch(f)) || pv.files[0] || null;
   if (!pv.file) return;
-  // Taslak klasöründeki sayfa (~/.ai-office/mockups) dosya olarak açılamaz (gizli klasör, files.js reddeder): adresiyle aç
+  // A page in the mockups folder (~/.ai-office/mockups) can't be opened as a file (hidden folder, files.js refuses): open it by its address
   const mu = pvMockupUrl(pv.file);
   if (mu) return pvShowUrl(mu);
   pv.open = true; pv.dismissed = false;
-  if (chg.open) chgClose(); // ikisi aynı sütunu kullanır
+  if (chg.open) chgClose(); // both use the same column
   se.classList.remove('show-ctx');
   if (!$('#pg')) se.append(html('<aside class="pg" id="pg" aria-label="Preview"></aside>'));
   se.classList.add('show-pg');
   pvPaintPill();
   pvLoad();
 }
-/** Mesajdaki bağlantıdan açılan adres (oturumun yazdığı dosya değil): aynı panel, sürüm yok */
+/** Address opened from a link in a message (not a file the session wrote): same panel, no versions */
 function pvShowUrl(url) {
   const se = $('#session'); if (!se || !state.current) return false;
   Object.assign(pv, { url, open: true, dismissed: false, data: null });
@@ -7556,8 +7579,8 @@ function pvShowUrl(url) {
   return true;
 }
 /**
- * Mesajdaki bağlantı (masaüstü): bu oturumun yazdığı sayfaysa sürümleriyle, bu Mac'ten sunulan bir sayfaysa (localhost, aynı makine adı,
- * Tailscale adresi) adresiyle sağdaki Preview'da açılır. Dış siteler, ⌘/Ctrl tıklama, telefon ve dar ekran yeni sekmede kalır.
+ * Link in a message (desktop): if it's a page this session wrote, with versions; if it's a page served from this Mac (localhost, same machine name,
+ * Tailscale address), by address, in the Preview on the right. External sites, ⌘/Ctrl click, phone and narrow screens stay in a new tab.
  */
 const pvLocalHost = (h) => h === location.hostname || h === 'localhost' || h === '127.0.0.1' || /^100\.\d+\.\d+\.\d+$/.test(h) || !h.includes('.');
 function pvFromLink(a) {
@@ -7575,7 +7598,7 @@ window.addEventListener('click', (e) => {
   const a = e.target.closest?.('#thread a[target="_blank"][href]');
   if (!a || a.hidden || !matchMedia('(min-width: 1181px)').matches) return;
   if (pvFromLink(a)) { e.preventDefault(); e.stopPropagation(); }
-}, true); // window'da yakalanır: telefona eklenmiş uygulamanın tam ekran görüntüleyicisinden önce
+}, true); // caught on window: before the full-screen viewer of the app added to the phone's home screen
 function pvClose(byUser) {
   pv.open = false; pv.data = null; pv.url = null;
   if (byUser) pv.dismissed = true;
@@ -7584,7 +7607,7 @@ function pvClose(byUser) {
   pvPaintPill();
 }
 async function pvLoad() {
-  if (pv.url) { pvPaint(); return; } // adres: çerçeve yeniden yüklenir
+  if (pv.url) { pvPaint(); return; } // address: the frame reloads
   const { sid, file } = pv;
   let d;
   try { d = await api(`/api/sessions/${sid}/page-versions?${new URLSearchParams({ path: file })}`); } catch (e) { d = { error: e.message }; }
@@ -7592,7 +7615,7 @@ async function pvLoad() {
   pv.data = d;
   pvPaint();
 }
-/** Sürüm düğmeleri: saklanan kopyalar; diskteki hal hiçbirine eşit değilse (dışarıda değişti ya da bu özellikten önce yazıldı) sonda "Now" */
+/** Version buttons: stored copies; if the file on disk matches none (changed outside or written before this feature) "Now" at the end */
 function pvChips() {
   const vers = pv.data?.versions || [];
   const chips = vers.map((v, i) => ({ key: v.id, label: `v${i + 1}`, at: v.at, live: v.current }));
@@ -7604,7 +7627,7 @@ function pvPaint() {
   const el = $('#pg'); if (!el) return;
   const d = pv.url ? { url: pv.url } : pv.data || {};
   const urlName = pv.url ? pvUrlName(pv.url) : '';
-  // Seçici: mesajlardaki sayfa bağlantıları (dosyası yazılanlar hariç; değer "u:" ile başlar) ve oturumun yazdığı sayfalar
+  // Picker: page links in messages (excluding ones whose file was written; value starts with "u:") and pages the session wrote
   const items = [...pv.links.filter((u) => !pv.files.some((f) => base(f) === pvUrlName(u))).map((u) => ({ v: `u:${u}`, n: pvUrlName(u), t: u })), ...pv.files.map((f) => ({ v: f, n: base(f), t: f }))];
   const cur = pv.url ? `u:${pv.url}` : pv.file;
   if (!items.some((i) => i.v === cur)) items.unshift(pv.url ? { v: cur, n: urlName, t: pv.url } : { v: cur, n: base(pv.file), t: pv.file });
@@ -7617,7 +7640,7 @@ function pvPaint() {
     <span class="spacer"></span>
     <button class="btn sm icon ghost" type="button" data-pg="reload" aria-label="Reload" title="Reload">${icon('refresh', 'sm')}</button>
     ${d.url ? `<button class="btn sm icon ghost" type="button" data-pg="download" aria-label="Download" title="Download this page">${icon('download', 'sm')}</button>` : ''}
-    ${d.url ? `<a class="btn sm icon ghost" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">${icon('ext', 'sm')}</a>` : ''}
+    ${d.url ? `<a class="btn sm icon ghost" href="${esc(pvFrameSrc(d.url))}" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">${icon('ext', 'sm')}</a>` : ''}
     <button class="btn sm icon ghost" type="button" data-pg="close" aria-label="Close">${icon('x', 'sm')}</button></div>`;
   if (d.error) { el.innerHTML = `${head}<div class="chg-empty">${esc(d.error)}</div>`; return; }
   if (!d.url) { el.innerHTML = `${head}<div class="chg-empty">Loading…</div>`; return; }
@@ -7625,7 +7648,7 @@ function pvPaint() {
   const vers = chips.length > 1 ? `<div class="pg-vers">${chips.map((c) => `<button type="button" class="${c === sel ? 'on' : ''}" data-pg="ver" data-ver="${esc(c.key)}" title="${c.at ? `Written ${esc(ago(c.at))}` : 'As it is on disk now'}">${c.label}</button>`).join('')}
     ${sel.live ? '' : '<span class="pg-old">Older version · images and styles come from the folder as it is now</span>'}</div>` : '';
   const src = sel.live ? pvFrameSrc(d.url) : null;
-  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(pv.url ? urlName : base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals${src && new URL(src).origin !== location.origin ? ' allow-same-origin' : ''}"></iframe></div></div>`;
+  el.innerHTML = `${head}${vers}<div class="pg-stage"><div class="pg-box ${pv.mode}"><iframe class="pg-frame" title="Preview of ${esc(pv.url ? urlName : base(pv.file))}" sandbox="allow-scripts allow-popups allow-forms allow-modals${src && !onAppPort(new URL(src)) ? ' allow-same-origin' : ''}"></iframe></div></div>`;
   const fr = el.querySelector('.pg-frame');
   if (sel.live) fr.src = src;
   else pvOldVersion(sel.key).then((h) => { if (fr.isConnected && h != null) fr.srcdoc = h; });
@@ -7635,23 +7658,26 @@ function pvPaint() {
   pvFit();
 }
 /**
- * Çerçevenin adresi: AI Office'le aynı kökenden gelen taslak (/_mockups) ve dosya linki (/files) sunucunun sayfa portundan açılır
- * (server/index.js PAGES_PORT). Aynı kökende sandbox allow-same-origin'siz olmak zorunda; orada localStorage ve fetch çalışmıyor, sayfa boş kalıyordu.
- * Ayrı kökende sayfa kısıtlamasız çalışır ve AI Office'in verisine erişemez. Sayfa portu yoksa (eski sunucu, port dolu) adres aynen.
+ * Frame address: a mockup (/_mockups) or file link (/files) from AI Office's own origin opens from the server's pages port
+ * (server/index.js PAGES_PORT). On the same origin the sandbox must lack allow-same-origin; there localStorage and fetch failed and the page stayed blank.
+ * On a separate origin the page runs unrestricted and can't reach AI Office's data. Without a pages port (old server, port busy) the address is unchanged.
  */
 function pvMockupUrl(file) {
   const dir = state.data?.settings?.mockups_dir;
   if (!dir || !file?.startsWith(`${dir}/`)) return null;
   return new URL(`/_mockups/${file.slice(dir.length + 1).split('/').map(encodeURIComponent).join('/')}`, location.href).href;
 }
+const portOf = (u) => u.port || (u.protocol === 'https:' ? '443' : '80');
+/** A link to AI Office's own port, under any of this computer's names (localhost, 127.0.0.1, its Tailscale name…) */
+const onAppPort = (u) => portOf(u) === portOf(location);
 function pvFrameSrc(href) {
   const port = state.data?.settings?.pages_port;
   let u; try { u = new URL(href, location.href); } catch { return href; }
-  if (!port || u.origin !== location.origin || !/^\/(_mockups|files)\//.test(u.pathname)) return u.href;
+  if (!port || !onAppPort(u) || !/^\/(_mockups|files)\//.test(u.pathname)) return u.href;
   u.port = String(port);
   return u.href;
 }
-/** Eski sürümün içeriği; göreli css/js/resimler şimdiki klasörden (imzalı link) gelsin diye <base> eklenir */
+/** Content of an old version; a <base> is added so relative css/js/images come from the current folder (signed link) */
 async function pvOldVersion(vid) {
   if (!pv.cache.has(vid)) {
     try {
@@ -7662,7 +7688,7 @@ async function pvOldVersion(vid) {
   }
   return pv.cache.get(vid);
 }
-/** Seçili sayfayı indirir: eski sürümse saklanan kopya, değilse diskteki hal ya da adresteki sayfa (sadece HTML; göreli css/resimler gelmez) */
+/** Downloads the selected page: the stored copy if it's an old version, otherwise the file on disk or the page at the address (HTML only; relative css/images not included) */
 async function pvDownload() {
   const name = pv.url ? pvUrlName(pv.url) : base(pv.file);
   try {
@@ -7671,7 +7697,7 @@ async function pvDownload() {
       if (!sel.live) { const v = await api(`/api/sessions/${pv.sid}/page-versions/${sel.key}`); return saveFile(name, v.html, 'text/html'); }
       return saveFile(name, await fetchBlob(pv.data.url));
     }
-    // Bu sunucunun sayfası başka adla açıldıysa (localhost ↔ Mac adı) aynı kökenden alınır; dev sunucusu izin vermezse yeni sekme
+    // If this server's page was opened under another name (localhost ↔ Mac name) fetch from the same origin; if the dev server doesn't allow it, new tab
     const u = new URL(pv.url);
     if (u.port === location.port) { u.protocol = location.protocol; u.host = location.host; }
     saveFile(name, await fetchBlob(u.href));
@@ -7685,18 +7711,18 @@ async function fetchBlob(url) {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.blob();
 }
-/** Metni ya da blob'u dosya olarak indirir */
+/** Downloads text or a blob as a file */
 function saveFile(name, data, type = 'text/plain') {
   const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type: `${type};charset=utf-8` }));
   const a = document.createElement('a'); a.href = url; a.download = name || 'download'; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-/** Çerçeve seçilen genişlikte çizilir, panele sığacak kadar küçültülür; yükseklik panelin boyu */
+/** The frame is drawn at the chosen width and scaled down to fit the panel; height is the panel's height */
 function pvFit() {
   const st = $('#pg .pg-stage'); const box = $('#pg .pg-box'); const fr = $('#pg .pg-frame');
   if (!st || !box || !fr) return;
   const w = PV_W[pv.mode];
-  const bw = box.offsetWidth - box.clientWidth; // çerçeve kenarlığı (telefonda kalın)
+  const bw = box.offsetWidth - box.clientWidth; // frame border (thick on phone)
   const k = Math.min(1, (st.clientWidth - 24 - bw) / w);
   const h = Math.max(200, (st.clientHeight - 24 - bw) / k);
   const fh = pv.mode === 'phone' ? Math.min(h, 812) : h;
@@ -7728,15 +7754,15 @@ document.addEventListener('change', (e) => {
   pvPaintPill(); pvLoad();
 });
 
-// ---------- Diff & review, tur geri alma (Rewind) ----------
-// Sunucu her kullanıcı mesajında oturum klasörünün git anlık görüntüsünü alır (server/changes.js). Başlıkta "Changes" hapı (oturumun başından),
-// her turdan sonra sohbette "Changed N files" kartı, sağda panel (telefonda tam ekran): This turn | Whole session, satıra yorum,
-// "Send N comments to agent". Rewind: kendi mesajının üstüne gelince (telefonda uzun bas) "Rewind to here" / "Edit & resend".
+// ---------- Diff & review, turn rewind (Rewind) ----------
+// The server takes a git snapshot of the session folder on every user message (server/changes.js). A "Changes" pill in the header (since session start),
+// after each turn a "Changed N files" card in the chat, a panel on the right (full screen on phone): This turn | Whole session, comments per line,
+// "Send N comments to agent". Rewind: hover over your own message (long press on phone) for "Rewind to here" / "Edit & resend".
 const chg = { sid: null, open: false, scope: 'turn', turn: null, data: null, turns: [], whole: null, reason: null, comments: new Map(), editing: null, loading: false, confirm: null };
-const rw = { events: [] }; // görülen rewind / rewind_undo olayları (soluklaştırma aralıkları)
-const CHG_LINES = 1500; // dosya başına en çok bu kadar diff satırı çizilir
+const rw = { events: [] }; // seen rewind / rewind_undo events (fade ranges)
+const CHG_LINES = 1500; // at most this many diff lines are drawn per file
 
-/** Oturum açıldı: durum sıfırlanır (başka oturumsa), hap ve kartlar yüklenir, geri alınmış turlar soluklaşır */
+/** Session opened: state reset (if another session), pill and cards loaded, rewound turns faded */
 function chgOpened(d) {
   const id = d.session.id;
   if (chg.sid !== id) Object.assign(chg, { sid: id, open: false, scope: 'turn', turn: null, data: null, turns: [], whole: null, reason: null, editing: null, confirm: null });
@@ -7749,7 +7775,7 @@ let chgTimer = null, chgPanelTimer = null;
 function chgOnEvent(ev) {
   if (!state.current || state.current.id !== chg.sid) return;
   if (['user', 'result', 'rewind', 'rewind_undo', 'status'].includes(ev.kind)) { clearTimeout(chgTimer); chgTimer = setTimeout(chgLoadTurns, ev.kind === 'status' ? 1500 : 700); }
-  // Panel açıkken ajan dosya yazdıkça panel tazelenir (seyrek)
+  // While the panel is open it refreshes as the agent writes files (throttled)
   if (chg.open && ['tool_result', 'result'].includes(ev.kind)) { clearTimeout(chgPanelTimer); chgPanelTimer = setTimeout(() => chgLoad(), 1500); }
 }
 async function chgLoadTurns() {
@@ -7767,7 +7793,7 @@ function chgPaintPill() {
   b.classList.toggle('on', chg.open);
   b.innerHTML = w ? `${icon('file', 'sm')}Changes${w.files ? ` · ${w.files} ${w.files === 1 ? 'file' : 'files'} <span class="chg-a">+${w.add}</span> <span class="chg-d">−${w.del}</span>` : ''}` : `${icon('file', 'sm')}Changes`;
 }
-/** Her turun sonunda (sonraki kullanıcı mesajından önce) "Changed N files" kartı; süren turda kart yok (hap ve panel gösterir) */
+/** At the end of each turn (before the next user message) a "Changed N files" card; no card for the running turn (pill and panel show it) */
 function chgPaintCards() {
   const th = $('#thread'); if (!th || state.current?.id !== chg.sid) return;
   th.querySelectorAll('.chg-card').forEach((c) => c.remove());
@@ -7778,7 +7804,7 @@ function chgPaintCards() {
     const u = users.find((x) => Number(x.dataset.seq) === t.seq); if (!u) continue;
     const next = users.find((x) => Number(x.dataset.seq) > t.seq);
     const end = next ? Number(next.dataset.seq) : Infinity;
-    // Kart turun son satırının hemen arkasına (rewind çizgisi gibi sonradan gelen notların önüne)
+    // Card right after the turn's last row (before later notes such as the rewind line)
     const own = [...th.querySelectorAll(':scope > [data-seq]:not(.rw-line):not(.chg-card)')].filter((x) => Number(x.dataset.seq) >= t.seq && Number(x.dataset.seq) < end);
     const card = html(`<div class="chg-card" data-seq="${t.seq}"><span class="chg-ic">±</span><div class="chg-ct"><b>Changed ${t.files} ${t.files === 1 ? 'file' : 'files'}</b><small>${t.last ? 'this turn' : 'in this turn'} · <span class="chg-a">+${t.add}</span> <span class="chg-d">−${t.del}</span></small></div><button class="btn sm" type="button" data-chg="turn" data-turn="${t.seq}">View changes</button></div>`);
     (own.at(-1) || u).after(card);
@@ -7799,7 +7825,7 @@ function chgShow(opts = {}) {
   const se = $('#session'); if (!se || !state.current) return;
   Object.assign(chg, opts, { open: true });
   se.classList.remove('show-ctx');
-  if (pv.open) pvClose(); // ikisi aynı sütunu kullanır
+  if (pv.open) pvClose(); // both use the same column
   if (!$('#chg')) se.append(html('<aside class="chg" id="chg" aria-label="Changes"></aside>'));
   se.classList.add('show-chg');
   chgPaintPill();
@@ -7807,7 +7833,7 @@ function chgShow(opts = {}) {
 }
 function chgClose() { chg.open = false; chg.editing = null; $('#session')?.classList.remove('show-chg'); $('#chg')?.remove(); chgPaintPill(); }
 
-/** git diff metni → dosyalar ve satırlar (eski/yeni satır numarasıyla) */
+/** git diff text → files and lines (with old/new line numbers) */
 function chgParse(patch) {
   const files = []; let f = null, h = null, o = 0, n = 0;
   for (const line of patch.split('\n')) {
@@ -7896,11 +7922,11 @@ function chgReviewText() {
   const list = chgComments();
   return ['Review comments on your changes:', '', ...list.map((c, i) => `${i + 1}. \`${c.path}:${c.line}\`${c.side === 'old' ? ' (removed line)' : ''}\n   > ${c.quote.trim().slice(0, 200)}\n   ${c.text.replace(/\n/g, '\n   ')}`)].join('\n');
 }
-/** Başka bir model incelesin: New session penceresi diff'le dolu açılır (başka sağlayıcının hesabı önde); Start'a basılmadan bir şey çalışmaz */
+/** Have another model review: the New session window opens prefilled with the diff (another provider's account first); nothing runs until Start is pressed */
 function chgReview() {
   const s = state.current; const d = chg.data; if (!s || !d?.patch) return;
   const accts = (state.data?.accounts || []).filter((a) => a.enabled);
-  // Önce başka sağlayıcının abonelik hesabı (ek ücret yok), sonra API hesabı, yoksa aynı sağlayıcının başka hesabı
+  // First another provider's subscription account (no extra cost), then an API account, otherwise another account of the same provider
   const pick = accts.find((a) => a.provider !== s.provider && a.auth === 'subscription') || accts.find((a) => a.provider !== s.provider) || accts.find((a) => a.id !== s.account_id) || accts[0];
   const MAX = 40000;
   const patch = d.patch.length > MAX ? `${d.patch.slice(0, MAX)}\n… (diff cut here; ${d.files.length} files changed in total)` : d.patch;
@@ -7929,7 +7955,7 @@ document.addEventListener('click', async (e) => {
       const text = chgReviewText(); const sid = chg.sid;
       t.disabled = true;
       try {
-        const how = await sendOrQueue(sid, text); // mesaj kuyruğu bölümünde: boştaysa gönderir, çalışıyorsa sıraya koyar
+        const how = await sendOrQueue(sid, text); // in the message queue section: sends if idle, queues if running
         chg.comments.set(sid, []); chg.editing = null; chgPaint();
         toast(how.queued ? 'The agent is busy: comments are queued and go when it finishes' : 'Comments sent to the agent');
       } catch (er) { t.disabled = false; toast(er.message, false); }
@@ -7957,7 +7983,7 @@ document.addEventListener('submit', (e) => {
   const [path, side, line] = key.split('\n');
   const list = chgComments().filter((c) => chgKey(c.path, c.side, c.line) !== key);
   if (text) {
-    // Satırın metni diff'ten (yorumla birlikte ajana gider)
+    // The row's text from the diff (goes to the agent with the comment)
     let quote = '';
     for (const fl of chg.data?.files || []) if (fl.path === path) for (const h of fl.hunks) for (const l of h.lines) if ((side === 'old' ? l.t === 'del' && l.o : l.t !== 'del' && l.n) === Number(line)) quote = l.s;
     list.push({ path, side, line: Number(line), quote, text });
@@ -7976,7 +8002,7 @@ function rwDecorate(n, ev) {
   n.dataset.seq = ev.seq;
   n.append(html(`<span class="rw-hov"><button class="btn xs" type="button" data-rw="rewind" data-seq="${ev.seq}" title="Go back to just before this message">${icon('back', 'sm')}Rewind to here</button><button class="btn xs" type="button" data-rw="edit" data-seq="${ev.seq}" title="Go back and put this message in the box to change it">${icon('pencil', 'sm')}Edit &amp; resend</button></span>`));
 }
-/** Geri alınmış turlar: Undo edilmemiş her rewind olayı [fromSeq, rewindSeq) aralığını gizler; "Show" soluk gösterir */
+/** Rewound turns: each rewind event not undone hides the range [fromSeq, rewindSeq); "Show" shows them faded */
 function rwRanges() {
   const undone = new Set(rw.events.filter((e) => e.kind === 'rewind_undo').map((e) => e.of));
   return rw.events.filter((e) => e.kind === 'rewind' && e.fade && !undone.has(e.seq)).map((e) => ({ from: e.fromSeq, to: e.seq }));
@@ -7995,7 +8021,7 @@ function rwApply() {
   for (const line of th.querySelectorAll('.rw-line')) {
     const seq = Number(line.dataset.rwseq);
     line.classList.toggle('undone', undone.has(seq));
-    // Sohbet geri alındıktan sonra yeni mesaj yazıldıysa Undo yok (sunucu da reddeder)
+    // If a new message was written after the chat was rewound, no Undo (the server refuses too)
     line.classList.toggle('noundo', !!line.dataset.fade && lastUser > seq);
   }
 }
@@ -8007,7 +8033,7 @@ function rwEvent(ev) {
   }
   rwApply();
 }
-/** Rewind olayı akıştan gelmediyse (oturum kapalıyken yazıldı) burada çizilir */
+/** If the rewind event didn't come from the stream (written while the session was closed) it is drawn here */
 function rwLocal(ev) {
   if (!ev?.seq || ev.seq <= state.lastSeq) return;
   state.lastSeq = ev.seq;
@@ -8048,7 +8074,7 @@ async function rwDo(form) {
   try {
     const r = await api(`/api/sessions/${s.id}/rewind`, { method: 'POST', body: { seq, code: what !== 'conv', conv: what !== 'code' } });
     if (r.handoff) {
-      // Gemini/Kimi: o mesaja kadarki konuşmayla yeni sürüm (devir notu); yazılı mesaj yeni oturumun kutusuna
+      // Gemini/Kimi: new version with the conversation up to that message (handoff note); the typed message goes into the new session's box
       const h = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: s.account_id, mode: s.mode, history: true, before: seq } });
       if (put && text) setDraft(h.id, text);
       closeSheet();
@@ -8089,7 +8115,7 @@ document.addEventListener('click', (e) => {
   }
 });
 document.addEventListener('submit', (e) => { if (e.target.id === 'rw-form') { e.preventDefault(); rwDo(e.target); } });
-// Telefonda uzun basınca mesajın Rewind düğmeleri çıkar
+// On phone a long press shows the message's Rewind buttons
 let rwPress = null;
 document.addEventListener('touchstart', (e) => {
   const m = e.target.closest?.('#thread .msg-user[data-seq]'); if (!m || e.target.closest('[data-rw]')) return;
@@ -8097,14 +8123,14 @@ document.addEventListener('touchstart', (e) => {
   rwPress = setTimeout(() => { document.querySelectorAll('.msg-user.rw-show').forEach((x) => x !== m && x.classList.remove('rw-show')); m.classList.add('rw-show'); navigator.vibrate?.(10); }, 500);
 }, { passive: true });
 for (const ev of ['touchend', 'touchmove', 'touchcancel']) document.addEventListener(ev, () => clearTimeout(rwPress), { passive: true });
-// ---------- Mesaj kuyruğu ----------
-// Ajan çalışırken Send → Queue: mesaj sunucudaki kuyruğa girer, tur bitince sırayla gider (server/queue.js).
-// ⌘Enter turu durdurup hemen gönderir. Onay beklerken gönderilmez; hata, limit, Stop ya da yeniden başlatma kuyruğu durdurur.
+// ---------- Message queue ----------
+// While the agent runs Send → Queue: the message enters the server-side queue and goes out in order when the turn ends (server/queue.js).
+// ⌘Enter stops the turn and sends immediately. Not sent while waiting for approval; error, limit, Stop or restart pauses the queue.
 const Q_REASON = { restart: 'AI Office restarted', stopped: 'you stopped the agent', error: 'the last turn ended with an error', limited: 'usage limit reached', closed: 'the session closed', moved: 'this session moved to a new version', failed: 'the next message could not be sent' };
 const qState = { sid: null, items: [], paused: null, editing: null, drag: null };
 const qBusy = () => ['running', 'waiting'].includes(state.current?.live);
 
-/** Diğer özellikler için (ör. diff incelemesinin yorumları): oturum boştaysa gönder, çalışıyorsa kuyruğa koy */
+/** For other features (e.g. diff review comments): send if the session is idle, queue if running */
 async function sendOrQueue(sessionId, text) {
   const s = state.current?.id === sessionId ? state.current : gridSession(sessionId);
   if (['running', 'waiting'].includes(s?.live)) {
@@ -8117,7 +8143,7 @@ async function sendOrQueue(sessionId, text) {
   return { queued: false, seq: r.seq };
 }
 
-/** Mesaj kutusundan: Enter kuyruğa, ⌘Enter (now) çalışan turu durdurup hemen gönderir */
+/** From the message box: Enter queues, ⌘Enter (now) stops the running turn and sends immediately */
 async function qSubmit(now) {
   const ta = $('#composer-text'), id = state.current?.id;
   const text = ta?.value.trim();
@@ -8136,7 +8162,7 @@ async function qSubmit(now) {
   finally { btn.disabled = false; }
 }
 
-/** Oturum açılınca: kuyrukta mesaj varsa listeyi getir */
+/** When a session opens: fetch the list if there are queued messages */
 function qOpen(s) {
   Object.assign(qState, { sid: s.id, items: [], paused: s.queue_paused || null, editing: null });
   qRender();
@@ -8145,18 +8171,18 @@ function qOpen(s) {
 async function qLoad() {
   const id = qState.sid;
   if (!id) return;
-  try { const r = await api(`/api/sessions/${id}/queue`); if (qState.sid === id) qPaint(r); } catch { /* sonra yine denenir */ }
+  try { const r = await api(`/api/sessions/${id}/queue`); if (qState.sid === id) qPaint(r); } catch { /* retried later */ }
 }
 let qLoadTimer;
 const qLoadSoon = () => { clearTimeout(qLoadTimer); qLoadTimer = setTimeout(qLoad, 120); };
 function qPaint(r) { qState.items = r.items || []; qState.paused = r.paused || null; qRender(); }
-/** Oturum akışındaki kuyruk olayı ya da pano olayı: açık oturumun listesi tazelenir */
+/** Queue event in the session stream or a board event: the open session's list is refreshed */
 function qApply(ev) {
   if (!qState.sid || ev.id && ev.id !== qState.sid) return;
   if (ev.queued !== qState.items.length || (ev.queue_paused || null) !== qState.paused) qLoadSoon();
 }
 
-/** Send düğmesi çalışırken Queue olur (setStatus çağırır) */
+/** Send button becomes Queue while running (setStatus calls it) */
 function qSyncBusy(busy) {
   const b = $('#send-btn'); if (!b) return;
   const want = busy ? 'queue' : 'send';
@@ -8174,7 +8200,7 @@ function qRender() {
   if (!box || qState.sid !== state.current?.id) return;
   const items = qState.items;
   if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
-  // Yerinde düzenleme sürerken kutuyu yeniden çizme (yazı kaybolmasın)
+  // Don't redraw the box while editing in place (keep the text)
   if (qState.editing && box.querySelector(`[data-qid="${qState.editing}"] .q-edit`)) return;
   const waiting = state.current?.live === 'waiting';
   const sub = qState.paused ? '' : waiting ? 'waits while the agent needs your approval' : qBusy() ? 'sent one by one when the agent finishes' : 'sending…';
@@ -8196,7 +8222,7 @@ function qRender() {
 
 async function qOrder(ids) {
   const id = qState.sid;
-  qState.items = ids.map((x) => qState.items.find((it) => it.id === x)).filter(Boolean); qRender(); // hemen yerine otursun
+  qState.items = ids.map((x) => qState.items.find((it) => it.id === x)).filter(Boolean); qRender(); // settle into place immediately
   try { qPaint(await api(`/api/sessions/${id}/queue/order`, { method: 'POST', body: { ids } })); } catch (e) { toast(e.message, false); qLoad(); }
 }
 async function qSaveEdit(qid, text, cancel) {
@@ -8246,7 +8272,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); qSaveEdit(qid, '', true); }
 }, true);
 document.addEventListener('focusout', (e) => { if (e.target.matches?.('#q-box .q-edit')) qSaveEdit(e.target.closest('[data-qid]').dataset.qid, e.target.value); });
-// Sürükleyerek sırala (dokunmatikte ↑↓)
+// Drag to reorder (↑↓ on touch)
 document.addEventListener('dragstart', (e) => {
   const it = e.target.closest?.('#q-box .q-item');
   if (!it || qState.editing) return;
@@ -8267,13 +8293,13 @@ document.addEventListener('drop', (e) => {
   const ids = qState.items.map((x) => x.id).filter((x) => x !== qState.drag);
   const at = ids.indexOf(it.dataset.qid);
   const from = qState.items.findIndex((x) => x.id === qState.drag), to = qState.items.findIndex((x) => x.id === it.dataset.qid);
-  ids.splice(from < to ? at + 1 : at, 0, qState.drag); // aşağı sürüklenince hedefin altına, yukarı sürüklenince üstüne
+  ids.splice(from < to ? at + 1 : at, 0, qState.drag); // dragged down: below the target; dragged up: above it
   qState.drag = null;
   qOrder(ids);
 });
 document.addEventListener('dragend', () => { qState.drag = null; document.querySelectorAll('#q-box .q-dragging, #q-box .q-over').forEach((x) => x.classList.remove('q-dragging', 'q-over')); });
 
-/** War Room kartı: "2 queued" ya da "queue paused" (telefonda kısa) */
+/** War Room card: "2 queued" or "queue paused" (short on phone) */
 function qTag(s) {
   if (!s.queued) return '';
   const tip = `${s.queued} queued${s.queue_paused ? ` · paused: ${Q_REASON[s.queue_paused] || s.queue_paused}` : ''}`;
@@ -8281,7 +8307,7 @@ function qTag(s) {
     ? `<span class="r-ver wr-q paused" title="${esc(tip)}"><span class="wr-q-l">queue </span>paused</span>`
     : `<span class="r-ver wr-q" title="${esc(tip)}">${s.queued}<span class="wr-q-l"> queued</span><span class="wr-q-s">q</span></span>`;
 }
-/** Pano olayı: karttaki etiket yerinde değişir, açık oturumun listesi tazelenir */
+/** Board event: the card's label changes in place, the open session's list is refreshed */
 function qBoardEvent(ev) {
   const s = state.data?.sessions.find((x) => x.id === ev.id);
   if (s) {
@@ -8293,23 +8319,23 @@ function qBoardEvent(ev) {
   }
   if (state.current?.id === ev.id) qApply(ev);
 }
-// ---------- Skills: araçların kendi skill klasörleri (sunucu: server/skills.js) ----------
-// AI Office skill tutmaz: araçların (Claude Code, Codex, Gemini CLI, Kimi Code) klasörlerini okur, gösterir. Araçlar tek listeden (PROVIDERS sırası;
-// sunucuda SKILL_TOOLS). Bir aracı açmak asıl skill'e bağlantı koyar (kopya yok); asılın aracına özgü bir şey kullanan skill'de (toolOnly) önce
-// sorulur ve o araçta kendi sürümünü yazan bir oturum hazırlanır (Start'a basınca başlar). Kullanıcı yöntem seçmez. Düzenleme yedekli (Undo).
-// Mesaj kutusunda "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri çıkar.
+// ---------- Skills: the tools' own skill folders (server: server/skills.js) ----------
+// AI Office doesn't store skills: it reads and shows the tools' (Claude Code, Codex, Gemini CLI, Kimi Code) folders. Tools come from one list (PROVIDERS order;
+// SKILL_TOOLS on the server). Turning a tool on links to the original skill (no copy); for a skill that uses something specific to its original tool (toolOnly) it first
+// asks and prepares a session that writes that tool's own version (starts on Start). The user doesn't pick a method. Edits are backed up (Undo).
+// Typing "/" in the message box (also "$" in Codex) lists the skills of that session's tool.
 state.skills = null; state.skillUsage = null; state.skillQ = ''; state.skillOpen = null; state.skillDetail = null; state.skillEdit = false; state.skillDraft = null;
 state.skillTool = 'all'; state.skillSrc = 'all'; state.skillSort = store.get('aio-skill-sort') || 'group'; state.skillProj = null; state.skillAsk = null;
 let skillsLoading = null, skillsAt = 0, skillQTimer = null;
 const SK_TOOLS = Object.keys(PROVIDERS);
-const SK_TC = { claude: '#d97757', openai: '#10a37f', gemini: '#4f7df3', kimi: '#6d5dfc' }; // aracın vurgu rengi (soru kutusu, satır)
+const SK_TC = { claude: '#d97757', openai: '#10a37f', gemini: '#4f7df3', kimi: '#6d5dfc' }; // the tool's accent color (prompt box, row)
 const SK_SRC = { mine: 'Mine', project: 'Projects', claudeai: 'claude.ai', plugin: 'Plugins', builtin: 'Built-in' };
 const SK_ORDER = ['mine', 'project', 'claudeai', 'plugin', 'builtin'];
-const skOn = (t) => (state.data?.accounts || []).some((a) => a.enabled && a.provider === t); // bu Mac'te kurulu (AI Office'te hesabı var)
+const skOn = (t) => (state.data?.accounts || []).some((a) => a.enabled && a.provider === t); // installed on this Mac (has an account in AI Office)
 const skHas = (it, t) => !!it.avail?.[t];
 const skMissing = (it) => SK_TOOLS.filter((t) => !skHas(it, t));
 const skEvery = (it) => !skMissing(it).length;
-const skNeedsOwn = (it, t) => !!it.toolOnly?.length && t !== it.origin.tool; // o araçta kendi sürümü gerekir
+const skNeedsOwn = (it, t) => !!it.toolOnly?.length && t !== it.origin.tool; // needs its own version in that tool
 const skNames = (ts) => ts.map((t) => PROVIDERS[t].name).join(', ');
 const skIni = (n) => n.split(/[\s:._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 const skGroup = (it) => (it.source === 'project' ? project(it.scope)?.name || 'Project' : it.source === 'builtin' ? `${PROVIDERS[it.origin.tool]?.name} built-in` : it.source === 'mine' ? 'Mine' : it.group);
@@ -8328,7 +8354,7 @@ function loadSkillUsage() {
   state.skillUsageBusy = true;
   api('/api/skills/usage').then((u) => { state.skillUsage = u; paintSkills(); }).catch(() => {}).finally(() => { state.skillUsageBusy = false; });
 }
-/** Son 30 günde kaç kez kullanıldı (Claude: Skill aracı ve /komut; Codex: SKILL.md okuması). Kullanım henüz gelmediyse null. */
+/** How many times used in the last 30 days (Claude: Skill tool and /command; Codex: SKILL.md reads). null if usage hasn't arrived yet. */
 function skillUses(it) {
   const u = state.skillUsage; if (!u) return null;
   let n = 0;
@@ -8365,7 +8391,7 @@ function skillsBodyHTML() {
   const all = state.skills;
   if (!all) return '<div class="dim">Loading…</div>';
   if (state.skillProj && !project(state.skillProj)) state.skillProj = null;
-  // Araç kutuları: hepsi, her araç (kurulu değilse "not set up"; açılanlar "ready" bekler), her yerde olanlar
+  // Tool boxes: all, each tool ("not set up" if not installed; enabled ones wait for "ready"), those available everywhere
   const n = (f) => all.filter(f).length;
   const tile = (k, mark, big, label, off = false) => `<button type="button" class="sk-tile ${state.skillTool === k ? 'on' : ''} ${off ? 'off' : ''}" data-sktool="${k}" aria-pressed="${state.skillTool === k}">${mark}<span><b>${big}</b><small>${label}</small></span></button>`;
   const tiles = tile('all', `<span class="sk-tmark">${icon('bolt', 'sm')}</span>`, all.length, 'skills on this Mac')
@@ -8407,7 +8433,7 @@ function skillCard(it) {
       <span class="sk-of">${skEvery(it) ? '<b>Everywhere</b>' : `${it.tools.length} of ${SK_TOOLS.length}`}</span>${skillUseChip(it)}<span class="spacer"></span>
       ${miss.length ? `<button type="button" class="sk-every" data-skevery="${it.id}" title="Use it in ${esc(skNames(miss))} too">${icon('plus', 'sm')}Everywhere</button>` : ''}</span></div>`;
 }
-/** Soru kutusu: bu araç(lar)da kendi sürümü gerekiyor. Tek araçsa o aracın satırının altında, birden çoksa listenin üstünde. */
+/** Prompt box: needs its own version in this tool/these tools. Under that tool's row if one tool, above the list if several. */
 function skillAskHTML(it, tools) {
   const ready = tools.filter(skOn), notset = tools.filter((t) => !skOn(t)), one = tools.length === 1;
   return `<div class="sk-ask" style="--tc:${one ? SK_TC[tools[0]] || '#0ea5e9' : '#0ea5e9'}"><b>${tools.map(provMark).join('')}${esc(skNames(tools))} ${one ? 'needs its' : 'need their'} own version</b>
@@ -8462,18 +8488,18 @@ async function openSkill(id, quiet) {
 }
 async function skillsChanged() { await loadSkills(true); if (state.skillOpen && state.skills.some((x) => x.id === state.skillOpen)) await openSkill(state.skillOpen, true); else { state.skillOpen = null; paintSkills(); } }
 const skAccount = (tool) => { const accs = (state.data?.accounts || []).filter((a) => a.enabled && a.provider === tool); if (!accs.length) toast(`Add a ${PROVIDERS[tool].name} account first (Settings → Accounts)`, false); return accs[0] || null; };
-/** New session (bizim pencere) bu skill seçili: seçili hesabın aracında açıksa o, değilse skill'in açık olduğu ilk kurulu araç; proje skill'inde proje ve klasörü. Start'a basılmadan bir şey çalışmaz. */
+/** New session (our window) with this skill selected: the selected account's tool if enabled there, otherwise the first installed tool where the skill is enabled; for a project skill, the project and its folder. Nothing runs until Start is pressed. */
 function skillNewSession(it) {
   const cur = acct(draft.accts[0])?.provider;
   const tool = skHas(it, cur) && skOn(cur) ? cur : SK_TOOLS.find((t) => skHas(it, t) && skOn(t));
   if (!tool) { toast('Turn it on for a tool you have set up first', false); return; }
   if (cur !== tool) { const acc = skAccount(tool); if (!acc) return; draft.accts = [acc.id]; }
   draft.mode = 'agent'; draft.compare = false; draft.skill = it.id;
-  // Proje skill'i: oturum skill'in bulunduğu klasörde açılır (araç skill'i oradan görür)
+  // Project skill: the session opens in the folder holding the skill (the tool sees the skill from there)
   if (it.scope !== 'general' && project(it.scope)) { draft.project = it.scope; const a = it.avail[tool]; if (a.root) { draft.cwd = home(a.root); draft.cwdTouched = true; } else draft.cwdTouched = false; }
   closeSheet(); sheetNew();
 }
-/** "Create with …": o aracın oturumu aracın skill klasöründe (genel ya da süzülen projenin), ilk mesaj hazır; Start'a basınca başlar */
+/** "Create with …": a session of that tool in the tool's skill folder (global or the filtered project's), first message prefilled; starts when Start is pressed */
 async function skillCreate(tool = 'claude') {
   if (!skAccount(tool)) return;
   const p = state.skillProj ? project(state.skillProj) : null;
@@ -8485,7 +8511,7 @@ async function skillCreate(tool = 'claude') {
   draft.text = `Help me write a new skill. First ask me what it should do and when it should be used. Then create <skill-name>/SKILL.md in this folder (${home(cwd)}${p ? `, in the ${p.name} project` : ', so every session can use it'}): frontmatter with name and a description that says when to use it, then short instructions, plus any helper files it needs. Use the skill-creator skill if you have it.`;
   closeSheet(); sheetNew();
 }
-/** "Make … version": hedef araçta, asılı okuyup aracın kendi araçlarıyla aynı işi yapan sürümü aracın klasörüne yazan oturum (Start'a basınca) */
+/** "Make … version": a session in the target tool that reads the original and writes a version doing the same job with the tool's own tools into the tool's folder (on Start) */
 async function skillAdapt(it, tool) {
   const acc = skAccount(tool); if (!acc) return false;
   const proj = it.scope !== 'general' ? it.scope : '';
@@ -8500,7 +8526,7 @@ async function skillAdapt(it, tool) {
 }
 const skEnable = (it, t) => api(`/api/skills/${it.id}/enable`, { method: 'POST', body: { to: t } });
 const skDisable = (it, t) => api(`/api/skills/${it.id}/disable`, { method: 'POST', body: { to: t } });
-/** Bir aracı aç / kapat. Açarken kendi sürümü gerekiyorsa önce o aracın satırının altında sorulur. */
+/** Turn a tool on / off. If turning on needs its own version, ask first under that tool's row. */
 async function skillToggle(it, t) {
   const name = PROVIDERS[t].name;
   if (!skHas(it, t)) {
@@ -8521,7 +8547,7 @@ async function skillToggle(it, t) {
   } catch (e) { toast(e.message, false); }
   await skillsChanged();
 }
-/** Her yerde: olduğu gibi çalıştığı araçlara bağlantı; kendi sürümü gerekenler için panelde tek soru */
+/** Everywhere: link to the tools where it works as is; one question in the panel for those that need their own version */
 async function skillEverywhere(it) {
   const miss = skMissing(it), own = miss.filter((t) => skNeedsOwn(it, t)), link = miss.filter((t) => !skNeedsOwn(it, t)), done = [];
   for (const t of link) { try { await skEnable(it, t); done.push(t); } catch (e) { toast(e.message, false); break; } }
@@ -8546,7 +8572,7 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-skevery], [data-sksw], [data-skact], [data-skfile], [data-sktool], [data-sksrc], [data-sksort], [data-skproj], [data-skillsproj], [data-skill], .sk-pick [data-skpick]');
   if (!t) return;
   const d = t.dataset;
-  if (d.skpick !== undefined) return; // mesaj kutusundaki seçici kendi mousedown'unda
+  if (d.skpick !== undefined) return; // the picker in the message box handles its own mousedown
   if (d.skillsproj) { state.skillProj = d.skillsproj; state.skillSrc = 'all'; state.skillTool = 'all'; state.skillQ = ''; go('skills'); return; }
   if (d.skevery) { e.stopPropagation(); const it = state.skills?.find((x) => x.id === d.skevery); if (it) { t.disabled = true; await skillEverywhere(it); } return; }
   if (d.sktool) { state.skillTool = d.sktool; paintSkills(); return; }
@@ -8563,7 +8589,7 @@ document.addEventListener('click', async (e) => {
     case 'back': state.skillFile = null; paintSkills(); break;
     case 'new': if (it) skillNewSession(it); break;
     case 'make': {
-      // Birden çok araç: sırayla (her biri kendi oturum penceresinde); sıradakiler soru kutusunda kalır
+      // Several tools: one after another (each in its own session window); the rest stay in the question box
       const ask = state.skillAsk; if (!it || !ask) break;
       const next = ask.tools.find(skOn); if (!next) break;
       if (await skillAdapt(it, next)) { const rest = ask.tools.filter((x) => x !== next); state.skillAsk = rest.some(skOn) ? { id: it.id, tools: rest } : null; paintSkills(); }
@@ -8585,9 +8611,9 @@ document.addEventListener('input', (e) => {
 });
 
 /**
- * Proje sayfası → Skills sekmesi: sadece projenin klasörlerindeki skill'ler (hangi araçlarda açık). Genel skill'ler burada gösterilmez
- * (kullanıcı: hepsi projeye eklenmiş gibi görünüyordu). Yoksa yazdır (Create with …) ya da elindeki bir skill klasörünü ekle (kopyalanır).
- * Satıra tıklayınca Skills sayfasında o skill açılır (o projeyle süzülü).
+ * Project page → Skills tab: only skills in the project's folders (and which tools they are on). Global skills are not shown here
+ * (otherwise they all looked added to the project). If none, have one written (Create with …) or add a skill folder you have (it is copied).
+ * Clicking a row opens that skill on the Skills page (filtered to this project).
  */
 function projSkills(pid) {
   if (!state.skills) { loadSkills().then(() => { const el = $('#wr-pj-side'); if (el && projOn(pid) && state.projTab === 'skills') el.innerHTML = wrProjSide(pid); }); return '<div class="dim">Loading…</div>'; }
@@ -8604,7 +8630,7 @@ function projSkills(pid) {
       ${mine.length ? `<div class="pjsk-list">${mine.map(row).join('')}</div><p class="pjsk-note">Used only by sessions opened in this project’s folders.</p>`
         : `<div class="pjsk-empty"><p><b>No skills in this project yet.</b> Write a new one, or pick one from your skills library (or a folder). Project skills live in the project folder, travel with it, and are used only by sessions opened here.</p><div class="sk-acts">${add}</div></div>`}</section>`;
 }
-/** Select from library: kütüphanedeki (Skills sayfası) skill'ler; seçilen projenin .claude/skills'ine kopyalanır. Altta klasörden ekleme. */
+/** Select from library: skills in the library (Skills page); the chosen one is copied into the project's .claude/skills. Add from a folder at the bottom. */
 function sheetSkillLib(pid) {
   const p = project(pid); if (!p) return;
   const list = (state.skills || []).filter((it) => it.scope !== pid).sort((a, b) => a.name.localeCompare(b.name));
@@ -8619,7 +8645,7 @@ function sheetSkillLib(pid) {
     <div class="sheet-foot"><button class="btn sm" type="button" data-browse="pjsk-import" title="A folder with a SKILL.md (or a folder of skill folders), e.g. one a colleague shared">${icon('folder', 'sm')}Add from a folder…</button><input type="hidden" id="pjsk-import" data-pid="${esc(pid)}" value=""><span class="spacer"></span><button class="btn ghost" type="button" data-close>Close</button></div>`);
   $('#pjsk-lib-q')?.focus();
 }
-/** Klasörden ya da kütüphaneden ekleme: projeye kopya (project_id), kütüphaneye bağlantı */
+/** Adding from a folder or the library: copy into the project (project_id), link into the library */
 async function skillImport(from, pid) {
   try {
     const r = await api('/api/skills/import', { method: 'POST', body: { from, project_id: pid || undefined } });
@@ -8640,7 +8666,7 @@ document.addEventListener('click', (e) => {
   state.skillProj = b.dataset.pid || null; state.skillSrc = 'all'; state.skillTool = 'all'; state.skillQ = '';
   go('skills'); openSkill(b.dataset.skillgo);
 });
-/** War Room proje paneli: projenin kendi skill'leri tek satır (Skills sayfasına o projeyle gider) */
+/** War Room project panel: the project's own skills on one line (goes to the Skills page filtered to that project) */
 function skillsLine(pid) {
   if (!state.skills || Date.now() - skillsAt > 60_000) loadSkills().then(() => { const el = $('#wr-sk-line'); if (el && el.dataset.pid === pid) el.innerHTML = skillsLine(pid); });
   const mine = (state.skills || []).filter((it) => it.scope === pid);
@@ -8649,7 +8675,7 @@ function skillsLine(pid) {
   return `<button class="sk-line" type="button" data-skillsproj="${esc(pid)}" title="Open in Skills">${icon('bolt', 'sm')}<span>Skills: ${names}</span><span class="sk-line-go">›</span></button>`;
 }
 
-// Mesaj kutusunda skill seçici: satır başında "/" (Codex'te "$" de) yazınca o oturumun aracının skill'leri (genel + oturumun klasöründeki proje skill'leri)
+// Skill picker in the message box: typing "/" at line start (also "$" in Codex) lists the skills of that session's tool (global + project skills in the session's folder)
 const skp = { list: [], i: 0, ta: null };
 function skillChoices(s, q) {
   const tool = SK_TOOLS.includes(s?.provider) ? s.provider : null;
@@ -8685,7 +8711,7 @@ function skillPickUse(i) {
 }
 document.addEventListener('mousedown', (e) => { const b = e.target.closest('.sk-pick [data-skpick]'); if (b) { e.preventDefault(); skillPickUse(Number(b.dataset.skpick)); } });
 document.addEventListener('focusout', (e) => { if (e.target.id === 'composer-text') setTimeout(() => { if (document.activeElement?.id !== 'composer-text') skillPickClose(); }, 150); });
-// Seçici açıkken oklar / Enter / Tab / Esc seçiciye gider (gönderme ve pencere kapatma çalışmaz)
+// While the picker is open, arrows / Enter / Tab / Esc go to the picker (sending and closing the window do not fire)
 document.addEventListener('keydown', (e) => {
   if (e.target.id !== 'composer-text' || !skp.list.length || !document.querySelector('.sk-pick')) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { skp.i = (skp.i + (e.key === 'ArrowDown' ? 1 : -1) + skp.list.length) % skp.list.length; skillPick(e.target); }
@@ -8694,9 +8720,9 @@ document.addEventListener('keydown', (e) => {
   else return;
   e.preventDefault(); e.stopPropagation();
 }, true);
-// ---------- Proje Run: projenin komutları (dev server, testler…) ----------
-// Komutlar sadece AI Office'in veritabanında (repoya dosya yazılmaz). Run'a basılmadan bir şey çalışmaz; AI Office kapanınca durur.
-// War Room proje başlığında ▶ Run menüsü, yan panelde Running kutusu, oturum başlığında (klasör projeye aitse) aynı menü.
+// ---------- Project Run: the project's commands (dev server, tests…) ----------
+// Commands live only in AI Office's database (nothing is written to the repo). Nothing runs until Run is pressed; they stop when AI Office closes.
+// ▶ Run menu in the War Room project header, Running box in the side panel, same menu in the session header (if the folder belongs to the project).
 state.run = {}; // proje id -> { commands, suggestions, folder, at }
 const runOf = (pid) => state.run[pid] || null;
 const runRunning = (pid) => (runOf(pid)?.commands || []).filter((c) => c.status === 'running');
@@ -8715,7 +8741,7 @@ function loadRun(pid, force = false) {
     return state.run[pid];
   }).catch(() => { if (state.run[pid]) state.run[pid].loading = false; return null; });
 }
-/** Oturumun klasörü projenin ana klasörünün ya da yerlerinden birinin içindeyse o proje */
+/** The project whose main folder or one of whose places contains the session's folder */
 function sessionRunProject(s) {
   if (!s?.cwd || s.mode !== 'agent') return null;
   const p = project(s.project_id);
@@ -8735,7 +8761,7 @@ function renderSessionRun() {
   if (!runOf(p.id)) loadRun(p.id);
   el.innerHTML = `<button class="tool-pill" type="button" data-runmenu="${p.id}" aria-haspopup="menu" title="Run a command of ${esc(p.name)}">${runBtnInner(p.id)}</button>`;
 }
-/** Yan paneldeki Running kutusu: çalışanlar, hata verenler ve son 10 dakikada bitenler */
+/** Running box in the side panel: running, failed, and finished in the last 10 minutes */
 function runBox(pid) {
   const r = runOf(pid);
   if (!r) { loadRun(pid); return ''; }
@@ -8754,7 +8780,7 @@ function runPreviewBtn(c) {
   return p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('globe', 'sm')}Open preview</a>`
     : `<button class="btn sm" type="button" data-pv-open="${c.port}" title="Share :${c.port} with your devices for 4 hours">${icon('globe', 'sm')}Share preview</button>`;
 }
-/** Durum: "running · 12 min · :5173 · 180 MB" ya da "failed (exit 1) 2 m ago" */
+/** Status: "running · 12 min · :5173 · 180 MB" or "failed (exit 1) 2 m ago" */
 function runState(c) {
   if (c.status === 'running') return ['running', runAge(c), c.port ? `:${c.port}` : '', c.mem ? `${c.mem} MB` : ''].filter(Boolean).join(' · ');
   const st = { ok: 'finished', failed: `failed${c.code != null ? ` (exit ${c.code})` : ''}`, stopped: 'stopped' }[c.status];
@@ -8774,7 +8800,7 @@ function runPaint(pid) {
   const sm = $('#run-sheet-menu'); if (sm && sm.dataset.pid === pid) sm.innerHTML = runMenuHtml(pid);
   const ed = $('#run-edit'); if (ed && ed.dataset.pid === pid && !ed.contains(document.activeElement)) ed.innerHTML = runEditBody(pid);
 }
-// Menü: komutlar, package.json / Makefile önerileri (+ ile listeye eklenir), Edit run commands…
+// Menu: commands, package.json / Makefile suggestions (+ adds to the list), Edit run commands…
 function runMenuHtml(pid) {
   const r = runOf(pid);
   if (!r) return '<div class="run-mh">Loading…</div>';
@@ -8790,9 +8816,9 @@ const closeRunMenu = () => $('#run-pop')?.remove();
 function openRunMenu(btn, pid) {
   const open = $('#run-pop');
   closeRunMenu();
-  if (open && open.dataset.pid === pid && open.dataset.anchor === btn.dataset.anchorId) return; // aynı düğme: kapat
+  if (open && open.dataset.pid === pid && open.dataset.anchor === btn.dataset.anchorId) return; // same button: close
   loadRun(pid, true);
-  if (matchMedia('(max-width: 860px)').matches) { // telefonda pencere
+  if (matchMedia('(max-width: 860px)').matches) { // sheet on phone
     openSheet(`${sheetHead(`Run · ${esc(project(pid)?.name || '')}`)}<div class="sheet-body run-menu" id="run-sheet-menu" data-pid="${pid}">${runMenuHtml(pid)}</div>`);
     return;
   }
@@ -8802,7 +8828,7 @@ function openRunMenu(btn, pid) {
   el.innerHTML = runMenuHtml(pid);
   document.body.append(el);
   const b = btn.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
-  const left = b.right - w >= 8 ? b.right - w : b.left; // sağa hizalı; sığmazsa düğmenin solundan
+  const left = b.right - w >= 8 ? b.right - w : b.left; // right-aligned; if it doesn't fit, to the left of the button
   el.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
   el.style.top = `${b.bottom + 6 + h > innerHeight - 8 && b.top - h - 6 > 8 ? b.top - h - 6 : b.bottom + 6}px`;
 }
@@ -8828,7 +8854,7 @@ async function runStop(id, pid) {
   if (pid) loadRun(pid, true);
   setTimeout(() => loadBackground(true), 300);
 }
-/** Hata verdi: New session o projede/klasörde, mesajda komut, çıkış kodu ve günlüğün sonu. Start'a basılmadan hiçbir şey çalışmaz. */
+/** Failed: New session in that project/folder, with the command, exit code and end of the log in the message. Nothing runs until Start is pressed. */
 async function runFix(id, pid) {
   let r;
   try { r = await api(`/api/run/${id}/logs`); } catch (e) { toast(e.message, false); return; }
@@ -8838,7 +8864,7 @@ async function runFix(id, pid) {
     text: `The run command "${r.name}" failed in ${home(r.cwd)}${r.code != null ? ` with exit code ${r.code}` : ''}.\n\nCommand: ${r.command}\n\nLast lines of its output:\n\`\`\`\n${tail || '(no output)'}\n\`\`\`\n\nFind the cause and fix it, then tell me what you changed.` });
   closeSheet(); sheetNew();
 }
-// Günlük penceresi: açıkken 1,5 sn'de bir tazelenir; en alttaysa en altta kalır
+// Log window: refreshes every 1.5 s while open; stays at the bottom if scrolled to the bottom
 let runLogTimer = null;
 function sheetRunLogs(id, pid) {
   const c = runOf(pid)?.commands.find((x) => x.id === id);
@@ -8861,7 +8887,7 @@ function sheetRunLogs(id, pid) {
   };
   tick(); runLogTimer = setInterval(tick, 1500);
 }
-// Komutları düzenle: ad, komut, klasör (boş = ana klasör), sıra, sil (Undo), öneriler
+// Edit commands: name, command, folder (empty = main folder), order, delete (Undo), suggestions
 function runEditBody(pid) {
   const r = runOf(pid);
   if (!r) return '<div class="dim">Loading…</div>';
@@ -8935,7 +8961,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRunMenu(); });
 addEventListener('resize', closeRunMenu);
 document.addEventListener('scroll', (e) => { if (!e.target.closest?.('#run-pop')) closeRunMenu(); }, true);
-// Düzenleme: alan değişince kaydedilir
+// Editing: saved when a field changes
 document.addEventListener('change', async (e) => {
   const f = e.target.closest?.('[data-runf]');
   if (!f) return;
@@ -8954,7 +8980,7 @@ document.addEventListener('submit', async (e) => {
   await loadRun(pid, true);
   const ed = $('#run-edit'); if (ed) { ed.innerHTML = runEditBody(pid); ed.querySelector('[data-runadd] input[name=name]')?.focus(); }
 }, true);
-// Çalışan komut varken durum ve süre tazelenir (War Room'da seçili proje, açık oturumun projesi)
+// While a command is running, status and duration refresh (selected project in War Room, open session's project)
 setInterval(() => {
   if (document.hidden) return;
   const pids = new Set();
@@ -8962,12 +8988,12 @@ setInterval(() => {
   if (state.route === 'session') { const p = sessionRunProject(state.current); if (p) pids.add(p.id); }
   for (const pid of pids) { const r = runOf(pid); if (!r || runRunning(pid).length || Date.now() - r.at > 30_000) loadRun(pid); }
 }, 3000);
-// ---------- Zamanlanmış görevler (War Room → Scheduled; sunucu: schedules.js) ----------
-// Kullanıcının kurduğu görev, zamanı gelince normal bir oturum açar (War Room'da ⏱). AI Office başka hiçbir şeyi kendiliğinden çalıştırmaz.
+// ---------- Scheduled tasks (War Room → Scheduled; server: schedules.js) ----------
+// A task the user set up opens a normal session when due (⏱ in War Room). AI Office runs nothing else on its own.
 state.schedules = null; state.schedulesAt = 0; state.schErr = null;
 const SCH_KINDS = { daily: 'Every day', weekdays: 'Weekdays', weekly: 'Weekly', hours: 'Every N hours', cron: 'Custom' };
 const SCH_PERMS = { readonly: 'Read-only', ask: 'Ask me', edit: 'Auto-edit' };
-// Sunucudaki permissionFor ile aynı eşleme: pencerede seçilen hesabın kendi seçeneğinin adı görünür
+// Same mapping as permissionFor on the server: the window shows the selected account's own option name
 const SCH_PERM_MAP = {
   readonly: { claude: 'plan', openai: 'read-only', gemini: 'plan', kimi: 'plan' },
   ask: { claude: 'default', openai: 'read-only', gemini: 'default', kimi: 'default' },
@@ -8996,7 +9022,7 @@ function loadSchedules(force = false) {
   api('/api/schedules').then((r) => { state.schedules = r.items; state.schErr = null; paintSchedules(); })
     .catch((e) => { state.schErr = e.status === 404 ? 'Restart AI Office to use scheduled tasks (the running server is older than this page).' : e.message; paintSchedules(); });
 }
-/** Plan'daki liste ve sayı, My Sessions'taki şerit, proje kartları ve proje sayfası yerinde güncellenir */
+/** The list and count in Plan, the strip in My Sessions, project cards and the project page update in place */
 function paintSchedules() {
   if (state.route === 'plan') paintPlanUp(); else { const l = $('#sch-list'); if (l) l.innerHTML = schList(); }
   const h = $('#sch-sub'); if (h) h.textContent = schSub();
@@ -9021,7 +9047,7 @@ function schView() {
 function schList() {
   if (!state.schedules) return state.schErr ? `<p class="wr-empty">${esc(state.schErr)}</p>` : '<div class="dim">Loading…</div>';
   if (!state.schedules.length) return `<div class="sch-empty"><p>Nothing scheduled yet.</p><p class="dim">A scheduled task opens a normal session at the time you pick, with the account, model and permissions you choose: a morning summary of failed pipelines, a weekly cost check. Each run shows up in Workspace marked ${icon('timer', 'sm')}.</p><button class="btn sm" type="button" data-schnew>${icon('plus', 'sm')}New scheduled task</button></div>`;
-  // Model adları hesabın model listesinden; yüklenmemişse bir kez yüklenip liste yeniden çizilir
+  // Model names from the account's model list; if not loaded, load once and redraw the list
   for (const id of new Set(state.schedules.map((x) => x.account_id))) if (acct(id) && !state.models?.[id]) getModels(id).then(() => paintSchedules());
   return `<div class="sch-rows">${state.schedules.map(schRow).join('')}</div><p class="sch-foot dim">Each run is a normal session in War Room, marked ${icon('timer', 'sm')}. If the Mac is asleep or AI Office is off at that time, the task follows its own rule when it comes back.</p>`;
 }
@@ -9043,7 +9069,7 @@ function schRow(x) {
   const model = x.model ? modelName(x.account_id, x.model) : 'Default model';
   const where = x.mode === 'chat' ? 'Chat' : p ? p.name : ['~', ''].includes(home(x.cwd || '')) ? 'Home (~)' : base(x.cwd);
   const perm = x.mode === 'chat' ? '' : SCH_PERMS[x.perm];
-  const next = !x.enabled ? 'Paused' : x.hold_reason || !x.next_run_at ? '' : `Next: ${schWhen(x.next_run_at)}`; // ertelenmişse satırda yeniden deneme zamanı var
+  const next = !x.enabled ? 'Paused' : x.hold_reason || !x.next_run_at ? '' : `Next: ${schWhen(x.next_run_at)}`; // if deferred, the row shows the retry time
   return `<div class="sch-row${x.enabled ? '' : ' off'}" style="--pc:${p ? p.color : 'var(--line)'}">
     <button class="sch-toggle${x.enabled ? ' on' : ''}" type="button" role="switch" aria-checked="${x.enabled}" data-schtoggle="${x.id}" title="${x.enabled ? 'On · click to pause' : 'Paused · click to turn on'}" aria-label="${x.enabled ? 'Pause' : 'Turn on'} ${esc(x.name)}"></button>
     <div class="sch-main">
@@ -9055,7 +9081,7 @@ function schRow(x) {
   </div>`;
 }
 
-// Pencere: yeni görev ve düzenleme aynı
+// Window: same for a new task and editing
 let schFlow = null;
 async function sheetSchedule(id = null) {
   const accounts = (state.data?.accounts || []).filter((a) => a.enabled);
@@ -9072,7 +9098,7 @@ async function sheetSchedule(id = null) {
   const f = schFlow;
   if (!accounts.some((a) => a.id === f.account)) { f.account = accounts[0].id; f.model = null; }
   const m = await getModels(f.account);
-  if (f.model === null) f.model = lightModel(f.account); // tekrar eden işler için varsayılan hafif model (seçilebilir)
+  if (f.model === null) f.model = lightModel(f.account); // default light model for recurring jobs (can be changed)
   if (!f.cwdTouched) f.cwd = home(suggestedFolder(f.project).path || '');
   const a = acct(f.account), agent = f.mode === 'agent';
   const seg = (attr, opts, cur) => `<div class="seg" role="group">${Object.entries(opts).map(([k, l]) => `<button type="button" class="${String(cur) === k ? 'on' : ''}" ${attr}="${k}" aria-pressed="${String(cur) === k}">${l}</button>`).join('')}</div>`;
@@ -9113,7 +9139,7 @@ function schPrevText() {
   if (p.error) return `<span style="color:var(--bad)">${esc(p.error)}</span>`;
   return p.upcoming.length ? `Next: ${p.upcoming.map(schWhen).map(esc).join(' · ')}` : '';
 }
-/** Pencereden alanları oku (yeniden çizimde kaybolmasın) */
+/** Read fields from the window (so they are not lost on redraw) */
 function schRead() {
   const f = schFlow; if (!f) return;
   const v = (id) => document.getElementById(id);
@@ -9211,16 +9237,16 @@ document.addEventListener('input', (e) => {
   if (['sch-time', 'sch-every', 'sch-cron'].includes(e.target.id)) { schRead(); schPreview(); }
 });
 
-// ---------- Compare: aynı soru birden çok modele (2–4 hesap/model) ----------
-// Her model normal bir oturum, bir gruba bağlı (compare_id). Listelerde grup tek kart (en acil üye temsil eder; onay bekleyen öne çıkar),
-// kart karşılaştırma ekranını açar: sütunlar Grid bölmesiyle aynı çerçeve (mesaj kutusu gizli), altta ortak mesaj kutusu.
-// Code modunda sadece okuma (plan / read-only): aynı klasörde yazan modeller birbirini ezer. "Continue with this" diğerlerini arşivler (Undo'lu).
+// ---------- Compare: same question to several models (2–4 accounts/models) ----------
+// Each model is a normal session tied to a group (compare_id). In lists the group is one card (the most urgent member represents it; pending approval comes first),
+// the card opens the compare screen: columns use the same frame as a Grid pane (message box hidden), shared message box at the bottom.
+// Read-only in Code mode (plan / read-only): models writing in the same folder would overwrite each other. "Continue with this" archives the others (with Undo).
 state.compareId = null; state.cmp = null; state.cmpTab = 0; state.cmpBack = null;
 const CMP_MAX = 4;
-if (EMBED && new URLSearchParams(location.search).has('cmp')) document.documentElement.classList.add('cmp-pane'); // bölmenin kendi kutusu yok
+if (EMBED && new URLSearchParams(location.search).has('cmp')) document.documentElement.classList.add('cmp-pane'); // the pane has no box of its own
 
 let cmpCache = { src: null, groups: new Map(), rep: new Map() };
-/** Açık gruplar (arşivlenmemiş en az 2 üye) ve her grubun kartında görünecek üye */
+/** Open groups (at least 2 unarchived members) and the member shown on each group's card */
 function cmpMaps() {
   const ss = state.data?.sessions || [];
   if (cmpCache.src !== ss) {
@@ -9235,7 +9261,7 @@ function cmpMaps() {
   }
   return cmpCache;
 }
-/** Grubun diğer üyeleri listelerde görünmez (isCurrent) */
+/** Other group members are hidden in lists (isCurrent) */
 function cmpHidden(s) {
   if (!s?.compare_id || s.archived) return false;
   const { rep } = cmpMaps();
@@ -9248,7 +9274,7 @@ function cmpTag(s) {
   const n = cmpMaps().groups.get(s.compare_id).length;
   return `<span class="r-ver r-cmp" title="The same question asked to ${n} models. Open to compare the answers.">${icon('panes', 'sm')}Compare · ${n}</span>`;
 }
-/** War Room kartının alt satırı: grubun modelleri */
+/** Bottom line of the War Room card: the group's models */
 function cmpMeta(s) {
   if (!cmpOpen(s)) return '';
   return cmpMaps().groups.get(s.compare_id).map((x) => `<span class="cmp-mm">${provMark(x.provider)}<span>${esc(x.model ? modelName(x.account_id, x.model) : PROVIDERS[x.provider]?.name || '')}</span></span>`).join('');
@@ -9258,7 +9284,7 @@ function openCompare(gid) {
   if (state.cmp?.id !== gid) { state.cmp = null; state.cmpTab = 0; }
   go('compare', { compare: gid });
 }
-// Grup kartı/satırı karşılaştırmayı açar (kartın kendi tıklamasından önce: window, yakalama aşaması). Karttaki onay ve düzenleme düğmeleri kendi işini yapar.
+// A group card/row opens the comparison (before the card's own click: window, capture phase). Approve and edit buttons on the card do their own thing.
 window.addEventListener('click', (e) => {
   const el = e.target.closest?.('[data-compare]');
   if (!el || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
@@ -9267,12 +9293,12 @@ window.addEventListener('click', (e) => {
   openCompare(el.dataset.compare);
 }, true);
 
-// --- New session penceresi: Compare anahtarı ve model seçimleri (draft.cmp = [{ account, model }]) ---
+// --- New session window: Compare switch and model choices (draft.cmp = [{ account, model }]) ---
 function cmpSwitch(accounts) {
   if (!accounts.length) return '';
   return `<button type="button" class="cmp-switch ${draft.compare ? 'on' : ''}" data-cmpswitch aria-pressed="${!!draft.compare}" title="Ask 2–4 models the same thing and compare the answers side by side"><span class="cmp-sw" aria-hidden="true"></span>Compare</button>`;
 }
-/** Açılınca: seçili hesap + başka sağlayıcıdan bir hesap (yoksa aynı hesabın başka modeli) */
+/** On open: the selected account + an account from another provider (else another model of the same account) */
 function cmpDefaults(accounts) {
   const first = acct(draft.accts[0]) || accounts[0];
   if (!first) return [];
@@ -9334,7 +9360,7 @@ document.addEventListener('click', async (e) => {
   } else if (t.dataset.cmpdel != null) draft.cmp.splice(Number(t.dataset.cmpdel), 1);
   else if (t.dataset.cmpadd && draft.cmp.length < CMP_MAX) {
     await getModels(t.dataset.cmpadd);
-    // Aynı hesap ikinci kez: henüz seçilmemiş ilk modeliyle
+    // Same account a second time: with its first model not yet chosen
     const used = new Set(draft.cmp.filter((p) => p.account === t.dataset.cmpadd).map((p) => p.model || ''));
     const free = used.has('') ? (state.models?.[t.dataset.cmpadd]?.list || []).find((x) => x.value !== 'default' && !used.has(x.value))?.value || '' : '';
     draft.cmp.push({ account: t.dataset.cmpadd, model: free });
@@ -9348,13 +9374,13 @@ document.addEventListener('change', (e) => {
   syncPills(e.target.closest('.cmp-chip'));
 });
 
-// --- Karşılaştırma ekranı (#compare-<id>) ---
+// --- Compare screen (#compare-<id>) ---
 function cmpMembers() {
   if (state.cmp?.id === state.compareId && state.cmp.sessions) return state.cmp.sessions.filter((s) => !s.archived);
   return (state.data?.sessions || []).filter((s) => s.compare_id === state.compareId && !s.archived).sort((a, b) => a.created_at - b.created_at);
 }
 const cmpFrameIds = () => cmpMembers().map((s) => s.id);
-/** Üyenin güncel hali: canlı durum panodan (30 sn'lik ve olaylı yenileme), süre karşılaştırma ucundan */
+/** Member's current state: live status from the board (30 s and event-driven refresh), duration from the compare endpoint */
 function cmpSess(id) {
   const m = state.cmp?.sessions?.find((x) => x.id === id);
   const d = (state.data?.sessions || []).find((x) => x.id === id);
@@ -9425,7 +9451,7 @@ function cmpSub(ms) {
   const first = Math.min(...ms.map((s) => s.created_at));
   return `${ms.length} models · ${ms[0].mode === 'agent' ? 'Read-only code' : 'Chat'} · started ${ago(first)}`;
 }
-/** Sadece başlıklar ve alt satırlar (çerçeveler yeniden yüklenmez) */
+/** Only headers and subtitles (frames are not reloaded) */
 function paintCompare() {
   if (state.route !== 'compare' || !$('#cmp-cols')) return;
   const ms = cmpMembers().map((s) => cmpSess(s.id) || s);
@@ -9495,7 +9521,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('submit', (e) => { if (e.target.id === 'cmp-form') { e.preventDefault(); cmpSend(); } });
 document.addEventListener('keydown', (e) => {
   if (e.target.id !== 'cmp-text' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-  // ⌘↵ her yerde; düz Enter fareli cihazda gönderir (telefonda yeni satır)
+  // ⌘↵ everywhere; plain Enter sends on mouse devices (new line on phones)
   if (e.metaKey || e.ctrlKey || matchMedia('(pointer: fine)').matches) { e.preventDefault(); cmpSend(); }
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'cmp-text') fitCmpText(); });
@@ -9506,8 +9532,8 @@ document.addEventListener('change', (e) => {
   const b = $('#cmp-send'); if (b) b.innerHTML = `${icon('send', 'sm')}${state.cmpTo === 'all' ? 'Send to all' : 'Send'}`;
 });
 
-// ---------- Simge düğmelerinde açıklama: üstüne gelince hemen çıkar (tarayıcının title'ı geç ve küçük çıkıyordu) ----------
-// title'ı olan simge düğmeleri (ve data-tip); gösterirken title kaldırılır (çift açıklama olmasın), çıkınca geri konur. Dokunmatikte yok.
+// ---------- Tooltips on icon buttons: shown immediately on hover (the browser's title was slow and small) ----------
+// icon buttons with a title (and data-tip); the title is removed while shown (no double tooltip) and restored afterwards. Not on touch.
 const TIP_SEL = '.btn.icon[title], .wr-mv[title], .wr-hb[title], .wr-vseg button[title], .wr-row-st[title], .wr-groupbtn[title], [data-tip]';
 let tipEl = null, tipFor = null;
 function tipHide() {
@@ -9535,12 +9561,12 @@ document.addEventListener('mousedown', tipHide, true);
 window.addEventListener('scroll', tipHide, true);
 window.addEventListener('blur', tipHide);
 
-// ---------- Önizleme / Changes paneli genişliği: panelin sol kenarından sürükle (cihazda `aio-side-w`), çift tık varsayılana döner ----------
+// ---------- Preview / Changes panel width: drag the panel's left edge (per device `aio-side-w`), double-click resets ----------
 { const w = Number(store.get('aio-side-w')); if (w > 0) document.documentElement.style.setProperty('--side-w', `${w}px`); }
 const sideEdge = (e) => {
   if (EMBED || matchMedia('(max-width: 860px)').matches) return null;
   const p = e.target.closest?.('.session.show-pg .pg, .session.show-chg .chg, .pj-artwrap .pj-artpv');
-  if (!p || e.target !== p) return null; // kenardaki şerit (::before) olayı panelin kendisine verir
+  if (!p || e.target !== p) return null; // the strip on the edge (::before) passes the event to the panel itself
   return e.clientX - p.getBoundingClientRect().left < 6 ? p : null;
 };
 document.addEventListener('pointerdown', (e) => {
@@ -9551,7 +9577,7 @@ document.addEventListener('pointerdown', (e) => {
   let w = 0;
   const move = (ev) => {
     const r = se.getBoundingClientRect(), fixed = getComputedStyle(p).position === 'fixed';
-    const right = fixed ? innerWidth : r.right, max = fixed ? innerWidth - 40 : r.width - 560; // sohbete en az 560px kalır (mesaj kutusu tek satırda sığsın; CSS'te de aynı sınır)
+    const right = fixed ? innerWidth : r.right, max = fixed ? innerWidth - 40 : r.width - 560; // the chat keeps at least 560px (so the message box fits on one line; same limit in CSS)
     w = Math.round(Math.max(320, Math.min(max, right - ev.clientX)));
     root.style.setProperty('--side-w', `${w}px`);
   };
@@ -9560,7 +9586,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('dblclick', (e) => { if (!sideEdge(e)) return; document.documentElement.style.removeProperty('--side-w'); store.set('aio-side-w', ''); });
 
-// ---------- Sessions listesinin genişliği (oturum sayfasının sağı): sol kenarından sürükle (cihazda `aio-rail-w`), çift tık varsayılana (250px) döner ----------
+// ---------- Sessions list width (right side of the session page): drag its left edge (per device `aio-rail-w`), double-click resets to default (250px) ----------
 { const w = Number(store.get('aio-rail-w')); if (w > 0) document.documentElement.style.setProperty('--rail-w', `${w}px`); }
 const RAIL_MIN = 200, RAIL_MAX = 560;
 const railEdge = (e) => {
@@ -9583,7 +9609,7 @@ document.addEventListener('pointerdown', (e) => {
   let w = 0;
   const move = (ev) => {
     const b = se.getBoundingClientRect();
-    w = Math.round(Math.max(RAIL_MIN, Math.min(RAIL_MAX, b.width - 560, b.right - ev.clientX))); // sohbete en az 560px kalır (CSS'te de aynı sınır)
+    w = Math.round(Math.max(RAIL_MIN, Math.min(RAIL_MAX, b.width - 560, b.right - ev.clientX))); // the chat keeps at least 560px (same limit in CSS)
     root.style.setProperty('--rail-w', `${w}px`);
   };
   const up = () => { root.classList.remove('side-dragging'); removeEventListener('pointermove', move); removeEventListener('pointerup', up); if (w) store.set('aio-rail-w', String(w)); };
@@ -9591,7 +9617,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('dblclick', (e) => { if (!railEdge(e)) return; document.documentElement.style.removeProperty('--rail-w'); store.set('aio-rail-w', ''); });
 
-// ---------- Proje kartı ve proje sayfası: tıklama, yerinde ad değiştirme ----------
+// ---------- Project card and project page: click, inline rename ----------
 document.addEventListener('click', (e) => {
   const r = e.target.closest?.('[data-pjren]');
   if (r) { e.preventDefault(); e.stopPropagation(); pjRename(r.dataset.pjren); return; }
@@ -9600,7 +9626,7 @@ document.addEventListener('click', (e) => {
   go('project', { project: c.dataset.pjcard, war: state.war });
 });
 document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.pj-card[data-pjcard]')) { e.preventDefault(); go('project', { project: e.target.dataset.pjcard }); } });
-/** Adı yerinde değiştir (kartta ya da proje sayfasının başlığında): Enter / dışarı tıklama kaydeder (renameProject), Esc vazgeçer */
+/** Rename in place (on the card or in the project page header): Enter / click outside saves (renameProject), Esc cancels */
 function pjRename(pid) {
   const p = project(pid); if (!p) return;
   const el = document.querySelector(`.pj-card[data-pjcard="${pid}"] .pj-name, .wr-projpage .pj-name[data-pjren="${pid}"]`);
@@ -9617,19 +9643,19 @@ function pjRename(pid) {
 
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-pjsesview]'); if (!b) return; state.pjSesView = b.dataset.pjsesview; store.set('aio-pj-ses-view', state.pjSesView); render(); });
 
-// ---------- Workspace (#war-projects, #war-all, #war-archived; eski War Room) ----------
-// 2026-12-14 (taslak aioffice-workspace.html, kullanıcı kararı): sol kanal sütunu ve Live kalktı; başlıkta sekmeler
-// Projects (açılış) · Sessions (bekleyenler en üstteki Needs you kutusunda) · Archived. Proje sayfası tam genişlik, geri düğmesi Projects'e.
+// ---------- Workspace (#war-projects, #war-all, #war-archived; formerly War Room) ----------
+// No left channel column and no Live; tabs in the header:
+// Projects (default) · Sessions (pending ones in the Needs you box at the top) · Archived. Project page is full width, back button goes to Projects.
 function warShell(inner) {
   return `<div class="war-shell"><div class="war-main">${inner}</div></div>`;
 }
-/** Workspace başlığının sol yanı (Projects ve Sessions sekmelerinde aynı): ad ve kısa özet */
+/** Left side of the Workspace header (same on the Projects and Sessions tabs): name and short summary */
 function wsBrand() {
   const all = wrSessions(), np = wrProjectKeys().filter((k) => k !== '__none').length;
   const need = all.filter((s) => ['need', 'error'].includes(wrState(s))).length;
   return `<div class="wr-brand"><span class="wr-mark">${icon('panes')}</span><div><h1>Workspace</h1><small id="wr-sum">${all.length} ${all.length === 1 ? 'session' : 'sessions'} · ${np} ${np === 1 ? 'project' : 'projects'}${need ? ` · ${need} need${need === 1 ? 's' : ''} you` : ''}</small></div></div>`;
 }
-/** Workspace sekmeleri: başlığın içinde, araç satırının üstünde */
+/** Workspace tabs: inside the header, above the toolbar row */
 function wsTabs() {
   const sel = state.route === 'projects' ? 'projects' : state.wrProj === 'archived' ? 'archived' : 'all';
   const all = wrSessions(), np = wrProjectKeys().filter((k) => k !== '__none').length;
@@ -9652,7 +9678,7 @@ document.addEventListener('click', (e) => { if (!e.target.closest?.('[data-askho
 
 document.addEventListener('click', (e) => { if (!e.target.closest?.('[data-artpvclose]')) return; state.pjArtPv = null; const el = $('#wr-pj-side'); if (el) el.innerHTML = wrProjSide(state.projectId); });
 
-// Artifact önizlemesi tam ekran: penceredeki (Artifacts sayfası) ve proje sekmesindeki panel; aynı düğme ya da Esc ile geri
+// Artifact preview full screen: the panel in the window (Artifacts page) and in the project tab; same button or Esc to go back
 function artFull(on) {
   const el = document.querySelector('.sheet:has(.art-pv), .pj-artpv'); if (!el) return;
   const full = on ?? !el.classList.contains('art-full');

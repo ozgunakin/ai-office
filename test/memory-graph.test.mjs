@@ -1,4 +1,4 @@
-// Memory Graph: girdi kısa kimliklerle ve sırlar maskeli hazırlanır; modelin cevabı doğrulanır (bilinmeyen kaynak, tür, bağ atılır)
+// Memory Graph: input prepared with short ids and secrets masked; the model's answer is validated (unknown sources, kinds, links dropped)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

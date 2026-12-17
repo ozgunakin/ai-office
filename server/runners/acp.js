@@ -1,6 +1,6 @@
-// ACP (Agent Client Protocol, JSON-RPC 2.0, stdio) oturumlarının ortak kısmı: Gemini CLI (`gemini --acp`) ve Kimi Code (`kimi acp`).
-// Sohbet = boş klasörde, izin istekleri otomatik reddedilir; ajan = izin istekleri Claude'daki onay kartına gelir.
-// Sağlayıcıya özel kısımlar alt sınıfta: süreç (spawnRpc), modlar, araç adları, hata açıklamaları.
+// Shared part of ACP (Agent Client Protocol, JSON-RPC 2.0, stdio) sessions: Gemini CLI (`gemini --acp`) and Kimi Code (`kimi acp`).
+// Chat = in an empty folder, permission requests are rejected automatically; agent = permission requests go to the same approval card as Claude.
+// Provider-specific parts live in the subclass: process (spawnRpc), modes, tool names, error explanations.
 import crypto from 'node:crypto';
 
 import { sessionsRepo } from '../db.js';
@@ -11,7 +11,7 @@ import { CodexRpc } from './codex-rpc.js';
 
 export const ACP_INIT = { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } };
 export const contentText = (content) => (content || []).map((c) => (c.type === 'diff' ? `${c.path}\n${c.newText ?? ''}` : c.content?.text || '')).filter(Boolean).join('\n');
-/** Modeller: Gemini `models` alanında, Kimi `configOptions`'ın model seçeneğinde verir */
+/** Models: Gemini gives them in `models`, Kimi in the model option of `configOptions` */
 export function acpModels(r) {
   if (r?.models?.availableModels) return { current: r.models.currentModelId || null, list: r.models.availableModels.map((m) => ({ id: m.modelId, name: m.name, description: m.description })) };
   const o = (r?.configOptions || []).find((x) => x.category === 'model' || x.id === 'model');
@@ -20,10 +20,10 @@ export function acpModels(r) {
 
 export class AcpLive extends LiveSession {
   static silenceMs = 40_000;
-  static agent = 'Agent'; // mesajlarda geçen ad
+  static agent = 'Agent'; // name used in messages
   static modes = ['default'];
   static chatMode = 'default';
-  static pdfNative = false; // PDF'i gömülü kaynak olarak okuyabiliyor mu (yoksa metni gider)
+  static pdfNative = false; // can it read a PDF as an embedded resource (otherwise its text is sent)
   static Rpc = CodexRpc;
 
   constructor(session, account, env, Rpc = new.target.Rpc) {
@@ -45,33 +45,33 @@ export class AcpLive extends LiveSession {
       },
     }, Rpc);
     this.ready = this.initialize();
-    this.ready.catch(() => {}); // drain bir sonraki mesajda bildirir
+    this.ready.catch(() => {}); // drain reports it with the next message
   }
 
   get agent() { return this.constructor.agent; }
-  // ---------- Alt sınıfın değiştirebileceği kısımlar ----------
+  // ---------- Parts a subclass may override ----------
   spawnRpc() { throw new Error('spawnRpc is not implemented'); }
   toolName(tc) { return tc?.title || tc?.kind || 'Tool'; }
   toolSummary(tc) { return tc.locations?.[0]?.path || tc.content?.find((c) => c.type === 'diff')?.path || tc.title || this.toolName(tc); }
   cleanText(t) { return t; }
-  /** session/load bu hatayla düşerse yeni oturum açılır (sağlayıcı oturumu kaydetmemiş ya da silinmiş) */
+  /** If session/load fails with this error, a new session is opened (the provider did not save the session or it was deleted) */
   missingSession() { return /invalid session identifier|session not found/i; }
   missingSessionText() { return `${this.agent} had no saved copy of this conversation, so it continues in a new ${this.agent} session. Earlier messages here are not in its context.`; }
   modeErrorText(e) { return e.message; }
-  /** İzin isteği aslında bir soru mu (seçenekler cevaplar)? Kimi soruları ve plan onaylarını böyle sorar */
+  /** Is the permission request actually a question (options are answers)? Kimi asks questions and plan approvals this way */
   isChoice() { return false; }
   silenceText() { return `No reply from ${this.agent} for ${Math.round(this.constructor.silenceMs / 1000)} seconds (model: ${this.session.model || 'default'}). Press Stop and pick another model, or keep waiting.`; }
 
   /**
-   * Mesaj + ekler: resim `image` bloğu; PDF'i doğrudan okuyan ajana (Gemini) gömülü kaynak, okumayana (Kimi) metni.
-   * Ajan resim almadığını bildirirse (`promptCapabilities.image`) resim gönderilmez, sohbete not düşer.
+   * Message + attachments: images as `image` blocks; PDFs as embedded resources for agents that read them directly (Gemini), as text otherwise (Kimi).
+   * If the agent says it does not take images (`promptCapabilities.image`), images are not sent and a note is added to the chat.
    */
   async promptFor(text, attachments) {
     const caps = this.caps || {};
     const native = this.constructor.pdfNative && caps.embeddedContext !== false;
     const { parts, notes } = await prepareAttachments(attachments, { pdf: native ? 'native' : 'text' });
     const prompt = [];
-    // Gemini CLI (0.65) mesajda gömülü kaynak varken `image` bloklarını atıyor: o durumda resimler de gömülü kaynak olarak gider
+    // Gemini CLI (0.65) drops `image` blocks when the message has an embedded resource: in that case images go as embedded resources too
     const asResource = parts.some((p) => p.type === 'pdf');
     for (const p of parts) {
       if (p.type === 'image') {
@@ -90,13 +90,13 @@ export class AcpLive extends LiveSession {
     this.caps = init?.agentCapabilities?.promptCapabilities;
     const base = { cwd: this.cwd, mcpServers: [] };
     const sid = this.session.provider_sid;
-    // session/load eski konuşmayı güncelleme olarak yeniden yollar (bir kısmı cevaptan sonra): tur dışındaki güncellemeler yok sayılır,
-    // aşağıdaki set_mode gidiş-dönüşü de kalanların gelmesini bekletir
+    // session/load resends the old conversation as updates (some after the response): updates outside a turn are ignored,
+    // and the set_mode round trip below also waits for the rest to arrive
     let r = null;
     if (sid) {
       try { r = await this.rpc.request('session/load', { ...base, sessionId: sid }); this.sid = sid; }
       catch (e) {
-        // Oturum her mesajda aynı hatayla düşmesin, yeni oturumla devam et
+        // So the session does not fail with the same error on every message, continue with a new session
         if (!this.missingSession().test(e.message)) throw e;
         this.emit({ kind: 'info', text: this.missingSessionText() });
       }
@@ -111,7 +111,7 @@ export class AcpLive extends LiveSession {
     const mode = this.chat ? this.constructor.chatMode : (this.session.permission || 'default');
     try { await this.rpc.request('session/set_mode', { sessionId: this.sid, modeId: mode }); }
     catch (e) {
-      // Mod reddedilirse (Gemini: güvenilmeyen klasör) oturum düşmesin, her adımda sorsun
+      // If the mode is rejected (Gemini: untrusted folder) do not fail the session; ask at every step
       if (mode === 'default') throw e;
       await this.rpc.request('session/set_mode', { sessionId: this.sid, modeId: 'default' });
       sessionsRepo.update(this.id, { permission: 'default' });
@@ -159,14 +159,14 @@ export class AcpLive extends LiveSession {
     }
   }
 
-  /** Sağlayıcı sessizce yeniden denerken oturum sebepsiz "Working"de kalmasın diye uzun sessizlikte nedenini bir kez yaz. */
+  /** So a session does not sit in "Working" for no visible reason while the provider silently retries, write the reason once after a long silence. */
   checkSilence() {
     if (this.warned || this.status !== 'running' || Date.now() - this.heard < this.constructor.silenceMs) return;
     this.warned = true;
     this.emit({ kind: 'info', text: this.silenceText() });
   }
 
-  /** Metin parça parça gelir; araç çağrısından önce ve tur sonunda tek mesaj olarak yazılır */
+  /** Text arrives in chunks; written as a single message before a tool call and at end of turn */
   flushText() {
     const t = this.cleanText(this.text).trim();
     this.text = '';
@@ -181,7 +181,7 @@ export class AcpLive extends LiveSession {
       this.emit({ kind: 'mode', mode: u.currentModeId }, { persist: false });
       return;
     }
-    if (!this.inTurn) return; // session/load'un yeniden yolladığı geçmiş
+    if (!this.inTurn) return; // history resent by session/load
     this.lastActivity = this.heard = Date.now();
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': if (u.content?.type === 'text') this.text += u.content.text; break;
@@ -193,7 +193,7 @@ export class AcpLive extends LiveSession {
     }
   }
   toolCall(tc) {
-    // "think" araçları ajanın kendi durum notu: sohbete yazılmaz
+    // "think" tools are the agent's own status notes: not written to the chat
     if (tc.kind === 'think' || this.tools.has(tc.toolCallId)) {
       if (!this.tools.has(tc.toolCallId)) this.tools.set(tc.toolCallId, { skip: true });
       return;
@@ -228,14 +228,14 @@ export class AcpLive extends LiveSession {
     this.pending.set(reqId, { request, ev, pick });
     this.setStatus('waiting');
   }
-  /** Soru kartı (Claude'un AskUserQuestion kartı): her seçenek bir cevap; "Skip" seçeneği kartın Skip düğmesi olur. Serbest cevap yok. */
+  /** Question card (Claude's AskUserQuestion card): each option is an answer; a "Skip" option becomes the card's Skip button. No free-form answer. */
   askChoice(request, reqId) {
     this.flushText();
     const p = request.params;
     const tc = p.toolCall || {};
     const skip = p.options.find((o) => o.kind === 'reject_once' && /^skip$/i.test(o.name));
     const lines = contentText(tc.content).split('\n');
-    // Soru: içeriğin son satırı; plan onayında öncesi (planın kendisi) kartta ayrıca görünür
+    // Question: last line of the content; for plan approval the part before it (the plan itself) is shown on the card as well
     const question = lines.pop() || tc.title || 'Choose an option';
     const ev = this.emit({
       kind: 'permission', reqId, toolName: 'AskUserQuestion', title: tc.title, summary: question,
@@ -269,7 +269,7 @@ export class AcpLive extends LiveSession {
   lastPermissionEvents() { return [...this.pending.values()].map(({ ev }) => ev); }
   clearPermissions(decision) {
     for (const [reqId, { request, ev }] of this.pending) {
-      try { this.rpc.respond(request.id, { outcome: { outcome: 'cancelled' } }); } catch { /* bağlantı kapalı */ }
+      try { this.rpc.respond(request.id, { outcome: { outcome: 'cancelled' } }); } catch { /* connection closed */ }
       this.emit({ kind: 'permission_done', reqId, decision, toolName: ev.toolName });
     }
     this.pending.clear();
@@ -299,8 +299,8 @@ export class AcpLive extends LiveSession {
   dispose() { this.queue = []; this.clearPermissions('cancelled'); this.rpc.dispose(); }
 }
 
-// ---------- Hesabın kullanabildiği modeller ----------
-/** Listeyi ajanın kendisinden alır: oturum açıp hemen kapatır, mesaj gönderilmez (model çağrısı yok). 6 saat önbellek. */
+// ---------- Models available to the account ----------
+/** Gets the list from the agent itself: opens a session and closes it right away, no message sent (no model call). Cached 6 hours. */
 export function acpModelLister(spawn) {
   const cache = new Map(); // accountId -> { at, value }
   return async (account, env, Rpc = CodexRpc) => {
@@ -316,7 +316,7 @@ export function acpModelLister(spawn) {
         await rpc.request('initialize', ACP_INIT, 30_000);
         return rpc.request('session/new', { cwd: CHAT_DIR, mcpServers: [] }, 30_000);
       })(), closed]);
-      // Hesabın varsayılanı menüde "Default (…)" olarak görünsün, ayrıca bir satır daha olmasın
+      // Show the account's default in the menu as "Default (…)", without an extra row
       const { current, list } = acpModels(r);
       const value = {
         list: list.map((m) => (m.id === current
