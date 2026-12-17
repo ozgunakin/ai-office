@@ -247,39 +247,63 @@ function startedIn(s) {
 }
 /** Tooltip for the Sessions button in the session header: the session list on the right (most recent activity first, search, switching between them) */
 const railTip = (on) => (on ? 'Hide the sessions list on the right' : 'Show your sessions on the right: latest first, with search, to jump between them');
-const movedTag = (s) => (s.moved_to ? `<span class="r-moved" title="Its context moved to a new session">${icon('transfer', 'sm')}Moved</span>` : '');
-
-// ---------- Versions: sessions whose context was moved to a new session (moved_to) count as one session; lists show the latest version ----------
-let verCache = { src: null, byId: new Map(), prev: new Map() };
-function verMaps() {
-  const ss = state.data?.sessions || [];
-  if (verCache.src !== ss) {
-    const byId = new Map(ss.map((x) => [x.id, x])), prev = new Map();
-    for (const x of ss) if (x.moved_to && byId.has(x.moved_to)) prev.set(x.moved_to, x);
-    verCache = { src: ss, byId, prev };
-  }
-  return verCache;
+// ---------- Versions: every version and copy is its own session, linked by id (s.ver from the server: n, kind, head / parent / next with today's titles) ----------
+/** Old version: its work continued in a newer one */
+const isOldVersion = (s) => !!s.moved_to;
+/** Workspace → Sessions "Latest versions only": hide old versions everywhere (unless running or waiting) */
+const latestOnly = () => store.get('aio-latest-only') === '1';
+/** Lists: each version is its own row (Compare: the group is a single card, see the Compare section) */
+const isCurrent = (s) => !cmpHidden(s) && (!isOldVersion(s) || !latestOnly() || ['waiting', 'running'].includes(s.live));
+/** Counts and the grid: one per chain, its latest version */
+const isLatest = (s) => !cmpHidden(s) && (!isOldVersion(s) || ['waiting', 'running'].includes(s.live));
+/** Badge next to the title (v2, copy); clicking it shows every version */
+function verBadge(s) {
+  const v = s.ver; if (!v) return '';
+  const copy = v.kind === 'copy' && v.n === 1;
+  const tip = copy ? `Copy of “${v.parent_title}”${v.parent_n ? ` v${v.parent_n}` : ''}` : v.n === 1 ? 'First version' : `Version ${v.n} of “${v.head_title}”`;
+  return `<span class="vbadge${copy ? ' copy' : ''}" role="button" tabindex="-1" data-vertree="${s.id}" data-tip="${esc(tip)}. Click to see all versions.">${icon(copy ? 'copy' : 'transfer', 'sm')}${copy ? 'copy' : `v${v.n}`}</span>`;
 }
-/** All versions of the session, first to last (just itself if never moved) */
-function versions(s) {
-  if (!s) return [];
-  const { byId, prev } = verMaps(), seen = new Set();
-  let x = byId.get(s.id) || s;
-  while (prev.has(x.id) && !seen.has(x.id)) { seen.add(x.id); x = prev.get(x.id); }
-  const out = []; seen.clear();
-  while (x && !seen.has(x.id)) { seen.add(x.id); out.push(x); x = x.moved_to ? byId.get(x.moved_to) : null; }
-  return out;
+/** Where it came from, for the second line: the chain's first session if its name differs; for a copy, the session (and version) it was copied from */
+function verFrom(s) {
+  const v = s.ver; if (!v) return '';
+  if (v.kind === 'copy' && v.n === 1) return `from ${v.parent_title || 'another session'}${v.parent_n ? ` v${v.parent_n}` : ''}`;
+  return v.n > 1 && v.head_title && v.head_title !== s.title ? `from ${v.head_title}` : '';
 }
-/** Old version: continued in another session. Still kept in lists if it is waiting for you or running (so it isn't lost) */
-const isOldVersion = (s) => !!s.moved_to && verMaps().byId.has(s.moved_to);
-const isCurrent = (s) => (!isOldVersion(s) || ['waiting', 'running'].includes(s.live)) && !cmpHidden(s); // Compare: the group is a single card (see the Compare section)
-const versionTag = (s) => { const n = isOldVersion(s) ? 0 : versions(s).length; return n > 1 ? `<span class="r-ver" title="${n} versions: the earlier ones moved their context here. Open the session to go back to them.">v${n}</span>` : ''; };
-/** Version picker (session header and War Room window): selecting one opens that version */
-function versionPill(s, attr) {
-  const vs = versions(s); if (vs.length < 2) return '';
-  const opts = vs.map((x, i) => `<option value="${x.id}" ${x.id === s.id ? 'selected' : ''}>Version ${i + 1} of ${vs.length}${i === vs.length - 1 ? ' · latest' : ` · ${ago(x.created_at)}`}</option>`).join('');
-  return `<label class="tool-pill ver-pill" title="This work continued across sessions. Pick a version to open it.">${icon('transfer', 'sm')}<span class="pill-text"></span><select ${attr} aria-label="Version">${opts}</select></label>`;
+/** Old version: "→ v3" (it continued there) */
+const movedTag = (s) => (s.ver?.next_id ? `<span class="r-moved" title="Continued in v${s.ver.n + 1}${s.ver.next_title ? `: ${esc(s.ver.next_title)}` : ''}">→ v${s.ver.n + 1}</span>` : '');
+/** Version button in the session header (and the Workspace window): opens the version tree */
+const verButton = (s) => (s.ver ? `<button class="tool-pill ver-pill" type="button" data-vertree="${s.id}" title="Every version and copy of this work">${icon('transfer', 'sm')}${s.ver.kind === 'copy' && s.ver.n === 1 ? 'Copy' : `v${s.ver.n}`}${s.ver.next_id ? '<span class="vp-old"> · old</span>' : ''}${icon('down', 'sm')}</button>` : '');
+/** Version tree: the chain from the first session, copies as branches under the version they came from. Click opens that session */
+async function openVerTree(id) {
+  let fam;
+  try { fam = await api(`/api/sessions/${id}/family`); } catch (e) { toast(e.message, false); return; }
+  if (!fam.length) return;
+  const kids = new Map();
+  for (const x of fam) if (x.parent_id) (kids.get(x.parent_id) || kids.set(x.parent_id, []).get(x.parent_id)).push(x);
+  const ids = new Set(fam.map((x) => x.id)), rootNode = fam.find((x) => !x.parent_id || !ids.has(x.parent_id)) || fam[0];
+  const cur = state.sessionId || state.wrOpen, seen = new Set();
+  const node = (x, depth) => {
+    if (seen.has(x.id)) return ''; seen.add(x.id);
+    const v = x.ver, copy = x.parent_kind === 'copy' && (v?.n || 1) === 1, st = x.live || x.status;
+    const state_ = x.moved_to ? `→ v${(v?.n || 1) + 1}` : x.live === 'waiting' ? 'needs you' : x.live === 'running' ? 'working' : '';
+    const meta = [PROVIDERS[x.provider]?.agent || PROVIDERS[x.provider]?.name, copy && v?.parent_n ? `copied from v${v.parent_n}` : '', ago(x.created_at), x.archived ? 'archived' : '', project(x.project_id)?.name].filter(Boolean).join(' · ');
+    const row = `<button type="button" class="vt-node${x.id === cur ? ' vt-me' : ''}${copy ? ' cp' : ''}${x.moved_to ? ' old' : ''}" data-verjump="${x.id}" style="--d:${depth}">
+      <span class="vt-n">${copy ? 'copy' : `v${v?.n || 1}`}</span><span class="vt-t"><b>${esc(x.title || 'Untitled')}</b><small>${esc(meta)}</small></span>${state_ ? `<span class="vt-st st-${esc(st)}">${esc(state_)}</span>` : ''}</button>`;
+    const ch = (kids.get(x.id) || []).sort((a, b) => a.created_at - b.created_at);
+    return row + ch.filter((k) => k.parent_kind === 'copy').map((k) => node(k, depth + 1)).join('') + ch.filter((k) => k.parent_kind !== 'copy').map((k) => node(k, depth)).join('');
+  };
+  const body = node(rootNode, 0) + fam.filter((x) => !seen.has(x.id)).map((x) => node(x, 0)).join('');
+  openSheet(`${sheetHead(`Versions of “${esc(rootNode.title || 'Untitled')}”`, 'Each version is its own session. They stay linked by session, so renaming one doesn’t break the chain.')}
+    <div class="sheet-body vt-tree">${body}</div>
+    <div class="sheet-foot"><span class="muted vt-foot">New version continues from the session you are in; Copy branches off.</span><button class="btn" type="button" data-close>Close</button></div>`);
 }
+// Version badge / button: opens the tree (before the row's own click, which would open the session); a tree row opens that version
+document.addEventListener('click', (e) => {
+  const t = e.target.closest?.('[data-vertree]');
+  if (t) { e.preventDefault(); e.stopPropagation(); openVerTree(t.dataset.vertree); return; }
+  const j = e.target.closest?.('[data-verjump]');
+  if (j) { e.preventDefault(); e.stopPropagation(); closeSheet(); go('session', { session: j.dataset.verjump }); }
+}, true);
 const branchTag = (s) => (s.branch ? `<span class="r-branch" title="Git branch">${icon('branch', 'sm')}${esc(s.branch)}</span>` : '');
 const effStatus = (s) => s.live || (s.status === 'running' || s.status === 'waiting' ? 'closed' : s.status);
 
@@ -1143,7 +1167,7 @@ function railRow(s, noProj = false) {
     : `<span class="rail-plogo${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}><span>${p ? esc(pjIni(p)) : '—'}</span>${provMark(s.provider)}</span>`;
   const pj = noProj ? '' : `<span class="rail-pj${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}>${p ? esc(p.name) : 'No project'}</span>`;
   return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}${p ? ` · ${esc(p.name)}` : ''}" style="--pc:${p ? p.color : 'var(--dim)'}">
-      ${lead}<span class="rail-text"><b>${esc(s.title)}</b><small>${pj}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : `<span class="rail-dot ${cls}"></span>`}<span class="rail-when">${esc(label)}</span></small></span></button>`;
+      ${lead}<span class="rail-text"><span class="rail-ttl"><b>${esc(s.title)}</b>${verBadge(s)}</span><small>${pj}${verFrom(s) ? `<span class="rail-from">· ${esc(verFrom(s))}</span>` : ''}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : s.ver?.next_id && !s.live ? movedTag(s) : `<span class="rail-dot ${cls}"></span><span class="rail-when">${esc(label)}</span>`}</small></span></button>`;
 }
 const railFold = (x) => String(x).toLocaleLowerCase('tr').replace(/ı/g, 'i'); // Avoid "UI" → "uı": treat ı and i as the same
 function railTabs() {
@@ -1276,7 +1300,7 @@ function viewGrid() {
 /** Loads a project's latest sessions into panes (most recently updated first); remaining panes are emptied if the project has few sessions */
 function loadProjectIntoGrid(pid) {
   const p = project(pid); if (!p) return;
-  const list = (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s) && s.project_id === pid).sort((a, b) => b.updated_at - a.updated_at).slice(0, state.gridN);
+  const list = (state.data?.sessions || []).filter((s) => !s.archived && isLatest(s) && s.project_id === pid).sort((a, b) => b.updated_at - a.updated_at).slice(0, state.gridN);
   gridSlots().forEach((i) => { state.grid[i] = list[i]?.id || null; });
   saveGrid();
   render();
@@ -1372,7 +1396,7 @@ function wrLine(s, st) {
   if (st === 'error') return s.act?.startsWith('Error') ? s.act : s.last || 'Stopped with an error';
   return s.last || '';
 }
-// Only the latest version of moved sessions (older versions are reached via the version picker inside the session)
+// Every version is its own row ("Latest versions only" hides the older ones)
 const wrSessions = () => (state.data?.sessions || []).filter((s) => !s.archived && isCurrent(s));
 // War Room → Archived: archived sessions (not in other lists, but in search); most recently changed first, the search box at the top filters here too
 const wrArchived = () => {
@@ -1425,9 +1449,9 @@ function wrTile(s) {
   const st = wrState(s), p = project(s.project_id), a = acct(s.account_id);
   const model = s.model ? modelName(s.account_id, s.model) : '';
   return `<button class="wr-tile wr-${st}" type="button" data-wr="${s.id}"${cmpAttr(s)} title="${esc(s.title)}" style="--pc:${p ? p.color : 'var(--line)'}">
-    <span class="wr-top"><span class="wr-st"><i></i>${WR[st]}</span>${versionTag(s)}${movedTag(s)}${cmpTag(s)}${qTag(s)}${s.schedule_id ? `<span class="wr-sched-tag" title="Started by a scheduled task">${icon('timer', 'sm')}</span>` : ''}<span class="wr-mv hide-mobile" role="button" data-wrpop="${s.id}" title="Open in a window over this page" aria-label="Open in a window">${icon('popup', 'sm')}</span><span class="wr-mv wr-mv2" role="button" data-wrmove="${s.id}" title="Rename, change or remove the project, pin or archive" aria-label="Edit session">${icon('pencil', 'sm')}</span><span class="wr-age">${esc(ago(s.updated_at)).replace(/ ago$/, '<span class="wr-ago"> ago</span>')}</span></span>
+    <span class="wr-top"><span class="wr-st"><i></i>${WR[st]}</span>${movedTag(s)}${cmpTag(s)}${qTag(s)}${s.schedule_id ? `<span class="wr-sched-tag" title="Started by a scheduled task">${icon('timer', 'sm')}</span>` : ''}<span class="wr-mv hide-mobile" role="button" data-wrpop="${s.id}" title="Open in a window over this page" aria-label="Open in a window">${icon('popup', 'sm')}</span><span class="wr-mv wr-mv2" role="button" data-wrmove="${s.id}" title="Rename, change or remove the project, pin or archive" aria-label="Edit session">${icon('pencil', 'sm')}</span><span class="wr-age">${esc(ago(s.updated_at)).replace(/ ago$/, '<span class="wr-ago"> ago</span>')}</span></span>
     <span class="wr-proj" style="--pc:${p ? p.color : 'var(--dim)'}"><i></i>${esc(p ? p.name : 'No project')}</span>
-    <span class="wr-title">${esc(s.title || 'Untitled')}</span>
+    <span class="wr-title">${esc(s.title || 'Untitled')}${verBadge(s)}</span>
     <span class="wr-line">${esc(wrLine(s, st))}</span>
     ${st === 'need' ? wrAsk(s) : ''}
     <span class="wr-dir" title="${esc(s.cwd || '')}">${icon(s.mode === 'chat' ? 'chat' : 'folder', 'sm')}<span>${s.mode === 'chat' ? 'Chat · no folder' : esc(home(s.cwd) || '~').replace(/\//g, '/<wbr>')}</span></span>
@@ -1445,8 +1469,8 @@ function wrRow(s) {
     ${provMark(s.provider)}
     <span class="wr-st wr-row-st" title="${WR[st]}" aria-label="${WR[st]}" role="img"><i></i></span>
     <span class="sr-main">
-      <span class="sr-l1"><a class="row-link" href="#session-${s.id}">${esc(s.title || 'Untitled')}</a>${versionTag(s)}${movedTag(s)}${cmpTag(s)}${qTag(s)}${s.schedule_id ? `<span class="wr-sched-tag" title="Started by a scheduled task">${icon('timer', 'sm')}</span>` : ''}</span>
-      <span class="sr-l2">${projTag(s.project_id)}${branchTag(s)}${text ? `<span class="sr-msg">${text}</span>` : ''}</span>
+      <span class="sr-l1"><a class="row-link" href="#session-${s.id}">${esc(s.title || 'Untitled')}</a>${verBadge(s)}${movedTag(s)}${cmpTag(s)}${qTag(s)}${s.schedule_id ? `<span class="wr-sched-tag" title="Started by a scheduled task">${icon('timer', 'sm')}</span>` : ''}</span>
+      <span class="sr-l2">${projTag(s.project_id)}${verFrom(s) ? `<span class="ver-from">${esc(verFrom(s))}</span>` : ''}${branchTag(s)}${text ? `<span class="sr-msg">${text}</span>` : ''}</span>
     </span>
     ${st === 'need' ? `<span class="wr-row-ask">${wrAsk(s)}</span>` : '<span></span>'}
     <span class="sr-end"><span class="sr-when">${ago(s.updated_at)}</span>${s.archived ? cardActs(s) : cardActs(s).replace('<span class="card-acts">', `<span class="card-acts">${wrPopBtn(s.id, 'btn sm icon ghost hide-mobile')}`)}</span>
@@ -1566,6 +1590,12 @@ function wrFromSelect() {
   if (ks.length < 2 && state.wrFrom === 'all') return '';
   return `<label class="tool-pill wr-ff${state.wrFrom !== 'all' ? ' on' : ''}" title="Show sessions started in">${icon('laptop', 'sm')}<span class="pill-text"></span><select id="wr-ff" aria-label="Started in">
     <option value="all" ${state.wrFrom === 'all' ? 'selected' : ''}>Started anywhere</option>${ks.map((k) => `<option value="${k}" ${state.wrFrom === k ? 'selected' : ''}>${WR_FROM[k]} (${n[k]})</option>`).join('')}</select></label>`;
+}
+/** "Latest versions only": hides old versions (those continued in a newer one) in every list; shown only when there are any */
+function wrLatestToggle() {
+  const on = latestOnly();
+  if (!on && !(state.data?.sessions || []).some((s) => !s.archived && isOldVersion(s))) return '';
+  return `<button class="tool-pill wr-lo${on ? ' on' : ''}" type="button" data-act="latest-only" aria-pressed="${on}" title="${on ? 'Show every version again' : 'Hide versions whose work continued in a newer one'}">${icon('transfer', 'sm')}Latest versions only</button>`;
 }
 /** Model filter: only providers that have sessions */
 function wrProvSelect() {
@@ -2336,7 +2366,7 @@ function viewWarRoom() {
       ${state.war ? wsTabs() : ''}
       <div class="wr-tools">
         <input class="input wr-search" id="wr-q" type="search" placeholder="Search sessions…" title="Searches titles, messages and commands" value="${esc(state.wrQ)}" autocomplete="off" aria-label="Search sessions">
-        ${wrPfSelect()}${wrStatusSelect()}${wrProvSelect()}${wrFromSelect()}
+        ${wrPfSelect()}${wrStatusSelect()}${wrProvSelect()}${wrFromSelect()}${wrLatestToggle()}
         <span class="wr-count" id="wr-count">${state.wrProj === 'archived' ? '' : wrCount(wrList().length)}</span>${wrGroupBtn()}${wrViewSeg()}
       </div>
     </header>
@@ -2369,7 +2399,7 @@ function wrPopHead(s) {
     <div class="wr-ph-main">
       <div class="wr-ph-crumb"><span class="wr-proj" style="--pc:${p ? p.color : 'var(--dim)'}"><i></i>${esc(p ? p.name : 'No project')}</span><span class="wr-st"><i></i>${WR[st]}</span><span class="wr-age">${ago(s.updated_at)}</span></div>
       <h2 class="wr-ph-title" id="wr-ph-title"><span data-wrrename title="${esc(s.title_full || 'Click to rename')}">${esc(s.title_full || s.title || 'Untitled')}</span><button class="btn sm icon ghost wr-rename-btn" type="button" data-wrrename aria-label="Rename session" title="Rename session">${icon('pencil', 'sm')}</button></h2>
-      <div class="wr-ph-meta">${provChip(s.account_id)}${model ? `<span>${esc(model)}</span>` : ''}<span class="wr-path">${s.mode === 'chat' ? 'Chat' : esc(home(s.cwd))}</span>${versionPill(s, 'data-wrver')}</div>
+      <div class="wr-ph-meta">${provChip(s.account_id)}${model ? `<span>${esc(model)}</span>` : ''}<span class="wr-path">${s.mode === 'chat' ? 'Chat' : esc(home(s.cwd))}</span>${verButton(s)}</div>
     </div>
     <div class="wr-ph-acts">
       ${wrAutoBtn()}
@@ -2487,7 +2517,6 @@ function wrBoardEvent(ev) {
 setInterval(() => { if (state.route === 'warroom') { const c = $('#wr-clock'); if (c) c.textContent = wrClock(); } }, 1000);
 document.addEventListener('input', (e) => { if (e.target.id === 'ask-q') askFlow.q = e.target.value; if (e.target.id === 'conv-q') convSearch(e.target.value); if (e.target.id === 'wr-q') { state.wrQ = e.target.value; wrSearch(); wrPaintBoard(); } });
 document.addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-wrver]') && e.target.value !== state.wrOpen) wrOpenSession(e.target.value); // version picker in the window
   if (e.target.id === 'wr-pf') { state.wrPf = e.target.value; store.set('aio-wr-pf', state.wrPf); render(); } // project filter in the header
   if (e.target.id === 'wr-sf') { state.wrFilter = e.target.value; render(); } // status filter
   if (e.target.id === 'wr-mf') { state.wrProv = e.target.value; render(); } // model filter
@@ -2755,7 +2784,7 @@ function viewOverview() {
       <section class="panel hm-sec" id="hm-continue">${hmContinueHTML(ss)}</section>
       ${(d.projects || []).length ? `<section class="panel hm-sec"><div class="hm-sh">${ico('folder', '#0284c7')}<h2>Projects</h2><span class="hm-cnt">· ${d.projects.length}</span><button class="linkish hm-more hm-allproj" type="button" data-go="projects">All projects ›</button><span class="spacer"></span>${(() => { const n = ss.filter((x) => !x.project_id).length; return n ? `<button class="btn sm org-btn hide-mobile" type="button" data-act="organize" title="Group sessions into projects, by folder or with Claude; nothing changes until you apply">${icon('spark', 'sm')}Organize ${n} unfiled</button>` : ''; })()}
           <label class="hm-pfind">${icon('search', 'sm')}<input id="hm-pq" type="search" placeholder="Find a project" value="${esc(state.hmProjQ || '')}" aria-label="Find a project" autocomplete="off"></label></div>
-        <div id="hm-projs">${hmProjects(ss)}</div></section>`
+        <div id="hm-projs">${hmProjects(ss.filter(isLatest))}</div></section>`
     : `<section class="panel hm-sec"><div class="hm-sh">${ico('folder', '#0284c7')}<h2>Projects</h2><span class="spacer"></span>${ss.length ? `<button class="btn sm org-btn" type="button" data-act="organize">${icon('spark', 'sm')}Organize ${ss.length} ${ss.length === 1 ? 'session' : 'sessions'}</button>` : ''}<button class="btn sm" type="button" data-act="new-project">${icon('plus', 'sm')}New project</button></div>
         <div class="hm-empty"><div class="hm-ghosts pj" aria-hidden="true"><span><i></i><i></i></span><span><i></i><i></i></span><span><i></i><i></i></span></div><b>Your projects will show up here</b>
           <span>A project is a folder plus its sessions, plans and memory. New ones get a folder in ${workDir() ? `your home folder <code>${esc(home(workDir()))}</code>` : 'your home folder'}; you can also point one at a folder you already have.</span></div></section>`}
@@ -2837,7 +2866,7 @@ function hmFitCards() {
   if (n && n !== state.hmCols) { state.hmCols = n; hmPaintContinue(); }
 }
 function hmPaintContinue() { const el = $('#hm-continue'); if (el) el.innerHTML = hmContinueHTML(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
-function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isCurrent(x))); }
+function hmPaintProjects() { const el = $('#hm-projs'); if (el) el.innerHTML = hmProjects(state.data.sessions.filter((x) => !x.archived && isLatest(x))); }
 /** How many cards fit in a row (auto-fill also counts empty columns); if it changed, the strip is redrawn with that many cards */
 function hmFitProjects() {
   const g = $('#hm-projs .hm-projs'); if (!g) return;
@@ -2896,7 +2925,7 @@ function hmCard(s) {
   // Each card's top row is filled: project (or the tool's logo) + where it was opened + when; status chip at the start of the bottom row (no empty top row)
   return `<div class="hm-cc hmc-${st}" role="button" tabindex="0" data-session="${s.id}">
     <span class="hmcc-pj">${p ? `${pjLogo(p, 'hmf-logo')}<em style="color:${p.color}">${esc(p.name)}</em>` : `${provMark(s.provider)}<span>No project</span>`}${where ? `<span class="hmcc-w">· ${esc(where)}</span>` : ''}<span class="spacer"></span><span class="hm-ago">${esc(ago(s.updated_at).replace(/ ago$/, ''))}</span></span>
-    <b class="hmcc-t">${esc(s.title || 'Untitled')}</b>
+    <b class="hmcc-t">${esc(s.title || 'Untitled')}${verBadge(s)}</b>
     <span class="hmcc-ft">${pill}<span class="hmcc-ln${st === 'working' ? ' step' : ''}">${esc(ovLine(s, st))}</span></span>
     ${acts ? `<span class="hmcc-acts">${acts}</span>` : ''}
   </div>`;
@@ -3274,7 +3303,7 @@ function sessionShell(s) {
           <button class="tool-pill pg-pill" id="s-preview" type="button" data-pg="open" hidden title="Show the page this session wrote, next to the chat"></button>
           <span class="s-previews" id="s-previews"></span>
           <span class="spacer"></span>
-          ${EMBED ? '' : versionPill(s, 'id="s-version"')}
+          ${EMBED ? '' : verButton(s)}
           <button class="tool-pill" type="button" data-act="transfer" aria-label="New version" title="Continue in a new version, or copy this session (same or another model)">${icon('transfer', 'sm')}<span class="tp-t">New version</span></button>
           ${s.provider === 'claude' && s.provider_sid ? `<button class="tool-pill" type="button" data-act="compact" aria-label="Compact" title="Summarize the conversation so the next messages send fewer tokens">${icon('layers', 'sm')}<span class="tp-t">Compact</span></button>` : ''}
           <button class="tool-pill" type="button" data-act="archive" aria-label="${s.archived ? 'Unarchive' : 'Archive'}" title="${s.archived ? 'Move back to the lists' : 'Hide from the lists; still searchable'}">${icon('archive', 'sm')}<span class="tp-t">${s.archived ? 'Unarchive' : 'Archive'}</span></button>
@@ -3284,7 +3313,8 @@ function sessionShell(s) {
         <div class="thread" id="thread"></div>
         <button class="jump-btn" id="jump-btn" type="button" data-act="jump" hidden aria-label="Go to the latest message">${icon('down', 'sm')}<span>Latest</span><span class="jump-new" id="jump-new" hidden></span></button>
       </div>
-      <form class="composer" id="composer">
+      <form class="composer${s.ver?.next_id && state.verWrite !== s.id ? ' moved' : ''}" id="composer">
+        ${s.ver?.next_id ? `<div class="ver-moved" role="status"><span class="vm-ic">${icon('transfer', 'sm')}</span><span class="vm-t"><b>Continued in v${s.ver.n + 1}${s.ver.next_title ? ` · ${esc(s.ver.next_title)}` : ''}</b><small>This is an older version. Messages written here go to this one, not to the newer version.</small></span><span class="vm-acts"><button class="btn sm primary" type="button" data-go="session" data-session="${s.ver.next_id}">Open v${s.ver.n + 1}</button><button class="btn sm ghost" type="button" data-act="ver-write-here">Write here anyway</button></span></div>` : ''}
         <div class="heavy-bar" id="heavy-bar" role="status" hidden></div>
         <div class="q-box" id="q-box" hidden></div>
         <div class="composer-box">
@@ -3522,7 +3552,7 @@ function renderEvent(ev) {
       const n = note(ev.text);
       // When moving to a new session the two sessions are linked
       const link = ev.next || ev.from;
-      if (link) n.append(' ', html(`<button class="link-btn" type="button" data-go="session" data-session="${esc(link)}">${ev.next ? 'Open it' : ev.copied ? 'Open the original' : 'Open the earlier session'}</button>`));
+      if (link) n.append(' ', html(`<button class="link-btn" type="button" data-go="session" data-session="${esc(link)}">${ev.next ? (s.ver?.next_id === ev.next ? `Open v${s.ver.n + 1}` : 'Open it') : ev.copied ? 'Open the original' : s.ver?.parent_id === ev.from && s.ver.parent_n ? `Open v${s.ver.parent_n}` : 'Open the earlier session'}</button>`));
       add(n);
       break;
     }
@@ -5225,11 +5255,11 @@ async function startNew() {
 // New version: new session with a handoff note, the old one becomes the previous version (moved_to). Copy: separate session with a handoff note, the old one stays as is.
 // First option "same model": can also be done on request without waiting for the token threshold (previously only from #heavy-bar).
 const FRESH = '__fresh';
-const transfer = { sid: null, pop: false, to: null, mode: null, copy: false, history: true, carry: true, info: null };
+const transfer = { sid: null, pop: false, to: null, mode: null, copy: false, history: true, carry: true, info: null, title: null };
 const transferSession = () => (transfer.pop ? gridSession(transfer.sid) : state.current);
 function openTransfer(pop = false) {
   const s = pop ? gridSession(state.wrOpen) : state.current; if (!s) return;
-  Object.assign(transfer, { sid: s.id, pop, to: FRESH, mode: null, copy: false });
+  Object.assign(transfer, { sid: s.id, pop, to: FRESH, mode: null, copy: !!s.ver?.next_id, title: null });
   sheetTransfer();
 }
 function sheetTransfer() {
@@ -5251,12 +5281,12 @@ function sheetTransfer() {
   const k = s.ctx_tokens ? ` (now about ${Math.round(s.ctx_tokens / 1000)}k tokens per message)` : '';
   openSheet(`${sheetHead(copy ? 'Copy session' : 'New version', copy ? 'A separate session with this one’s context; this one goes on as is' : 'Continue in a fresh session; this one becomes the previous version')}
     <div class="sheet-body">
-      <div class="seg t-kind" role="group"><button type="button" class="${copy ? '' : 'on'}" data-tkind="version" aria-pressed="${!copy}">${icon('transfer', 'sm')}New version</button><button type="button" class="${copy ? 'on' : ''}" data-tkind="copy" aria-pressed="${copy}">${icon('copy', 'sm')}Copy</button></div>
+      <div class="seg t-kind" role="group"><button type="button" class="${copy ? '' : 'on'}" data-tkind="version" aria-pressed="${!copy}"${s.ver?.next_id ? ` disabled title="This work already continued in v${s.ver.n + 1}. Open v${s.ver.n + 1} to go on, or copy this version to branch off here."` : ''}>${icon('transfer', 'sm')}New version</button><button type="button" class="${copy ? 'on' : ''}" data-tkind="copy" aria-pressed="${copy}">${icon('copy', 'sm')}Copy</button></div>
       <div class="field">${copy ? 'Copy to' : 'Continue with'}
         <div class="pick-grid"><button type="button" class="pick ${fresh ? 'on' : ''}" data-tto="${FRESH}" aria-pressed="${fresh}"><span class="prov">${icon(copy ? 'copy' : 'transfer', 'sm')}Same model</span><small>${esc(model)} · ${esc(acct(s.account_id)?.label || PROVIDERS[s.provider].name)}</small></button>${targets.map((a) => `<button type="button" class="pick ${transfer.to === a.id ? 'on' : ''}" data-tto="${a.id}" aria-pressed="${transfer.to === a.id}">${provChip(a.id, false)}<small>${esc(a.label)}${a.auth === 'api' ? ' · API' : ''}</small></button>`).join('')}</div>
       </div>
       ${fresh && copy ? `<p style="margin:0">A copy starts with the same account, model, folder and project. Its first message is a handover note with the task and the recent messages and commands, not the whole history${k}. This session stays as it is and keeps going; the two are separate from now on.</p>`
-      : fresh ? `<p style="margin:0">A new version starts with the same account, model, folder and project. Its first message is a handover note with the task and the recent messages and commands, not the whole history${k}, so every message after that is light again. This session becomes the previous version: lists show the new one, and “Version 1 of 2” opens either.</p>`
+      : fresh ? `<p style="margin:0">A new version starts with the same account, model, folder and project. Its first message is a handover note with the task and the recent messages and commands, not the whole history${k}, so every message after that is light again. This session becomes v${s.ver?.n || 1} and stays in your lists; the two are linked as versions.</p>`
       : sameProvider ? `<div class="wait">${icon('transfer', 'sm')}Same model: the session continues as is${s.provider === 'claude' ? ' with its full history' : ''}, only the account changes.</div>` : `
         <div class="field">Mode
           <div class="seg" role="group"><button type="button" class="${transfer.mode === 'chat' ? 'on' : ''}" data-tmode="chat">Chat</button><button type="button" class="${transfer.mode === 'agent' ? 'on' : ''}" data-tmode="agent">Agent</button></div>
@@ -5264,6 +5294,7 @@ function sheetTransfer() {
         <label class="check"><input type="checkbox" id="t-history" ${transfer.history ? 'checked' : ''}><span><b>Include the conversation</b><small>The new model gets a handover note with the recent messages and commands. Without it, only the task title goes over.</small></span></label>`}
       ${!sameProvider && carry ? `<div><label class="check"><input type="checkbox" id="t-carry" ${transfer.carry ? 'checked' : ''}><span><b>${esc(carry.label)}</b><small>${esc(carry.hint)} It goes into the handover note only; no file is changed.</small></span></label>
         <details class="carry-peek"><summary>Show ${carry.files.length === 1 ? 'it' : 'them'}</summary><div class="md">${md(carry.text)}</div></details></div>` : ''}
+      ${sameProvider ? '' : `<label class="field">Name<input class="input" id="t-title" value="${esc(transfer.title ?? (copy ? `${s.title} (copy)` : s.title) ?? '')}" maxlength="200" autocomplete="off"><span class="hint">${copy ? `A copy of ${s.ver ? `v${s.ver.n}` : 'this session'}` : `It will be v${(s.ver?.n || 1) + 1}${s.ver?.head_title ? ` of “${esc(s.ver.head_title)}”` : ` of “${esc(s.title)}”`}`}. Linked by session, not by name: rename either one any time.</span></label>`}
       ${sameProvider ? '' : draftNote()}
     </div>
     <div class="sheet-foot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-act="do-transfer">${icon(copy ? 'copy' : 'transfer', 'sm')}${copy ? 'Create copy' : sameProvider ? 'Switch account' : 'Start new version'}</button></div>`);
@@ -5276,22 +5307,25 @@ function carryOption(s, t, mode) {
   if (s.provider !== 'claude' && t.provider === 'claude' && i.agents) return { ...i.agents, label: "Bring this folder's AGENTS.md (Codex's notes)", hint: 'Claude does not read AGENTS.md here unless a CLAUDE.md imports it.' };
   return null;
 }
+// The name typed in New version / Copy survives redraws (switching model or Copy)
+document.addEventListener('input', (e) => { if (e.target.id === 't-title') transfer.title = e.target.value; });
 async function doTransfer() {
   const s = transferSession(); if (!s) return;
   const fresh = transfer.to === FRESH, copy = transfer.copy;
   const t = fresh ? acct(s.account_id) : acct(transfer.to);
   const h = $('#t-history'); if (h) transfer.history = h.checked;
   const c = $('#t-carry'); if (c) transfer.carry = c.checked;
+  const title = $('#t-title')?.value.trim() || undefined;
   try {
     if (fresh) {
-      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: s.account_id, mode: s.mode, history: true, copy } });
+      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: s.account_id, mode: s.mode, history: true, copy, title } });
       carryDraft(s.id, r.id);
       await afterMove(r.id, copy ? 'Copy created; the original goes on as is' : 'Continuing in a new version');
     } else if (!copy && t.provider === s.provider) {
       await api(`/api/sessions/${s.id}/account`, { method: 'POST', body: { account_id: t.id } });
       await afterMove(s.id, `Now using ${t.label}`);
     } else {
-      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: t.id, mode: transfer.mode, history: transfer.history, carry: !!c?.checked, copy } });
+      const r = await api(`/api/sessions/${s.id}/handoff`, { method: 'POST', body: { account_id: t.id, mode: transfer.mode, history: transfer.history, carry: !!c?.checked, copy, title } });
       carryDraft(s.id, r.id);
       await afterMove(r.id, `${copy ? 'Copied' : 'New version'} on ${PROVIDERS[t.provider].name} · ${t.label}`);
     }
@@ -6237,6 +6271,8 @@ document.addEventListener('click', async (e) => {
     case 'ask-go': startAsk(); break;
     case 'ask-memory': sheetAsk(state.memSel === '__general' ? 'general' : project(state.memSel) ? state.memSel : 'all'); break;
     case 'transfer': case 'takeover': openTransfer(); break;
+    case 'ver-write-here': state.verWrite = state.current?.id; $('#composer')?.classList.remove('moved'); $('#composer-text')?.focus(); break;
+    case 'latest-only': store.set('aio-latest-only', latestOnly() ? '0' : '1'); render(); break;
     case 'edit-pin': case 'edit-archive': {
       const id = t.dataset.sid, cur = state.data?.sessions.find((x) => x.id === id);
       try {
@@ -6337,7 +6373,6 @@ document.addEventListener('change', async (e) => {
     try { await api(`/api/accounts/${t.dataset.acctToggle}`, { method: 'PATCH', body: { enabled: t.checked } }); await refresh(); } catch (er) { toast(er.message, false); }
   }
   if (t.matches('[data-aauth]')) { acctFlow.auth = t.value; sheetAccount(); }
-  if (t.id === 's-version' && t.value && t.value !== state.current?.id) { go('session', { session: t.value, replace: true }); return; }
   if (t.id === 's-project' && state.current) {
     if (t.value === '__new') { t.value = state.current.project_id || ''; projectFlow = { edit: null, assignTo: state.current.id, color: null }; sheetProject(); return; }
     try {

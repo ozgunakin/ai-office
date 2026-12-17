@@ -253,7 +253,7 @@ function publicSession(s) {
   if (!l && s.status === 'error' && latestTurnHasLimit(eventsRepo.recent(s.id))) s = { ...s, status: 'limited' };
   const { touched, ...rest } = s; // touched files only for finding the project
   const pend = l ? l.pendingPermissions() : [];
-  return { ...rest, live: l ? l.status : null, pending: pend.length, ask: firstAsk(pend), act: l?.act || null, title_full: fullTitle(s), ...queueInfo(s.id) };
+  return { ...rest, live: l ? l.status : null, pending: pend.length, ask: firstAsk(pend), act: l?.act || null, title_full: fullTitle(s), ver: sessionsRepo.versionInfo(s), ...queueInfo(s.id) };
 }
 /** First approval that can be answered on the War Room card without opening a window; questions with options (AskUserQuestion) are answered in the window */
 function firstAsk(pend) {
@@ -1499,6 +1499,8 @@ app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
   if (!s || !to) throw fail(404, 'Session or account not found');
   const mode = req.body.mode || s.mode;
   const copy = !!req.body.copy;
+  // An old version already continued in a newer one; going on from here would make two next versions (copy it to branch off)
+  if (!copy && s.moved_to && sessionsRepo.get(s.moved_to)) throw fail(400, 'This session already continued in a newer version. Open that one, or copy this one to branch off.');
   // If the old session is running, stop it: two sessions should not do the same work; the unfinished request moves to the new session in the handoff note
   const old = live.get(s.id), busy = !copy && ['running', 'waiting'].includes(old?.status);
   if (!copy) queueStopped(s.id, 'moved');
@@ -1506,7 +1508,8 @@ app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
   // Same model (moving to a new session when it grows large): keep the model and permission mode
   const same = to.provider === s.provider && mode === s.mode;
   const perm = same ? s.permission : mode === 'agent' ? agentPermission(to.provider) : null;
-  const ns = sessionsRepo.insert({ id: crypto.randomUUID(), provider: to.provider, account_id: to.id, mode, cwd: mode === 'agent' ? (s.cwd || resolveCwd(req.body.cwd)) : null, title: copy ? `${s.title} (copy)` : `${s.title}`, permission: perm, project_id: s.project_id, model: same ? s.model : null });
+  const ns = sessionsRepo.insert({ id: crypto.randomUUID(), provider: to.provider, account_id: to.id, mode, cwd: mode === 'agent' ? (s.cwd || resolveCwd(req.body.cwd)) : null, title: String(req.body.title || '').trim().slice(0, 200) || (copy ? `${s.title} (copy)` : s.title), permission: perm, project_id: s.project_id, model: same ? s.model : null });
+  sessionsRepo.link(ns.id, s, copy ? 'copy' : 'version');
   const seq0 = eventsRepo.nextSeq(ns.id);
   const from = `${accountsRepo.get(s.account_id)?.label || 'another account'} (${PROVIDERS[s.provider].name})`;
   const intro = copy ? (same ? 'Copied from another session: it starts with a handover note; the original goes on separately.' : `Copied from a session on ${from}; the original goes on separately.`)
@@ -1529,6 +1532,16 @@ app.post('/api/sessions/:id/handoff', wrap(async (req, res) => {
   l.send(handoffBrief(s, { history: req.body.history !== false, busy, carry, copy, before: Number(req.body.before) || null }));
   broadcastBoard({ type: 'new', id: ns.id });
   res.json({ id: ns.id });
+}));
+
+// Versions and copies of a session (the whole family, oldest first) for the version tree on the session page
+app.get('/api/sessions/:id/family', wrap(async (req, res) => {
+  if (!sessionsRepo.get(req.params.id)) throw fail(404, 'Session not found');
+  res.json(sessionsRepo.family(req.params.id).map((x) => {
+    const l = live.get(x.id);
+    return { id: x.id, title: x.title, provider: x.provider, account_id: x.account_id, project_id: x.project_id, status: x.status, live: l ? l.status : null,
+      archived: x.archived, created_at: x.created_at, updated_at: x.updated_at, parent_id: x.parent_id, parent_kind: x.parent_kind, moved_to: x.moved_to, ver: sessionsRepo.versionInfo(x) };
+  }));
 }));
 
 // When moving: what is known in this folder that the new model cannot see (Claude's folder memory / AGENTS.md, which Claude does not read). Read-only.

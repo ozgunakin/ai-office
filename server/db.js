@@ -137,6 +137,31 @@ if (!sessionCols.includes('moved_to')) {
     if (src) db.prepare('UPDATE sessions SET moved_to = ? WHERE id = ? AND moved_to IS NULL').run(r.id, src);
   }
 }
+// Versions and copies: the session it came from (parent_id, 'version' | 'copy') and the family's first session (lineage_id).
+// Linked by id, never by title, so renaming any of them keeps the chain. moved_to (old → new version) stays: the queue stops on it.
+if (!sessionCols.includes('parent_id')) {
+  db.exec('ALTER TABLE sessions ADD COLUMN parent_id TEXT');
+  db.exec('ALTER TABLE sessions ADD COLUMN parent_kind TEXT');
+  db.exec('ALTER TABLE sessions ADD COLUMN lineage_id TEXT');
+  backfillLineage();
+}
+/** One-off fill from existing data: version chains from moved_to, copies from the `from` of their first (handoff) note. Only empty columns are filled. */
+export function backfillLineage() {
+  const setParent = db.prepare('UPDATE sessions SET parent_id = ?, parent_kind = ? WHERE id = ? AND parent_id IS NULL');
+  for (const r of db.prepare('SELECT id, moved_to FROM sessions WHERE moved_to IS NOT NULL').all()) setParent.run(r.id, 'version', r.moved_to);
+  const copies = db.prepare(`SELECT s.id, json_extract(e.data, '$.from') f FROM sessions s
+    JOIN events e ON e.session_id = s.id AND e.seq = (SELECT MIN(seq) FROM events WHERE session_id = s.id)
+    WHERE e.kind = 'info' AND json_extract(e.data, '$.copied') AND json_extract(e.data, '$.from') IS NOT NULL`).all();
+  for (const r of copies) if (r.f !== r.id) setParent.run(r.f, 'copy', r.id);
+  const parentOf = db.prepare('SELECT parent_id FROM sessions WHERE id = ?');
+  const setLineage = db.prepare('UPDATE sessions SET lineage_id = ? WHERE id = ? AND lineage_id IS NULL');
+  for (const r of db.prepare('SELECT id, parent_id FROM sessions WHERE parent_id IS NOT NULL').all()) {
+    const seen = new Set([r.id]);
+    let root = r.parent_id;
+    for (let p = parentOf.get(root)?.parent_id; p && !seen.has(p); p = parentOf.get(root)?.parent_id) { seen.add(root); root = p; }
+    setLineage.run(root, r.id);
+  }
+}
 
 export const now = () => Date.now();
 export const json = (s, fallback = {}) => { try { return JSON.parse(s); } catch { return fallback; } };
@@ -167,6 +192,7 @@ function rowAccount(r) {
 }
 
 // ---------- Sessions ----------
+const verRow = db.prepare('SELECT id, title, parent_id, parent_kind, moved_to FROM sessions WHERE id = ?');
 export const sessionsRepo = {
   get: (id) => db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) || null,
   byProviderSid: (provider, sid) => db.prepare('SELECT * FROM sessions WHERE provider = ? AND provider_sid = ?').get(provider, sid) || null,
@@ -191,12 +217,47 @@ export const sessionsRepo = {
   },
   /** Pin, archive, project: don't touch updated_at so the ordering isn't disturbed. */
   setFlags(id, patch) {
-    const allowed = ['pinned', 'archived', 'project_id', 'project_auto', 'model', 'mem_seq', 'ctx_tokens', 'ctx_max', 'moved_to'];
+    const allowed = ['pinned', 'archived', 'project_id', 'project_auto', 'model', 'mem_seq', 'ctx_tokens', 'ctx_max', 'moved_to', 'parent_id', 'parent_kind', 'lineage_id'];
     const keys = Object.keys(patch).filter((k) => allowed.includes(k));
     if (!keys.length) return;
     db.prepare(`UPDATE sessions SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => patch[k]), id);
   },
   touch(id) { db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(now(), id); },
+  /** Link a new version or copy to the session it came from; the family is the first session's id */
+  link(id, parent, kind) {
+    sessionsRepo.setFlags(id, { parent_id: parent.id, parent_kind: kind, lineage_id: parent.lineage_id || parent.id });
+  },
+  /** The whole family of a session (any member can be given): the first session and every version and copy, oldest first */
+  family(id) {
+    const s = sessionsRepo.get(id);
+    if (!s) return [];
+    const root = s.lineage_id || s.id;
+    return db.prepare('SELECT * FROM sessions WHERE id = ? OR lineage_id = ? ORDER BY created_at').all(root, root);
+  },
+  /**
+   * Where a session sits among its versions (null if it has none): n = its number in its version chain; head = where that chain starts
+   * (the family's first session, or the copy it was continued from); for a copy, the session it was copied from; next = the version it continued in.
+   * Titles are read now, so a renamed session shows its new name everywhere.
+   */
+  versionInfo(s, seen = new Set()) {
+    if (!s || (!s.parent_id && !s.moved_to) || seen.has(s.id)) return null;
+    seen.add(s.id);
+    let n = 1, head = s;
+    const chain = new Set([s.id]);
+    while (head.parent_kind === 'version' && head.parent_id && !chain.has(head.parent_id)) {
+      const p = verRow.get(head.parent_id);
+      if (!p) break;
+      chain.add(p.id); head = p; n++;
+    }
+    const parent = s.parent_id ? verRow.get(s.parent_id) : null;
+    const next = s.moved_to ? verRow.get(s.moved_to) : null;
+    return {
+      n, kind: parent ? s.parent_kind : null, head_id: head.id, head_title: head.title,
+      parent_id: parent?.id || null, parent_title: parent?.title || null,
+      parent_n: parent && s.parent_kind === 'copy' ? sessionsRepo.versionInfo(parent, seen)?.n || null : parent ? n - 1 : null,
+      next_id: next?.id || null, next_title: next?.title || null,
+    };
+  },
   addUsage(id, cost = 0, tokens = 0) {
     db.prepare('UPDATE sessions SET cost_usd = cost_usd + ?, tokens = tokens + ? WHERE id = ?').run(cost || 0, tokens || 0, id);
   },
