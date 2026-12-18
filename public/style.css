@@ -1533,16 +1533,12 @@ details.arch .results { padding: 0 10px 10px; }
 .rail-plogo { position: relative; flex: none; width: 30px; height: 30px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff;
   font: 800 11px/1 var(--font-ui); letter-spacing: -0.01em; background: linear-gradient(140deg, var(--pc), color-mix(in srgb, var(--pc) 58%, #000)); cursor: pointer; transition: transform 0.12s, box-shadow 0.12s; }
 .rail-plogo > span { transform: translate(-1px, -1px); } /* the tool logo in the corner must not cover the initials */
-.rail-plogo:hover { transform: scale(1.06); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc) 30%, transparent); }
 .rail-plogo.none { background: var(--surface-2); color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); }
-.rail-plogo.none:hover { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 3px var(--line-soft); }
 .rail-item .rail-plogo .prov-mark { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; border-radius: 5px; font-size: 8px; box-shadow: 0 0 0 2px var(--bg); }
 .rail-item:hover .rail-plogo .prov-mark { box-shadow: 0 0 0 2px var(--surface-2); }
 .rail-item.on .rail-plogo .prov-mark { box-shadow: 0 0 0 2px var(--surface); }
-.rail-pj { flex: 0 1 auto; min-width: 22px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); cursor: pointer; }
-.rail-pj:hover { color: color-mix(in srgb, var(--pc), var(--text) 25%); text-decoration: underline; text-underline-offset: 2px; }
+.rail-pj { flex: 0 1 auto; min-width: 22px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .rail-pj.none { flex: none; color: var(--dim); }
-.rail-pj.none:hover { color: var(--text); }
 .rail-text small .rail-pj + * { margin-left: auto; } /* status and time right-aligned: same alignment on every row */
 .rail-text small > * { flex-shrink: 0; }
 .rail-text small > .rail-pj:not(.none) { flex-shrink: 1; }

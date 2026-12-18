@@ -7,7 +7,7 @@ Contributions come in as pull requests. AI Office is plain Node.js (22.13 or new
 - Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 - Working with an AI assistant (Claude Code, Codex, Cursor…)? Have it read [AGENTS.md](AGENTS.md) first. Keep your own notes for it (`CLAUDE.md` and the like) out of the pull request.
 - For a bug fix, open a pull request directly. For a new feature or a bigger change, open an issue first so we can agree on it before you spend time.
-- Everything here is free and stays open. Some features that need additional servers or cloud services may be paid later. AI usage itself is never paid.
+- Everything here is free and stays open. Some features that need additional servers or cloud services may be paid later.
 - AI Office is a shell around the AI tools: it keeps no memory of its own, calls no model in the background, and only reads the tools' own files. Changes that break this are not accepted.
 
 ## Run it from a checkout

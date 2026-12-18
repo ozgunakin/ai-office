@@ -1155,17 +1155,17 @@ function railTop() {
     <div id="rail-list"></div>`;
 }
 /** Session row in the right list: the project's initials logo on the left, the tool's logo in its corner;
- *  plain project name below, status and time on the right. Clicking the logo or name doesn't open the session; the list switches to that project in the Projects tab
- *  (railpj listener); without a project, a dashed box and "No project". Parallel sessions in the same project are not grouped; every row has a logo.
+ *  plain project name below, status and time on the right. The whole row opens the session (the logo and name only show the project;
+ *  a project's sessions are in the Projects tab); without a project, a dashed box and "No project". Parallel sessions in the same project are not grouped; every row has a logo.
  *  The app it was opened in is not shown (it was mistaken for the project name); Details has "Started in".
  *  noProj: inside a project's list the project isn't repeated, only the tool's logo on the left. Careful: .map(railRow) would pass the index as noProj; always use (s) => railRow(s) */
 function railRow(s, noProj = false) {
   const [cls, label] = railState(s);
   const p = noProj ? null : project(s.project_id);
-  const key = p ? esc(p.id) : '__none', tip = p ? `Show ${esc(p.name)}` : 'Show sessions without a project', pc = p ? ` style="--pc:${p.color}"` : '';
+  const pc = p ? ` style="--pc:${p.color}"` : '';
   const lead = noProj ? provMark(s.provider)
-    : `<span class="rail-plogo${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}><span>${p ? esc(pjIni(p)) : '—'}</span>${provMark(s.provider)}</span>`;
-  const pj = noProj ? '' : `<span class="rail-pj${p ? '' : ' none'}" role="button" data-railpj="${key}" title="${tip}"${pc}>${p ? esc(p.name) : 'No project'}</span>`;
+    : `<span class="rail-plogo${p ? '' : ' none'}"${pc}><span>${p ? esc(pjIni(p)) : '—'}</span>${provMark(s.provider)}</span>`;
+  const pj = noProj ? '' : `<span class="rail-pj${p ? '' : ' none'}"${pc}>${p ? esc(p.name) : 'No project'}</span>`;
   return `<button class="rail-item ${s.id === state.sessionId ? 'on' : ''}" type="button" data-rail="${s.id}" title="${esc(s.title)}${p ? ` · ${esc(p.name)}` : ''}" style="--pc:${p ? p.color : 'var(--dim)'}">
       ${lead}<span class="rail-text"><span class="rail-ttl"><b>${esc(s.title)}</b>${verBadge(s)}</span><small>${pj}${verFrom(s) ? `<span class="rail-from">· ${esc(verFrom(s))}</span>` : ''}${isWaiting(s) ? '<span class="needs-badge">Needs you</span>' : s.ver?.next_id && !s.live ? movedTag(s) : `<span class="rail-dot ${cls}"></span><span class="rail-when">${esc(label)}</span>`}</small></span></button>`;
 }
@@ -1231,15 +1231,6 @@ function paintRail() {
   const r = $('#rail'); if (r) { if (!$('#rail-list')) r.innerHTML = railTop(); const y = r.scrollTop; $('#rail-tabs').innerHTML = railTabs(); $('#rail-new').hidden = state.railTab !== 'recent'; $('#rail-list').innerHTML = railBody(); r.scrollTop = y; }
   const st = $('#strip'); if (st) { const x = st.scrollLeft; st.innerHTML = stripBody(); st.hidden = !st.innerHTML; st.scrollLeft = x; }
 }
-/** Project label in a row: doesn't open the session; the right list switches to that project's sessions in the Projects tab (search is cleared) */
-document.addEventListener('click', (e) => {
-  const tag = e.target.closest?.('#rail [data-railpj]'); if (!tag) return;
-  e.preventDefault(); e.stopPropagation();
-  state.railTab = 'projects'; store.set('aio-rail-tab', 'projects');
-  state.railProj = tag.dataset.railpj; state.railQ = '';
-  const q = $('#rail-q'); if (q) q.value = '';
-  paintRail(); $('#rail').scrollTop = 0;
-}, true);
 function switchSession(id) {
   if (!id || id === state.sessionId) return;
   const ta = $('#composer-text');
