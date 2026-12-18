@@ -7,7 +7,7 @@ Contributions come in as pull requests. AI Office is plain Node.js (22.13 or new
 - Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 - Working with an AI assistant (Claude Code, Codex, Cursor…)? Have it read [AGENTS.md](AGENTS.md) first. Keep your own notes for it (`CLAUDE.md` and the like) out of the pull request.
 - For a bug fix, open a pull request directly. For a new feature or a bigger change, open an issue first so we can agree on it before you spend time.
-- Everything here is free and stays open. Some features that need a server of ours may be paid later; see [Free now, maybe paid later](#free-now-maybe-paid-later).
+- Everything here is free and stays open. Some features that need additional servers or cloud services may be paid later. AI usage itself is never paid.
 - AI Office is a shell around the AI tools: it keeps no memory of its own, calls no model in the background, and only reads the tools' own files. Changes that break this are not accepted.
 
 ## Run it from a checkout
@@ -39,7 +39,7 @@ node tools/mobile-overflow.mjs       # after UI changes: every screen at phone w
 - The tests pass. Add a test when you fix a bug or add server logic.
 - The app's text is in English. Keep form fields at 16px or larger on phones (iOS zooms otherwise).
 - No keys, tokens, personal data or paths from your own computer in code, tests or screenshots.
-- By opening a pull request you agree that your contribution is licensed under the [Apache License 2.0](LICENSE), like the rest of the code. That license lets anyone use the code in other products, paid ones included, and AI Office may add paid features later (see [Free now, maybe paid later](#free-now-maybe-paid-later)). Your contribution stays open in this repository.
+- By opening a pull request you agree that your contribution is licensed under the [Apache License 2.0](LICENSE), like the rest of the code. That license lets anyone use the code in other products, paid ones included, and AI Office may add paid features later. Your contribution stays open in this repository.
 
 ## Environment variables
 
@@ -82,18 +82,3 @@ tools/            mobile-overflow.mjs (phone-width check) and service scripts
 ```
 
 Codex sessions use the [official App Server protocol](https://learn.chatgpt.com/docs/app-server) over local stdio.
-
-## Free now, maybe paid later
-
-Everything AI Office does today is free and open source, and there is nothing paid. Features in this repository stay open: they will not be moved behind a payment later.
-
-Later there may be paid features. They would be things that need a server of ours, or that companies need, for example:
-
-- **Reach your Mac from anywhere without Tailscale:** an end-to-end encrypted relay between your phone and your Mac.
-- **Push notifications** for approvals and finished sessions.
-- **Always-on runs:** scheduled tasks that run while your computer is off.
-- **Sync and backup:** settings, projects and history across your computers, encrypted.
-- **Teams:** shared projects and add-ons, a company add-on catalog, an admin view.
-- **Companies:** single sign-on (SSO), user management, audit logs, central settings and policies for every computer, support.
-
-AI usage itself will never be paid: your sessions run on your own plans and API keys, and AI Office does not resell or meter AI.
