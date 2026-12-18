@@ -26,7 +26,7 @@ write('hello/style.css', '.hello { color: red; }');
 write('bad/addon.json', JSON.stringify({ id: 'Bad Id', name: 'Bad' }));
 
 test('git addresses: ssh, https, scp style and CodeCommit; never file:// or ext::', () => {
-  for (const ok of ['ssh://git-codecommit.eu-central-1.amazonaws.com/v1/repos/ai-office-addons', 'https://github.com/a/b.git', 'git@bitbucket.org:team/addons.git', 'codecommit::eu-central-1://ai-office-addons']) assert.equal(ao.gitUrl(ok), ok);
+  for (const ok of ['ssh://git.example.com/team/addons.git', 'https://github.com/a/b.git', 'git@bitbucket.org:team/addons.git', 'codecommit::us-east-1://my-addons']) assert.equal(ao.gitUrl(ok), ok);
   for (const bad of ['file:///tmp/x', 'ext::sh -c touch% /tmp/pwned', '/Users/me/addons', '~/addons', 'https://a b', '']) assert.equal(ao.gitUrl(bad), null);
 });
 
@@ -106,7 +106,7 @@ test('removing a source turns its add-ons off and forgets it', async () => {
 });
 
 test('git sign-in failures say what to do instead of the raw error', async () => {
-  const ssh = 'ssh://git-codecommit.eu-central-1.amazonaws.com/v1/repos/ai-office-addons';
+  const ssh = 'ssh://git.example.com/team/addons.git';
   const key = await ao.gitAccessHelp(ssh, 'git@x: Permission denied (publickey).\nfatal: Could not read from remote repository.');
   assert.match(key.message, /passphrase/);
   assert.match(key.cmd, /^ssh-add --apple-use-keychain /);
