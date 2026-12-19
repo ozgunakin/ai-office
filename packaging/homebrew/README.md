@@ -4,6 +4,8 @@
 
 <a href="https://github.com/ozgunakin/ai-office#what-you-get"><img src="https://raw.githubusercontent.com/ozgunakin/ai-office/main/docs/images/demo.gif" alt="A short tour of AI Office" width="900"></a>
 
+<p align="center"><a href="https://youtu.be/7vaWcOapf40"><b>▶ Watch the 45-second video</b></a></p>
+
 More screenshots and features: [ozgunakin/ai-office](https://github.com/ozgunakin/ai-office#what-you-get).
 
 ```bash
