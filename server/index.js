@@ -1741,9 +1741,11 @@ listenOn('127.0.0.1');
 // Conversation scanning is opt-in from the separate Conversations screen.
 // The Tailscale address is watched live: if it comes up later we listen there too; if turned off TS_IP is cleared (device pairing says "turn on Tailscale")
 let tsListening = null;
+let tsNamesFor = null;
 function ensureTsListen() {
   TS_IP = tailscaleIp();
-  if (TS_IP) readTailscaleNames();
+  // The CLI is read once per address: on macOS it is the Tailscale app itself, which flashes its menu bar icon each run
+  if (TS_IP && TS_IP !== tsNamesFor) { tsNamesFor = TS_IP; readTailscaleNames(); }
   if (TS_IP && TS_IP !== tsListening) { tsListening = TS_IP; listenOn(TS_IP); }
   return TS_IP;
 }
