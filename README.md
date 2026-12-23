@@ -14,7 +14,7 @@ Claude, ChatGPT (Codex), Gemini and Kimi sessions side by side, across several a
 
 <p align="center"><img src="docs/images/demo.gif" alt="A short tour of AI Office: Home, projects, a project page, every session, sessions sorted by project, Memory Graph and an add-on" width="900"></p>
 
-<p align="center"><a href="https://youtu.be/7vaWcOapf40"><b>▶ Watch the 45-second video</b></a></p>
+<p align="center"><a href="https://youtu.be/nakh961Ysn4"><b>▶ Watch the 45-second video</b></a></p>
 
 ## Why AI Office
 
